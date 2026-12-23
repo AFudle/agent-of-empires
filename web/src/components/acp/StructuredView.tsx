@@ -63,6 +63,7 @@ import { adapterFix } from "./adapterProtocol";
 import { focusAfterCard } from "./cardFocus";
 import { SystemNotices } from "./SystemNotices";
 import { TRANSCRIPT_COLUMN } from "./transcriptColumn";
+import { PromptActionsContext } from "./messageActions";
 import { DismissLabelledPromptContext, PutBackLabelledPromptContext } from "./dismissLabelledPrompt";
 import { AssistantMessage, SendResultStatus, UserMessage } from "./ThreadMessages";
 import { NeedsYouBar } from "./NeedsYouBar";
@@ -294,6 +295,11 @@ function AcpChrome({
   const notRunning = feedOnly ? null : notRunningCopy(state, agentName(state.agent ?? acpAgent));
   // Neither can start until restored or unarchived, so nothing here may send (#4116).
   const readOnly = !!view.trashedAt || !!view.archivedAt;
+  const { editPrompt, resendPrompt } = ctx;
+  const promptActions = useMemo(
+    () => (readOnly || view.serverReadOnly ? null : { edit: editPrompt, resend: resendPrompt }),
+    [readOnly, view.serverReadOnly, editPrompt, resendPrompt],
+  );
   // Rows before the latest `/clear` divider are the hidden history.
   const hiddenCount = lastClearIndex(state.activity);
   const [primerPrefill, setPrimerPrefill] = useState<Prefill>(null);
@@ -491,7 +497,9 @@ function AcpChrome({
 
               <DismissLabelledPromptContext.Provider value={ctx.dismissLabelledPrompt}>
                 <PutBackLabelledPromptContext.Provider value={ctx.putBackLabelledPrompt}>
-                  <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+                  <PromptActionsContext.Provider value={promptActions}>
+                    <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
+                  </PromptActionsContext.Provider>
                 </PutBackLabelledPromptContext.Provider>
               </DismissLabelledPromptContext.Provider>
               <SendResultStatus
