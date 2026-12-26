@@ -419,7 +419,7 @@ run = [["sh", "-c", "curl -fsSL https://example.com/install.sh -o /tmp/install.s
 env = { PATH = "/root/.local/bin:${PATH}" }
 ```
 
-- `run` lists command lines as argv. They run in order without a shell, as the image's user, with network access and no build context. A build fails only when a `run` line exits nonzero.
+- `run` lists command lines as argv. They run in order without a shell, as the image's user, with network access and no build context. A command whose failure is hidden, such as `curl ... | sh`, is cached as a success.
 - `env` is set before the layer's `run` lines and stays in the image. `${NAME}` expands to the image's value. A value cannot hold a double quote or a backslash.
 - At most 4 rows, with at most 32 command lines, 32 arguments per line and 32 variables each.
 
