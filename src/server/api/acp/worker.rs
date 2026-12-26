@@ -199,6 +199,7 @@ pub async fn spawn_acp(
                 exclusion,
                 Some(agent.clone()),
                 request_env,
+                spawn_request.cancellation().clone(),
             )
             .await
         }
@@ -682,6 +683,7 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
                 exclusion,
                 None,
                 Vec::new(),
+                restart.cancellation().clone(),
             )
             .await
         }

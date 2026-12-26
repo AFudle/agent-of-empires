@@ -566,13 +566,17 @@ async fn build_spawn_request(
     .await
     .map_err(|_| PrepFailure::Raced)?;
     let account = super::launch_account(&instance);
-    let (sandbox_info, _exclusion) = match crate::server::acp_sandbox::ensure_container_for_session(
+    let ensured = crate::server::acp_sandbox::ensure_container_holding_exclusion(
         native.clone(),
         instance,
         exclusion,
+        None,
+        Vec::new(),
+        cancelled.clone(),
     )
     .await
-    {
+    .map_err(|(error, _)| error);
+    let (sandbox_info, _exclusion) = match ensured {
         Ok(info) => info,
         // A stop that won during preparation is a cancellation, whatever the preparation returned.
         Err(_) if cancelled.is_cancelled() => return Err(PrepFailure::Cancelled),

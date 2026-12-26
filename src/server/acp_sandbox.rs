@@ -203,19 +203,28 @@ pub(crate) async fn ensure_container_for_session_with_request_env(
     launch_agent: Option<String>,
     request_env: Vec<(String, String)>,
 ) -> Result<(Option<crate::session::SandboxInfo>, LaunchExclusion)> {
-    ensure_container_holding_exclusion(store, instance, exclusion, launch_agent, request_env)
-        .await
-        .map_err(|(error, _)| error)
+    ensure_container_holding_exclusion(
+        store,
+        instance,
+        exclusion,
+        launch_agent,
+        request_env,
+        CancellationToken::new(),
+    )
+    .await
+    .map_err(|(error, _)| error)
 }
 
 /// [`ensure_container_for_session_with_request_env`], whose failure keeps the exclusion so the
 /// caller can publish it before another launch starts. `None` when the task panicked.
+/// `cancel` stops the image pull or layer build.
 pub(crate) async fn ensure_container_holding_exclusion(
     store: Arc<NativeSessionStore>,
     mut instance: Instance,
     mut exclusion: LaunchExclusion,
     launch_agent: Option<String>,
     request_env: Vec<(String, String)>,
+    cancel: CancellationToken,
 ) -> std::result::Result<
     (Option<crate::session::SandboxInfo>, LaunchExclusion),
     (anyhow::Error, Option<LaunchExclusion>),
@@ -227,6 +236,7 @@ pub(crate) async fn ensure_container_holding_exclusion(
             &mut exclusion,
             launch_agent.as_deref(),
             &request_env,
+            &cancel,
         );
         (ensured, exclusion)
     })
@@ -245,6 +255,7 @@ fn ensure_container_blocking(
     exclusion: &mut LaunchExclusion,
     launch_agent: Option<&str>,
     request_env: &[(String, String)],
+    cancel: &CancellationToken,
 ) -> Result<Option<crate::session::SandboxInfo>> {
     validate_launch(&**store, instance)?;
     if !instance.is_sandboxed() {
@@ -265,12 +276,7 @@ fn ensure_container_blocking(
         crate::containers::DockerContainer::from_session_id(id).discard()
     })?;
     let (container, created) = instance
-        .ensure_container_with_hook_in(
-            &**store,
-            &tokio_util::sync::CancellationToken::new(),
-            None,
-            exclusion.before_start_hook(store),
-        )
+        .ensure_container_with_hook_in(&**store, cancel, None, exclusion.before_start_hook(store))
         .context("ensuring sandbox container")?;
     publish_built_sandbox(store, instance, &container, created)?;
     Ok(instance.sandbox_info.clone())
