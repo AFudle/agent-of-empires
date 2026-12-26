@@ -187,7 +187,7 @@ Run without arguments to launch the TUI dashboard.
 * `plugin` — Manage plugins (list, info, enable, disable, install, update, uninstall)
 * `profile` — Manage profiles (separate workspaces)
 * `project` — Manage the project registry used by multi-repo session pickers
-* `sandbox` — Clean up sandbox agent stores and log in sandboxed agents
+* `sandbox` — Clean up sandbox agent stores, log in sandboxed agents and inspect image layers
 * `worktree` — Manage git worktrees for parallel development
 * `tmux` — tmux integration utilities
 * `sounds` — Test the built-in sound effects
@@ -1377,7 +1377,7 @@ Remove a project from the registry
 
 ## `aoe sandbox`
 
-Clean up sandbox agent stores and log in sandboxed agents
+Clean up sandbox agent stores, log in sandboxed agents and inspect image layers
 
 **Usage:** `aoe sandbox <COMMAND>`
 
