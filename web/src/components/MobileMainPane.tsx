@@ -217,6 +217,7 @@ export function MobileMainPane({
                   onOpenSettings={onOpenSettings}
                   tool={session.tool}
                   acpAgent={session.acp_agent ?? null}
+                  acpAgentDisplayName={session.acp_agent_display_name}
                   startedBefore={hasStartedBefore(session)}
                   acpProvider={session.acp_provider ?? null}
                   agentProfile={session.agent_profile}

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchAcpAgents, fetchContextPrimer, switchAcpAgent, type AcpAgentInfo } from "../../lib/api";
-import { setAcpAgentNames, useAcpAgentNames } from "../../lib/agentDisplayName";
+import { useOwnAgentName, useSessionAgentNames } from "../../lib/sessionAgentName";
 import { CancelButton, ConfirmButton, Dialog } from "../Dialog";
 import { CHOICE, CHOICE_SELECTED } from "../../lib/surfaces";
 
@@ -37,7 +37,8 @@ export function SwitchAgentModal({
 }: Props) {
   const [agents, setAgents] = useState<AcpAgentInfo[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const agentName = useAcpAgentNames(sessionId);
+  const agentName = useSessionAgentNames();
+  const ownName = useOwnAgentName();
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +65,6 @@ export function SwitchAgentModal({
     fetchAcpAgents(sessionId)
       .then((list) => {
         if (cancelled) return;
-        setAcpAgentNames(list, sessionId);
         // The current agent stays listed but disabled; picks come from the others.
         const current = entryFor(list, currentAgent);
         const offered = eligible
@@ -109,7 +109,7 @@ export function SwitchAgentModal({
   if (!open) return null;
 
   const currentEntry = entryFor(agents, currentAgent);
-  const nameOf = (id: string) => entryFor(agents, id)?.display_name ?? agentName(id);
+  const nameOf = (id: string) => ownName(id) ?? entryFor(agents, id)?.display_name ?? agentName(id);
   // Aliases share a name, so their ids tell the choices apart.
   const labelOf = (id: string) => {
     const entry = entryFor(agents, id);

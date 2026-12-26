@@ -2284,8 +2284,7 @@ export interface AcpAgentInfo {
  *  modal to populate the handoff target list. See #1282. */
 export async function fetchAcpAgents(sessionId?: string): Promise<AcpAgentInfo[]> {
   const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
-  const agents = await fetchJson<AcpAgentInfo[]>(`/api/acp/agents${query}`);
-  return Array.isArray(agents) ? agents : [];
+  return (await fetchJson<AcpAgentInfo[]>(`/api/acp/agents${query}`)) ?? [];
 }
 
 /** One agent's last-observed config options, from the recall cache. */

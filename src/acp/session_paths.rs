@@ -16,6 +16,8 @@ pub struct SessionViewInfo {
     pub title: String,
     pub tool: String,
     pub acp_agent: Option<String>,
+    /// The Daemon's name for [`Self::agent_label`], under this session's config.
+    pub acp_agent_display_name: Option<String>,
     pub paths: SessionPathRoots,
 }
 
@@ -31,6 +33,7 @@ impl From<crate::daemon::SessionResponse> for SessionViewInfo {
             title: session.title,
             tool: session.tool,
             acp_agent: session.acp_agent,
+            acp_agent_display_name: session.acp_agent_display_name,
             paths: SessionPathRoots {
                 id: session.id,
                 project_path: session.project_path,

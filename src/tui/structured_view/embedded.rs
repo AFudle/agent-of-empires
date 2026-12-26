@@ -86,6 +86,7 @@ impl RetainedView {
                 title: inst.title.clone(),
                 tool: inst.tool.clone(),
                 acp_agent: inst.agent_name.clone().filter(|name| !name.is_empty()),
+                acp_agent_display_name: None,
                 paths: crate::acp::session_paths::SessionPathRoots {
                     id: inst.id.clone(),
                     project_path: inst

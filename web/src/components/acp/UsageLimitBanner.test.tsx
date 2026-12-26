@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { AgentInfo } from "../../lib/types";
-import { setAgentNames, useAcpAgentNames, useAgentDisplayNames } from "../../lib/agentDisplayName";
+import { setAgentNames } from "../../lib/agentDisplayName";
+import { SessionAgentNameContext } from "../../lib/sessionAgentName";
 import { clearPendingSwitchAccount, requestSwitchAccount } from "../../lib/switchAccountTrigger";
 import { AgentProfileProvider } from "../../lib/agentProfileContext";
 import { CLAUDE_PROFILE, CODEX_PROFILE } from "../../lib/__tests__/agentProfileFixtures";
@@ -20,7 +21,7 @@ vi.mock("../../lib/api", () => ({
 }));
 vi.mock("../../lib/toastBus", () => ({ reportError: vi.fn() }));
 
-import { fetchAccountTargets, fetchAcpAgents, fetchAgents, switchSessionAccount } from "../../lib/api";
+import { fetchAccountTargets, fetchAgents, switchSessionAccount } from "../../lib/api";
 import { reportError } from "../../lib/toastBus";
 
 const NOW = new Date("2026-10-22T10:00:00Z");
@@ -41,14 +42,12 @@ beforeEach(() => {
   setAgentNames([agent("claude"), agent("codex")]);
   vi.mocked(fetchAgents).mockResolvedValue([agent("claude"), agent("codex")]);
   vi.mocked(fetchAccountTargets).mockResolvedValue([]);
-  vi.mocked(fetchAcpAgents).mockResolvedValue([]);
 });
 
 type BannerProps = React.ComponentProps<typeof UsageLimitBanner>;
 
 function mountBanner(overrides: Partial<BannerProps> = {}, profile = CLAUDE_PROFILE) {
   const props: BannerProps = {
-    sessionId: "s-1",
     agent: "claude",
     rateLimit: { status: "limited", resets_at: IN_2H, kind: "usage" },
     autoResume: true,
@@ -170,6 +169,26 @@ const agent = (name: string, overrides: Partial<AgentInfo> = {}): AgentInfo => (
   ...overrides,
 });
 
+it("names the Session's agent as the session row does, over the /api/agents name", () => {
+  render(
+    <MemoryRouter>
+      <SessionAgentNameContext.Provider value={{ agent: "claude", name: "My Claude" }}>
+        <UsageLimitBanner
+          agent="claude"
+          rateLimit={{ status: "limited", resets_at: null, kind: "usage" }}
+          autoResume
+          retriesExhausted={false}
+          resumeState="idle"
+          resumeError={null}
+          onResume={vi.fn()}
+          settingsHref={null}
+        />
+      </SessionAgentNameContext.Provider>
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId("usage-limit-banner").textContent).toContain("My Claude usage limit reached");
+});
+
 describe("UsageLimitSection", () => {
   const LIMITED = { status: "limited", resets_at: null, kind: "usage" };
   function mountSection(onPrefill = vi.fn(), failoverTo?: string) {
@@ -283,38 +302,4 @@ describe("UsageLimitSection", () => {
     await act(async () => settle({ ok: true }));
     expect(screen.queryByTestId("usage-limit-failover")).toBeNull();
   });
-});
-
-it("names an ACP agent per Session, and a tool by its tool name, each filling the other's gaps", async () => {
-  const list = (names: [string, string][]) =>
-    names.map(([name, display_name]) => ({
-      name,
-      display_name,
-      aliases: [`${name}-old`],
-      description: "",
-      command: "",
-    }));
-  vi.mocked(fetchAcpAgents).mockImplementation(async (sessionId) =>
-    list(
-      sessionId === "s-work"
-        ? [["zeta-acp", "My Zeta"]]
-        : [
-            ["codex", "Codex ACP"],
-            ["zeta-acp", "Zeta Agent"],
-          ],
-    ),
-  );
-  const { result } = renderHook(() => ({
-    acp: useAcpAgentNames(),
-    work: useAcpAgentNames("s-work"),
-    tool: useAgentDisplayNames(),
-  }));
-  await waitFor(() => expect(result.current.acp("zeta-acp")).toBe("Zeta Agent"));
-  await waitFor(() => expect(result.current.work("zeta-acp")).toBe("My Zeta"));
-  expect(result.current.work("codex")).toBe("Codex");
-  expect(result.current.tool("zeta-acp")).toBe("Zeta Agent");
-  expect(result.current.acp("codex")).toBe("Codex ACP");
-  expect(result.current.tool("codex")).toBe("Codex");
-  expect(result.current.acp("claude")).toBe("Claude Code");
-  expect(result.current.acp("zeta-acp-old")).toBe("Zeta Agent");
 });

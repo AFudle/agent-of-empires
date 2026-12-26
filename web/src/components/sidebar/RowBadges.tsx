@@ -3,7 +3,7 @@ import { Archive, ExternalLink, Hourglass, Moon, Pencil, Sparkles, WrenchOff } f
 import type { SessionResponse, SubagentSummary, Workspace } from "../../lib/types";
 import { useHasDraftForSessions } from "../../lib/acpDrafts";
 import { useQueuedCounts } from "../../hooks/useAcpQueueCount";
-import { useAcpAgentNames } from "../../lib/agentDisplayName";
+import { useAgentDisplayNames } from "../../lib/agentDisplayName";
 import { sessionRecordLinks } from "../../lib/pluginUi";
 import { usePluginUiEntries } from "../../lib/pluginUiContext";
 import { summarizeRateLimits } from "../../lib/rateLimitSummary";
@@ -87,7 +87,7 @@ function RateLimitBadge({ sessions }: { sessions: SessionResponse[] }) {
 
 // Its own component so only rows with queued messages load the Agent names.
 function QueuedChip({ sessions, counts, total }: { sessions: SessionResponse[]; counts: number[]; total: number }) {
-  const agentName = useAcpAgentNames();
+  const agentName = useAgentDisplayNames();
   const why = workspaceQueuedReason(sessions, counts, agentName);
   const suffix = why ? ` · ${why}` : "";
   return (

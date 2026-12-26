@@ -224,6 +224,17 @@ pub(crate) async fn project_sessions(
         // queue and publication resolve it, so a custom agent's declared reset is advertised.
         if inst.is_structured() {
             use crate::acp::supervisor::SessionAgent;
+            resp.acp_agent_display_name = resp.acp_agent.as_deref().map(|name| {
+                // No config renames a built-in row, so the poll skips the resolve.
+                if let Some(row) = acp_registry.builtin_row(name) {
+                    return row.display_name.clone();
+                }
+                let cfg = session_cfg_cache.resolve(
+                    &inst.source_profile,
+                    &inst.repo_config_path().to_string_lossy(),
+                );
+                acp_registry.display_name(name, cfg).to_string()
+            });
             let agent = match worker_agent_keys.get(&inst.id) {
                 Some(key) => SessionAgent::Worker(key.clone()),
                 None => SessionAgent::Next {
@@ -1606,6 +1617,7 @@ mod workspace_ordering_tests {
             acp_session_id: None,
             import_pending: false,
             acp_agent: None,
+            acp_agent_display_name: None,
             acp_can_fork: false,
             structured_view_off: false,
             keeps_context: false,

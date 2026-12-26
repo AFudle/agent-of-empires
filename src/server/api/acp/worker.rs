@@ -1227,7 +1227,7 @@ async fn stop_acp_worker_inner(
 pub struct AcpAgentInfo {
     pub name: String,
     pub display_name: String,
-    /// Other ids a session may carry that run this agent, such as its tool.
+    /// Other ids, such as its tool, that the Daemon's agent picker resolves to this one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
     pub description: String,
@@ -1935,7 +1935,7 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn list_acp_agents_reads_the_profile_of_the_named_session() {
+    async fn agent_names_follow_the_sessions_own_profile() {
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let _home = crate::session::test_support::isolate_app_dir();
         let proxy = crate::plugin::plugins_dir().unwrap().join("acme.zeta/bin");
@@ -1944,10 +1944,20 @@ mod tests {
         crate::session::test_support::install_agent_plugin("acme.zeta", ZETA_MANIFEST);
         let work = toml::from_str("[session.agent_acp_cmd]\nzeta = \"my-zeta acp\"").unwrap();
         crate::session::save_profile_config("work", &work).unwrap();
-        let mut row = crate::session::Instance::new("zeta", "/tmp/aoe-zeta");
-        row.source_profile = "work".into();
-        let id = row.id.clone();
-        let state = crate::server::test_support::build_test_app_state(vec![row]);
+        let rows = ["work", "default"].map(|profile| {
+            let mut row = crate::session::Instance::new("zeta", "/tmp/aoe-zeta");
+            row.tool = "zeta".into();
+            row.view = crate::session::View::Structured;
+            row.source_profile = profile.into();
+            row
+        });
+        let id = rows[0].id.clone();
+        let state = crate::server::test_support::build_test_app_state(rows.into());
+
+        let workers = Default::default();
+        let listed = crate::server::api::sessions::project_sessions(&state, &workers).await;
+        let names = listed.iter().map(|s| s.acp_agent_display_name.as_deref());
+        assert!(names.eq([Some("zeta"), Some("Zeta Agent")]));
 
         for (session_id, aliases) in [(Some(id), 0), (None, 1)] {
             let query = axum::extract::Query(AcpAgentsQuery { session_id });

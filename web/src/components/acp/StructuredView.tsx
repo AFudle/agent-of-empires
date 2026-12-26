@@ -11,7 +11,7 @@ import { useMobileKeyboard } from "../../hooks/useMobileKeyboard";
 import { useWebSettings } from "../../hooks/useWebSettings";
 import { lastClearIndex } from "../../lib/acpHistoryWindow";
 import { visibleSessionNotices, type ElicitationResolution } from "../../lib/acpTypes";
-import { useAcpAgentNames } from "../../lib/agentDisplayName";
+import { SessionAgentNameContext, useSessionAgentNames } from "../../lib/sessionAgentName";
 import { connectionRetriesExhausted, isNewSessionStarting, notRunningCopy } from "./startupWait";
 import { AgentProfileProvider, useAgentProfile } from "../../lib/agentProfileContext";
 import type { AgentProfile } from "../../lib/agentProfile";
@@ -115,6 +115,8 @@ interface Props {
   agentProfile?: AgentProfile;
   /** Resolved ACP agent key; the switch-agent modal's fallback before any `AgentSwitched`. */
   acpAgent: string | null;
+  /** The session row's `acp_agent_display_name`. */
+  acpAgentDisplayName?: string;
   /** `hasStartedBefore(session)`. */
   startedBefore?: boolean;
   acpProvider: string | null;
@@ -207,14 +209,16 @@ export function StructuredView(props: Props) {
                     readOnly: !!props.serverReadOnly || !!props.trashedAt || !!props.archivedAt,
                   }}
                 >
-                  <AcpChrome
-                    view={props}
-                    ctx={ctx}
-                    showClearedTurns={showClearedTurns}
-                    onToggleClearedTurns={() => setShowClearedTurns((v) => !v)}
-                    toolDensity={toolDensity}
-                    onToggleToolDensity={toggleToolDensity}
-                  />
+                  <SessionAgentNameContext.Provider value={{ agent: props.acpAgent, name: props.acpAgentDisplayName }}>
+                    <AcpChrome
+                      view={props}
+                      ctx={ctx}
+                      showClearedTurns={showClearedTurns}
+                      onToggleClearedTurns={() => setShowClearedTurns((v) => !v)}
+                      toolDensity={toolDensity}
+                      onToggleToolDensity={toggleToolDensity}
+                    />
+                  </SessionAgentNameContext.Provider>
                 </BackgroundAgentsContext.Provider>
               )}
             </AcpRuntime>
@@ -281,7 +285,7 @@ function AcpChrome({
   const { sessionId, acpWorkerState, acpAgent } = view;
   const feedOnly = !!view.feedOnly;
   const { state, status } = ctx;
-  const agentName = useAcpAgentNames(sessionId);
+  const agentName = useSessionAgentNames();
   const startingAgent =
     !feedOnly && isNewSessionStarting(state, ctx, acpWorkerState, !!view.startedBefore)
       ? agentName(state.agent ?? acpAgent)
@@ -680,7 +684,7 @@ function ComposerDock({
   const { state, status } = ctx;
   const connecting =
     acpWorkerState === "running" && status !== "open" && !state.workerStopped && !state.workerRestarting;
-  const agentName = useAcpAgentNames(sessionId);
+  const agentName = useSessionAgentNames();
   const signInAgent = state.agent ?? acpAgent ?? view.tool;
   const [voiceOpen, setVoiceOpen] = useState(false);
   const { clear_aliases: clearAliases, compact_aliases: compactAliases } = useAgentProfile();

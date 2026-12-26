@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import { type RespawnState, useRespawnSession } from "../../hooks/useRespawnSession";
 import type { AcpState, AuthStatus } from "../../lib/acpTypes";
-import { useAcpAgentNames } from "../../lib/agentDisplayName";
+import { useSessionAgentNames } from "../../lib/sessionAgentName";
 import { useAgentProfile } from "../../lib/agentProfileContext";
 import { fetchAccountTargets, fetchAgents, switchSessionAccount } from "../../lib/api";
 import {
@@ -35,7 +35,6 @@ const PRIMARY = `${BUTTON_PRIMARY_SM.replace("hover:bg-brand-hover", "hover:ring
 
 /** Shown above the composer while the Agent's usage limit pauses the Session. */
 export function UsageLimitBanner({
-  sessionId,
   agent,
   rateLimit,
   autoResume,
@@ -51,7 +50,6 @@ export function UsageLimitBanner({
   accountListFailed = false,
   settingsHref,
 }: {
-  sessionId: string;
   agent: string | null;
   rateLimit: NonNullable<AcpState["rateLimit"]>;
   /** Unknown when undefined: then nothing is said about auto-resume. */
@@ -81,7 +79,7 @@ export function UsageLimitBanner({
     return () => clearInterval(tick);
   }, []);
 
-  const agentName = useAcpAgentNames(sessionId);
+  const agentName = useSessionAgentNames();
   const name = agent ? agentName(agent) : null;
   const parsed = rateLimit.resets_at ? new Date(rateLimit.resets_at) : null;
   const reset = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
@@ -313,7 +311,6 @@ export function UsageLimitSection({
     <>
       {rateLimit && (
         <UsageLimitBanner
-          sessionId={sessionId}
           agent={agent}
           rateLimit={rateLimit}
           autoResume={autoResume}

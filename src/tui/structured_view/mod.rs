@@ -483,7 +483,12 @@ fn apply_session_info(
     info: crate::acp::session_paths::SessionViewInfo,
 ) {
     state.transcript.session_title = Some(info.title.clone());
-    state.transcript.agent_name = Some(info.agent_label());
+    let agent = info.agent_label();
+    // Over the row names: only the session's own config knows what its agent runs.
+    if let Some(name) = info.acp_agent_display_name {
+        state.agent_names.insert(agent.clone(), name);
+    }
+    state.transcript.agent_name = Some(agent);
     state.path_roots = Some(info.paths);
 }
 
