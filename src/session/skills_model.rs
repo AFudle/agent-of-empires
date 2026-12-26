@@ -35,6 +35,9 @@ pub struct SkillRoot {
     pub legacy: bool,
     #[serde(skip)]
     pub dir: PathBuf,
+    /// The id propagation markers in `dir` name, which can outlive `id`.
+    #[serde(skip)]
+    marker: Cow<'static, str>,
 }
 
 impl SkillRoot {
@@ -46,8 +49,10 @@ impl SkillRoot {
         consumers: &[&'static str],
         primary_agent: &'static str,
     ) -> Self {
+        let id = id.into();
         Self {
-            id: id.into(),
+            marker: id.clone(),
+            id,
             label,
             relative_path: dir
                 .strip_prefix(home)
@@ -118,9 +123,19 @@ const STATIC_ROOTS: &[StaticRoot] = &[
     },
 ];
 
-/// OpenCode reads `~/.claude/skills` wherever Claude's store is, so a relocated
-/// store leaves that directory as a root of its own. Only naming it syncs into it.
-const OPENCODE_CLAUDE_ROOT: &str = "opencode-claude";
+/// OpenCode reads `~/.claude/skills` wherever Claude's store is. Merged into the
+/// declared root that resolves there, else a root of its own.
+const OPENCODE_CLAUDE: StaticRoot = StaticRoot {
+    id: "opencode-claude",
+    label: "OpenCode (~/.claude)",
+    relative_path: ".claude/skills",
+    consumers: &["opencode"],
+    primary_agent: "opencode",
+    legacy: false,
+};
+
+/// Copies there name the root the directory is under Claude's default store.
+const OPENCODE_CLAUDE_MARKER: &str = "claude-user";
 
 /// Every root under `home`: one per native agent declaring `skills`, in the
 /// store a launch would pick from `declared` (`session.agent_config_dir`) and
@@ -131,7 +146,6 @@ pub fn skill_roots(
     ambient: impl Fn(&str) -> Option<String>,
 ) -> Vec<SkillRoot> {
     let mut roots = Vec::new();
-    let mut opencode_claude = None;
     for agent in crate::agents::native_agents() {
         let Some(skills) = agent.native_skills else {
             continue;
@@ -153,37 +167,21 @@ pub fn skill_roots(
         let Ok(route) = store::resolve(store, &inputs, |path| Ok(path.to_path_buf())) else {
             continue;
         };
-        let default_dir = home.join(&store.default_dir);
         let store_dir = if route.default {
-            &default_dir
+            home.join(&store.default_dir)
         } else {
-            &route.dir
+            route.dir
         };
-        let mut consumers = vec![agent.name];
-        if agent.name == "claude" {
-            if route.default {
-                consumers.push("opencode");
-            } else {
-                opencode_claude = Some(SkillRoot::new(
-                    home,
-                    OPENCODE_CLAUDE_ROOT,
-                    "OpenCode (~/.claude)",
-                    default_dir.join(&skills.dir),
-                    &["opencode"],
-                    "opencode",
-                ));
-            }
-        }
         roots.push(SkillRoot::new(
             home,
             format!("{}-user", agent.name),
             &skills.label,
             store_dir.join(&skills.dir),
-            &consumers,
+            &[agent.name],
             agent.name,
         ));
     }
-    roots.extend(STATIC_ROOTS.iter().map(|root| SkillRoot {
+    let from_static = |root: &StaticRoot| SkillRoot {
         legacy: root.legacy,
         ..SkillRoot::new(
             home,
@@ -193,8 +191,17 @@ pub fn skill_roots(
             root.consumers,
             root.primary_agent,
         )
-    }));
-    roots.extend(opencode_claude);
+    };
+    roots.extend(STATIC_ROOTS.iter().map(from_static));
+    // Last, so `opencode-user` stays OpenCode's primary root.
+    let compat = from_static(&OPENCODE_CLAUDE);
+    match roots.iter_mut().find(|root| root.dir == compat.dir) {
+        Some(root) => root.consumers.extend(compat.consumers),
+        None => roots.push(SkillRoot {
+            marker: OPENCODE_CLAUDE_MARKER.into(),
+            ..compat
+        }),
+    }
     roots
 }
 
@@ -377,12 +384,14 @@ pub fn discover(roots: &[SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill> {
             &SkillProvenance::External {
                 root: root.id.to_string(),
             },
+            Some(&root.marker),
             &mut out,
         );
     }
     collect_from_dir(
         &app_dir.join("skills"),
         &SkillProvenance::AoeManaged,
+        None,
         &mut out,
     );
     out.sort_by(|a, b| {
@@ -395,8 +404,13 @@ pub fn discover(roots: &[SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill> {
 }
 
 /// Enumerate immediate child dirs of `root` that hold a `SKILL.md`, parse each, and push the
-/// metadata.
-fn collect_from_dir(root: &Path, provenance: &SkillProvenance, out: &mut Vec<DiscoveredSkill>) {
+/// metadata. A copy carrying `marker`'s propagation marker is AoE's own and skipped.
+fn collect_from_dir(
+    root: &Path,
+    provenance: &SkillProvenance,
+    marker: Option<&str>,
+    out: &mut Vec<DiscoveredSkill>,
+) {
     let entries = match std::fs::read_dir(root) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
@@ -414,10 +428,8 @@ fn collect_from_dir(root: &Path, provenance: &SkillProvenance, out: &mut Vec<Dis
             Ok(ft) if ft.is_dir() => {}
             _ => continue,
         }
-        if let SkillProvenance::External { root: root_id } = provenance {
-            if marker_at(&entry.path(), root_id, &name).is_some() {
-                continue;
-            }
+        if marker.is_some_and(|id| marker_at(&entry.path(), id, &name).is_some()) {
+            continue;
         }
         let skill_md = entry.path().join("SKILL.md");
         match std::fs::symlink_metadata(&skill_md) {
@@ -863,7 +875,12 @@ impl SyncOptions {
 /// directory holding a parseable `SKILL.md`.
 fn list_managed(managed_root: &Path) -> Vec<String> {
     let mut discovered = Vec::new();
-    collect_from_dir(managed_root, &SkillProvenance::AoeManaged, &mut discovered);
+    collect_from_dir(
+        managed_root,
+        &SkillProvenance::AoeManaged,
+        None,
+        &mut discovered,
+    );
     discovered.into_iter().map(|s| s.directory).collect()
 }
 
@@ -1068,8 +1085,17 @@ pub fn sync_root(
     root_id: &str,
     options: &SyncOptions,
 ) -> Result<Vec<SyncOutcome>, SkillError> {
-    let target = external_skill_dir(roots, root_id)?;
-    Ok(sync_skills_into(target, app_dir, root_id, options))
+    let root = skill_root(roots, root_id).ok_or_else(|| unsupported_root(root_id))?;
+    Ok(sync_into_root(root, app_dir, options))
+}
+
+/// Markers carry the root's marker id; outcomes report its id.
+fn sync_into_root(root: &SkillRoot, app_dir: &Path, options: &SyncOptions) -> Vec<SyncOutcome> {
+    let mut outcomes = sync_skills_into(&root.dir, app_dir, &root.marker, options);
+    for outcome in &mut outcomes {
+        outcome.root = root.id.to_string();
+    }
+    outcomes
 }
 
 /// Reconcile the managed store into every host root, so a skill authored once
@@ -1081,8 +1107,7 @@ pub fn sync_all_roots(
 ) -> Vec<SyncOutcome> {
     roots
         .iter()
-        .filter(|root| root.id != OPENCODE_CLAUDE_ROOT)
-        .flat_map(|root| sync_skills_into(&root.dir, app_dir, &root.id, options))
+        .flat_map(|root| sync_into_root(root, app_dir, options))
         .collect()
 }
 
@@ -1095,18 +1120,17 @@ pub fn sync_for_agent(
     let root = primary_root_for_agent(roots, agent)?;
     // Never replaces: a session launching must not overwrite a skill the user
     // wrote by hand, no matter what the managed store contains.
-    Some(sync_skills_into(
-        &root.dir,
-        app_dir,
-        &root.id,
-        &SyncOptions::default(),
-    ))
+    Some(sync_into_root(root, app_dir, &SyncOptions::default()))
 }
 
 fn external_skill_dir<'a>(roots: &'a [SkillRoot], root: &str) -> Result<&'a Path, SkillError> {
     skill_root(roots, root)
         .map(|entry| entry.dir.as_path())
-        .ok_or_else(|| SkillError::InvalidInput(format!("unsupported skills root {root:?}")))
+        .ok_or_else(|| unsupported_root(root))
+}
+
+fn unsupported_root(root: &str) -> SkillError {
+    SkillError::InvalidInput(format!("unsupported skills root {root:?}"))
 }
 
 /// The designated root that a source-qualified skill's directory must live
@@ -1403,30 +1427,30 @@ mod tests {
     }
 
     #[test]
-    fn a_relocated_claude_store_leaves_the_default_directory_to_opencode() {
+    fn moving_claudes_store_keeps_updating_the_copies_left_for_opencode() {
         let tmp = tempfile::tempdir().unwrap();
         let (home, app) = (tmp.path().join("home"), tmp.path().join("app"));
         let moved = tmp.path().join("moved");
-        write_skill(&moved.join("skills"), "theirs", "theirs", "d");
         create_skill(&app, "mine", Some("d")).unwrap();
+        sync_all_roots(&roots_in(&home), &app, &SyncOptions::default());
+
         let roots = skill_roots(
             &home,
             |_| None,
             |var| (var == "CLAUDE_CONFIG_DIR").then(|| moved.display().to_string()),
         );
+        let changed = "---\nname: mine\ndescription: d2\n---\n\nnew\n";
+        edit_skill(&roots, &app, "mine", changed).unwrap();
+        let outcomes = sync_all_roots(&roots, &app, &SyncOptions::default());
+        let status = |id: &str| outcomes.iter().find(|o| o.root == id).unwrap().status;
+        assert_eq!(status("opencode-claude"), SyncStatus::Updated);
+        assert_eq!(status("claude-user"), SyncStatus::Created);
+        assert_eq!(discover(&roots, &app).len(), 1, "copies are not listed");
 
-        let found = discover(&roots, &app);
-        assert_eq!(found[1].provenance.label(), "external:claude-user");
-        sync_all_roots(&roots, &app, &SyncOptions::default());
-        assert!(moved.join("skills/mine/SKILL.md").is_file());
-        assert!(!home.join(".claude/skills").exists());
-
-        let claude = skill_root(&roots, "claude-user").unwrap();
-        assert_eq!(claude.consumers, ["claude"]);
-        let opencode = skill_root(&roots, OPENCODE_CLAUDE_ROOT).unwrap();
-        assert_eq!(opencode.relative_path, ".claude/skills");
         let primary = primary_root_for_agent(&roots, "opencode").unwrap();
         assert_eq!(primary.id, "opencode-user");
+        let back = sync_all_roots(&roots_in(&home), &app, &SyncOptions::default());
+        assert!(back.iter().all(|o| o.status == SyncStatus::Unchanged));
     }
 
     fn write_skill(dir: &Path, directory: &str, name: &str, description: &str) {
