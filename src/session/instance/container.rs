@@ -2588,6 +2588,27 @@ mod tests {
         assert_eq!(hook_runs(&counter), 1);
     }
 
+    #[test]
+    #[serial_test::serial]
+    #[serial_test::serial(hook_base)]
+    fn a_launch_mints_before_start_again_only_once_it_is_stale() {
+        let (_hg, _, _base) = crate::hooks::test_support::BaseGuard::ready();
+        let home = tempfile::TempDir::new().unwrap();
+        let _home = crate::session::test_support::isolate_home(home.path());
+        let counter = counting_before_start_hook(home.path(), "echo FOO=bar");
+        let mut inst = sandboxed_instance("claude");
+        inst.project_path = home.path().to_string_lossy().into_owned();
+
+        inst.test_ensure_before_start_env(true).unwrap();
+        inst.test_ensure_before_start_env(true).unwrap();
+        assert_eq!(hook_runs(&counter), 1, "fresh");
+
+        let stale = std::time::Instant::now().checked_sub(BEFORE_START_RESOLUTION_MAX_AGE);
+        inst.before_start_minted_for_launch = Some(stale.expect("an instant that far back"));
+        inst.test_ensure_before_start_env(true).unwrap();
+        assert_eq!(hook_runs(&counter), 2, "stale");
+    }
+
     fn hook_prelude(home: &std::path::Path) {
         set_shared_credential_mode(SharedCredentialMode::SeparateLogin);
         write_shared_credential(home, "{}");
