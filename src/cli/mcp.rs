@@ -1515,6 +1515,23 @@ pub(super) async fn local_daemon(why: &str) -> Result<crate::acp::client::HttpCl
     Ok(crate::acp::client::HttpClient::new(endpoint)?)
 }
 
+/// The local daemon when one already runs, for a read that must not start one.
+/// `None` also when the configured daemon is remote, which is said on stderr.
+pub(super) fn running_local_daemon(why: &str) -> Result<Option<crate::acp::client::HttpClient>> {
+    use crate::acp::client::discovery::{discover, DiscoveryError};
+
+    let configured = crate::acp::client::discovery::discover_env().map(|e| e.base_url);
+    if let Some(url) = remote_daemon(configured.as_deref()) {
+        eprintln!("note: the daemon at {url} is remote, and {why}");
+        return Ok(None);
+    }
+    match discover() {
+        Ok(endpoint) => Ok(Some(crate::acp::client::HttpClient::new(endpoint)?)),
+        Err(DiscoveryError::NoLocalDaemon) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The MCP servers the plugin that owns `agent` lists, or `None` when no plugin does.
 async fn provided_servers(
     agent: &str,

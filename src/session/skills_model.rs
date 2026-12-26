@@ -267,7 +267,7 @@ impl SkillProvenance {
 
 /// One discovered skill's list-safe metadata: its identity (`directory`), its frontmatter
 /// `name`/`description`, and where it came from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredSkill {
     pub provenance: SkillProvenance,
@@ -277,7 +277,7 @@ pub struct DiscoveredSkill {
 }
 
 /// A skill read in full: its metadata plus the raw `SKILL.md` content.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadSkill {
     pub provenance: SkillProvenance,

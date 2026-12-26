@@ -7,10 +7,14 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use reqwest::Method;
+use serde_json::Value;
 
+use crate::acp::client::HttpClient;
 use crate::daemon::transport::path_segment;
 
-use crate::session::skills_model::{self, SkillError, SkillProvenance, SkillRoot};
+use crate::session::skills_model::{
+    self, DiscoveredSkill, ReadSkill, SkillError, SkillProvenance, SkillRoot,
+};
 
 #[derive(Subcommand, Debug)]
 pub enum SkillCommands {
@@ -31,7 +35,8 @@ pub enum SkillCommands {
 }
 
 impl SkillCommands {
-    /// Writes go through the Daemon; list and view read local files.
+    /// Writes go through the Daemon. List and view ask a local Daemon that
+    /// already runs, else read local files.
     pub fn writes(&self) -> bool {
         !matches!(self, Self::List(_) | Self::View(_))
     }
@@ -109,10 +114,11 @@ pub struct SkillSyncArgs {
     json: bool,
 }
 
-pub async fn run(command: SkillCommands) -> Result<()> {
+/// `profile` applies to a list or view that reads local files.
+pub async fn run(profile: &str, command: SkillCommands) -> Result<()> {
     match command {
-        SkillCommands::List(args) => list(args),
-        SkillCommands::View(args) => view(args),
+        SkillCommands::List(args) => list(profile, args).await,
+        SkillCommands::View(args) => view(profile, args).await,
         SkillCommands::Add(args) => add(args).await,
         SkillCommands::Edit(args) => edit(args).await,
         SkillCommands::Adopt(args) => adopt(args).await,
@@ -121,9 +127,25 @@ pub async fn run(command: SkillCommands) -> Result<()> {
     }
 }
 
-fn list(args: SkillListArgs) -> Result<()> {
-    let roots = skills_model::host_skill_roots()?;
-    let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
+/// The daemon whose answer matches what `adopt` would copy.
+fn reader() -> Result<Option<HttpClient>> {
+    super::mcp::running_local_daemon("this command reads this host's files")
+}
+
+async fn list(profile: &str, args: SkillListArgs) -> Result<()> {
+    let (skills, roots): (Vec<DiscoveredSkill>, Value) = match reader()? {
+        Some(client) => {
+            let mut reply = client.mutate(Method::GET, "/api/skills", None).await?;
+            // Typed, so the endpoint's extra fields stay out of `--json`.
+            let skills = serde_json::from_value(reply["skills"].take())?;
+            (skills, reply["roots"].take())
+        }
+        None => {
+            let roots = skills_model::host_skill_roots(profile)?;
+            let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
+            (skills, serde_json::to_value(&roots)?)
+        }
+    };
     if args.json {
         println!(
             "{}",
@@ -150,12 +172,24 @@ fn list(args: SkillListArgs) -> Result<()> {
     Ok(())
 }
 
-fn view(args: SkillViewArgs) -> Result<()> {
-    let roots = skills_model::host_skill_roots()?;
-    let app_dir = crate::session::get_app_dir()?;
-    let provenance = parse_source(&roots, &args.source)?;
-    let skill = skills_model::read_skill(&roots, &app_dir, &provenance, &args.directory)
-        .map_err(skill_error)?;
+async fn view(profile: &str, args: SkillViewArgs) -> Result<()> {
+    let skill: ReadSkill = match reader()? {
+        Some(client) => {
+            let path = format!(
+                "/api/skills/{}/{}",
+                path_segment(&args.source)?,
+                path_segment(&args.directory)?
+            );
+            serde_json::from_value(client.mutate(Method::GET, &path, None).await?)?
+        }
+        None => {
+            let roots = skills_model::host_skill_roots(profile)?;
+            let provenance = parse_source(&roots, &args.source)?;
+            let app_dir = crate::session::get_app_dir()?;
+            skills_model::read_skill(&roots, &app_dir, &provenance, &args.directory)
+                .map_err(skill_error)?
+        }
+    };
     if args.json {
         println!("{}", serde_json::to_string_pretty(&skill)?);
     } else {
@@ -243,14 +277,9 @@ fn read_stdin_capped() -> Result<String> {
 }
 
 async fn adopt(args: SkillAdoptArgs) -> Result<()> {
-    let roots = skills_model::host_skill_roots()?;
-    let provenance = parse_external_source(&roots, &args.source)?;
-    let SkillProvenance::External { root } = provenance else {
-        unreachable!("parse_external_source returns External");
-    };
     let path = format!(
         "/api/skills/{}/{}/adopt",
-        path_segment(&root)?,
+        path_segment(&args.source)?,
         path_segment(&args.directory)?
     );
     let body = serde_json::json!({ "destination": args.destination });
@@ -318,13 +347,8 @@ async fn sync(args: SkillSyncArgs) -> Result<()> {
 
 fn parse_source(roots: &[SkillRoot], source: &str) -> Result<SkillProvenance> {
     if source == "aoe-managed" {
-        Ok(SkillProvenance::AoeManaged)
-    } else {
-        parse_external_source(roots, source)
+        return Ok(SkillProvenance::AoeManaged);
     }
-}
-
-fn parse_external_source(roots: &[SkillRoot], source: &str) -> Result<SkillProvenance> {
     if skills_model::skill_root(roots, source).is_none() {
         let ids = roots
             .iter()
