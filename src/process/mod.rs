@@ -4655,7 +4655,10 @@ mod tests {
         noise.extend(b"error: ");
         std::io::Write::write_all(&mut child, &noise).unwrap();
         capture.enforce(Retain::Tail).unwrap();
-        assert_eq!(capture.read_from(0, 1).unwrap(), [0], "the disk is freed");
+        // A filesystem that cannot punch holes keeps the prefix.
+        if capture.freed > 0 {
+            assert_eq!(capture.read_from(0, 1).unwrap(), [0], "the disk is freed");
+        }
         std::io::Write::write_all(&mut child, b"no space left").unwrap();
         let tail = capture.finish(Retain::Tail).unwrap();
         assert_eq!(tail.len() as u64, OUTPUT_TAIL);
