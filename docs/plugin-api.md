@@ -415,11 +415,11 @@ The install and update consent prompt lists each row a launch applies: its sourc
 
 ```toml
 [[agent_integrations.sandbox_layers]]
-run = [["sh", "-c", "curl -fsSL https://example.com/install.sh | sh"]]
+run = [["sh", "-c", "curl -fsSL https://example.com/install.sh -o /tmp/install.sh && sh /tmp/install.sh"]]
 env = { PATH = "/root/.local/bin:${PATH}" }
 ```
 
-- `run` lists command lines as argv. They run in order without a shell, as the image's user, with network access and no build context.
+- `run` lists command lines as argv. They run in order without a shell, as the image's user, with network access and no build context. A build fails only when a `run` line exits nonzero.
 - `env` is set before the layer's `run` lines and stays in the image. `${NAME}` expands to the image's value. A value cannot hold a double quote or a backslash.
 - At most 4 rows, with at most 32 command lines, 32 arguments per line and 32 variables each.
 
