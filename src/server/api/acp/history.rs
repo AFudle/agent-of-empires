@@ -661,7 +661,11 @@ pub(crate) async fn importable_sessions(
         let failed = |e: anyhow::Error| ListSessionsError::Failed(format!("{e:#}"));
         let call = call.map_err(failed)?;
         let reply = call.dispatch().await.map_err(failed)?;
-        let listed = call.sessions(reply).map_err(failed)?;
+        // Stats every entry.
+        let listed = tokio::task::spawn_blocking(move || call.sessions(reply))
+            .await
+            .map_err(join_failed)?
+            .map_err(failed)?;
         return Ok(retain_importable(listed.sessions, &owned, listed.truncated));
     }
     if !claude
