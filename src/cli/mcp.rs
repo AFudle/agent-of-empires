@@ -1538,7 +1538,7 @@ pub(super) fn running_local_daemon(why: &str) -> Result<Option<crate::acp::clien
     }
 }
 
-/// The plugin's reply, or `None` when the daemon's mode refuses provider calls and the
+/// The plugin's reply, or `None` when the daemon refuses before asking the plugin and the
 /// caller must use aoe's own reader. A declared provider stays authoritative otherwise.
 pub(super) async fn ask_provider(
     client: &crate::acp::client::HttpClient,
@@ -1548,7 +1548,9 @@ pub(super) async fn ask_provider(
 ) -> Result<Option<serde_json::Value>, HttpError> {
     match client.call_plugin_provider(plugin_id, name, params).await {
         Ok(reply) => Ok(Some(reply)),
-        Err(error @ (HttpError::ReadOnly | HttpError::CityhallMode)) => {
+        Err(
+            error @ (HttpError::ReadOnly | HttpError::CityhallMode | HttpError::LocalOwnerRequired),
+        ) => {
             eprintln!("note: {error}; reading without plugin {plugin_id}");
             Ok(None)
         }
@@ -1881,14 +1883,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_daemon_mode_refusal_falls_back_from_a_provider() {
+    async fn only_a_refusal_before_the_plugin_falls_back_from_a_provider() {
         use crate::daemon::{ApiErrorCode, DaemonEndpoint, Source};
         use axum::{extract::Path, routing::post, Router};
 
         let codes = [
             (ApiErrorCode::ReadOnly, true),
             (ApiErrorCode::CityhallMode, true),
-            (ApiErrorCode::LocalOwnerRequired, false),
+            (ApiErrorCode::LocalOwnerRequired, true),
             (ApiErrorCode::ProviderWorkerGone, false),
         ];
         let app = Router::new().route(
