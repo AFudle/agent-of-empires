@@ -218,16 +218,17 @@ pub fn skill_roots(
     roots
 }
 
-/// The roots outside any session: `profile`'s config and this process's
-/// environment.
+/// The roots outside any session: `profile`'s config and host environment,
+/// looked up as a launch does.
 pub fn host_skill_roots(profile: &str) -> Result<Vec<SkillRoot>> {
-    let home = home_dir()?;
     let profile = super::config::effective_profile(profile);
     let config = super::config::profile_config::resolve_config_or_warn(&profile);
+    let home = super::instance::host_home(&config.environment)
+        .context("could not resolve home dir for skills discovery")?;
     Ok(skill_roots(
         &home,
         |tool| config.session.agent_config_dir_for(tool, &home),
-        |var| std::env::var(var).ok(),
+        |var| crate::hooks::resolve_config_dir_override(var, &config.environment),
     ))
 }
 
@@ -381,10 +382,6 @@ fn split_closing_fence(after_open: &str) -> Option<(&str, &str)> {
 /// writable layer and one of the two roots the `fs.*` RPCs may touch.
 pub fn managed_skills_dir() -> Result<PathBuf> {
     Ok(super::get_app_dir()?.join("skills"))
-}
-
-fn home_dir() -> Result<PathBuf> {
-    dirs::home_dir().context("could not resolve home dir for skills discovery")
 }
 
 /// Discover every skill across all host-discovered roots and the managed store, source-qualified

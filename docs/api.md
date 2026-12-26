@@ -361,10 +361,11 @@ Physical source roots are stable ids:
 | `aoe-managed` | `<app-dir>/skills` | AoE-managed packages |
 
 Claude's store is `session.agent_config_dir` for `claude`, else
-`CLAUDE_CONFIG_DIR`, else `~/.claude`. When it is not `~/.claude`, `claude-user`
+`CLAUDE_CONFIG_DIR` from the profile's host `environment` or the process, else
+`~/.claude`. A `HOME` entry in `environment` moves `~`. When it is not `~/.claude`, `claude-user`
 serves Claude only, and OpenCode, which always reads `~/.claude/skills`, gets
 that directory as `opencode-claude`. A root's `relativePath` is absolute when it
-is outside the home directory. The skills endpoints read `agent_config_dir` from
+is outside the home directory. The skills endpoints read both settings from
 the profile the Daemon serves.
 
 ### GET /api/skills

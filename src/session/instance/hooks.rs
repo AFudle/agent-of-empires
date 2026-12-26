@@ -1172,7 +1172,7 @@ fn host_hooks_acknowledged() -> bool {
         .is_some_and(|config| config.app_state.has_acknowledged_agent_hooks)
 }
 
-pub(super) fn host_home(host_environment: &[String]) -> Option<std::path::PathBuf> {
+pub(in crate::session) fn host_home(host_environment: &[String]) -> Option<std::path::PathBuf> {
     crate::session::environment::resolve_host_environment_value(host_environment, "HOME")
         .map(std::path::PathBuf::from)
         .or_else(dirs::home_dir)
