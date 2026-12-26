@@ -179,10 +179,11 @@ impl RuntimeBuilder<'_> {
         let mut cmd = base.command();
         cmd.args(["build", "-t", tag, "-"]).stdin(stdin);
         tracing::info!(target: "containers.image", runtime = %base.name, %tag, "building sandbox image layers");
-        let output = match crate::process::run_until_cancelled_process_group(
+        let output = match crate::process::run_until_cancelled_process_group_keeping_tail(
             &mut cmd,
             BUILD_TIMEOUT,
             self.cancel,
+            None,
         ) {
             Ok(output) => output,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
