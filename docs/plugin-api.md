@@ -627,7 +627,7 @@ A `dynamic_select`'s options are resolved by the **host** at render time, so the
 
 | `option_source` | Choices |
 |---|---|
-| `acp.agents` | ACP-capable agents the host knows *and whose adapter is installed on this host*. Uninstalled harnesses are not offered. |
+| `acp.agents` | ACP-capable agents the host knows *and whose adapter is installed on this host*. Uninstalled harnesses are not offered. The value is the agent id; the label is its display name, with the id added when two agents share one. |
 | `acp.models` | Models the selected agent advertised. Needs the agent via `depends_on`. |
 | `acp.modes` | Approval modes the selected agent advertised. Needs the agent via `depends_on`. |
 | `projects` | Registered projects (value is the project path). |
@@ -699,7 +699,7 @@ With `api_version >= 9` a worker can discover ACP capabilities and create host-o
 
 | Method | Capability | Purpose |
 |---|---|---|
-| `acp.capabilities.get` | `acp.capabilities.read` | List agents and their advertised models / modes / thought-levels (never launches an agent; a never-run agent reports `catalog_status: undiscovered` with empty lists). |
+| `acp.capabilities.get` | `acp.capabilities.read` | List agents and their advertised models / modes / thought-levels (never launches an agent; a never-run agent reports `catalog_status: undiscovered` with empty lists). `display_name` is the name the agent's plugin or aoe declares, else the id. |
 | `acp.capabilities.probe` | `acp.capabilities.probe` | Populate the catalog for one agent (optional `agent_id`; otherwise every undiscovered registry agent) via a handshake-only probe, then return the same shape as `acp.capabilities.get`. Spawns the adapter and runs initialize + `session/new` with **no prompt turn** (no tokens); each probe degrades to a no-op on failure. `api_version >= 11`. |
 | `sessions.create` | `session.create` (+ `session.prompt` for an initial turn, + `session.unattended` for an unattended mode) | Create a structured session, optionally with an initial turn and a plugin-scoped idempotency key. |
 | `sessions.turn.send` | `session.prompt` | Deliver a turn to a session **this plugin created**. |

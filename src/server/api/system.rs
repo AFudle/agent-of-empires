@@ -3485,10 +3485,6 @@ impl std::fmt::Display for DefaultModelRefused {
 
 impl std::error::Error for DefaultModelRefused {}
 
-fn agent_display(agent: &str) -> &str {
-    crate::acp::agent_registry::display_name_for(agent).unwrap_or(agent)
-}
-
 /// 404 unless `name` is an existing profile, even on a first run with none, so a write
 /// can't mint `profiles/<name>`.
 fn require_listed_profile(name: &str) -> Result<(), axum::response::Response> {
@@ -3606,9 +3602,8 @@ pub async fn set_agent_default_model(
             settings_write_pause(&AGENT_DEFAULT_MODEL_READ, &name);
             let resolved = crate::session::merge_configs(global.clone(), profile);
             // Only a name a spawn reads defaults under: the spawn's registry or a valid command.
-            let registered = crate::acp::AgentRegistry::with_defaults()
-                .get(&agent)
-                .is_some();
+            let registry = crate::acp::AgentRegistry::with_defaults();
+            let registered = registry.get(&agent).is_some();
             let own_cmd = resolved
                 .session
                 .agent_acp_cmd
@@ -3619,7 +3614,7 @@ pub async fn set_agent_default_model(
                     match crate::acp::inherited_acp_base(&agent, &resolved.session.agent_detect_as)
                     {
                         Some(base) => {
-                            let base = agent_display(&base);
+                            let base = registry.display_name(&base, &resolved.session);
                             format!("{agent} runs as {base} in Structured view, so it uses {base}'s Agent defaults.")
                         }
                         None => format!("unknown Agent '{agent}'"),
@@ -3635,7 +3630,7 @@ pub async fn set_agent_default_model(
                     crate::daemon::ApiErrorCode::ModelPinned,
                     format!(
                         "{}'s model is pinned in Agent defaults; change it there.",
-                        agent_display(&agent)
+                        registry.display_name(&agent, &resolved.session)
                     ),
                 )
                 .into());

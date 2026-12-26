@@ -528,6 +528,20 @@ impl AgentRegistry {
         self.paired_agent(tool).or_else(|| self.resolved(tool))
     }
 
+    /// The name to show users for `name`: the declared name of the row a spawn of it runs, or
+    /// `name` itself for the user's own command or a wrapper that inherits its base.
+    pub fn display_name<'a>(
+        &'a self,
+        name: &'a str,
+        session: &crate::session::config::SessionConfig,
+    ) -> &'a str {
+        self.launched_row(name, session)
+            .filter(|row| row.answers_to(name) || row.paired_tool.as_deref() == Some(name))
+            .map(|row| row.display_name.as_str())
+            .or_else(|| display_name_for(name))
+            .unwrap_or(name)
+    }
+
     /// Entries sorted by name.
     pub fn list(&self) -> Vec<(&String, &AgentSpec)> {
         let mut entries: Vec<_> = self.agents.iter().map(|(n, a)| (n, &a.spec)).collect();
@@ -1201,6 +1215,17 @@ mod tests {
             assert_eq!(got.from_registry, from_registry, "{name}");
             assert_eq!(got.proxy.is_some(), proxied, "{name}");
         }
+        for (name, shown) in [
+            ("claude", "Claude Code"),
+            ("zeta-acp", "Acp"),
+            ("zzmine", "Acp"),
+            ("zeta-cli", "zeta-cli"),
+            ("wrapper", "wrapper"),
+            ("nope", "nope"),
+        ] {
+            assert_eq!(registry.display_name(name, &session), shown, "{name}");
+        }
+        assert_eq!(registry.display_name("zeta-cli", &bare), "Acp");
         assert!(registry.resolve_spec("nope", &session).unwrap().is_none());
     }
 

@@ -126,12 +126,12 @@ async fn acp_agent_options(state: &AppState) -> Vec<SelectOption> {
 
     // Custom ACP agents live in the per-profile config, so resolve the profile
     // and keep entries whose command parses as a valid ACP adapter.
-    let custom = state
+    let (custom, session) = state
         .blocking_on_served_profile(|profile| {
             let session =
                 crate::session::config::profile_config::resolve_config_or_warn(profile).session;
             let detect_as = &session.agent_detect_as;
-            session
+            let custom = session
                 .agent_acp_cmd
                 .iter()
                 .filter(|(name, cmd)| {
@@ -149,7 +149,8 @@ async fn acp_agent_options(state: &AppState) -> Vec<SelectOption> {
                         })
                         .cloned(),
                 )
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (custom, session)
         })
         .await
         .unwrap_or_default();
@@ -159,7 +160,24 @@ async fn acp_agent_options(state: &AppState) -> Vec<SelectOption> {
 
     opts.sort_by(|a, b| a.value.cmp(&b.value));
     opts.dedup_by(|a, b| a.value == b.value);
+    label_agent_options(&mut opts, |id| {
+        registry.display_name(id, &session).to_string()
+    });
     opts
+}
+
+/// Label each option by its Agent's name, adding the id where two share one (`claude` and its
+/// legacy alias `claude-code`).
+fn label_agent_options(opts: &mut [SelectOption], name: impl Fn(&str) -> String) {
+    let names: Vec<String> = opts.iter().map(|opt| name(&opt.value)).collect();
+    for (opt, name) in opts.iter_mut().zip(&names) {
+        let shared = names.iter().filter(|other| *other == name).count() > 1;
+        opt.label = if shared {
+            format!("{name} ({})", opt.value)
+        } else {
+            name.clone()
+        };
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -267,6 +285,23 @@ fn pinned_model_for_agent(profile: &str, agent: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::session::Instance;
+
+    #[test]
+    fn agents_sharing_a_name_are_told_apart_by_id() {
+        let mut opts = ["claude", "claude-code", "codex"].map(|id| SelectOption::new(id, id));
+        label_agent_options(&mut opts, |id| {
+            if id == "codex" {
+                "Codex"
+            } else {
+                "Claude Code"
+            }
+            .to_string()
+        });
+        assert_eq!(
+            opts.map(|opt| opt.label),
+            ["Claude Code (claude)", "Claude Code (claude-code)", "Codex"]
+        );
+    }
 
     #[tokio::test]
     #[serial_test::serial]

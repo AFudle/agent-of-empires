@@ -2353,10 +2353,10 @@ impl SuggestionsFeed {
     /// "Starts with Claude Code · Structured · worktree", from what Start will create.
     fn preset_line(&self, item: &Item) -> Option<String> {
         let start = item.start.as_ref()?;
-        let agent =
-            crate::acp::agent_registry::display_name_for(&start.agent).unwrap_or(&start.agent);
+        let agent = crate::agents::labels_for(&start.agent)
+            .map_or_else(|| start.agent.clone(), |(name, _)| name);
         let mut parts = vec![
-            plain_line(agent),
+            plain_line(&agent),
             if start.view == "structured" {
                 "Structured"
             } else {
