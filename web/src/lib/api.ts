@@ -2266,6 +2266,8 @@ export interface ContextPrimerResponse {
 
 export interface AcpAgentInfo {
   name: string;
+  /** Plain name, which entries may share. Absent from an older Daemon. */
+  display_name?: string;
   description: string;
   command: string;
   /** Registry lifecycle state, same contract as `/api/agents`: omitted
@@ -2279,7 +2281,8 @@ export interface AcpAgentInfo {
  *  this is the *acp* registry used by the rate-limit recovery
  *  modal to populate the handoff target list. See #1282. */
 export async function fetchAcpAgents(): Promise<AcpAgentInfo[]> {
-  return (await fetchJson<AcpAgentInfo[]>("/api/acp/agents")) ?? [];
+  const agents = await fetchJson<AcpAgentInfo[]>("/api/acp/agents");
+  return Array.isArray(agents) ? agents : [];
 }
 
 /** One agent's last-observed config options, from the recall cache. */

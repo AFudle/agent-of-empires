@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { AgentInfo } from "../../lib/types";
-import { setAgentNames } from "../../lib/agentDisplayName";
+import { setAgentNames, useAcpAgentNames, useAgentDisplayNames } from "../../lib/agentDisplayName";
 import { clearPendingSwitchAccount, requestSwitchAccount } from "../../lib/switchAccountTrigger";
 import { AgentProfileProvider } from "../../lib/agentProfileContext";
 import { CLAUDE_PROFILE, CODEX_PROFILE } from "../../lib/__tests__/agentProfileFixtures";
@@ -20,7 +20,7 @@ vi.mock("../../lib/api", () => ({
 }));
 vi.mock("../../lib/toastBus", () => ({ reportError: vi.fn() }));
 
-import { fetchAccountTargets, fetchAgents, switchSessionAccount } from "../../lib/api";
+import { fetchAccountTargets, fetchAcpAgents, fetchAgents, switchSessionAccount } from "../../lib/api";
 import { reportError } from "../../lib/toastBus";
 
 const NOW = new Date("2026-10-22T10:00:00Z");
@@ -41,6 +41,7 @@ beforeEach(() => {
   setAgentNames([agent("claude"), agent("codex")]);
   vi.mocked(fetchAgents).mockResolvedValue([agent("claude"), agent("codex")]);
   vi.mocked(fetchAccountTargets).mockResolvedValue([]);
+  vi.mocked(fetchAcpAgents).mockResolvedValue([]);
 });
 
 type BannerProps = React.ComponentProps<typeof UsageLimitBanner>;
@@ -281,4 +282,19 @@ describe("UsageLimitSection", () => {
     await act(async () => settle({ ok: true }));
     expect(screen.queryByTestId("usage-limit-failover")).toBeNull();
   });
+});
+
+it("names an ACP agent by its ACP name and a tool by its tool name, each filling the other's gaps", async () => {
+  vi.mocked(fetchAcpAgents).mockResolvedValue(
+    [
+      ["codex", "Codex ACP"],
+      ["zeta-acp", "Zeta Agent"],
+    ].map(([name, display_name]) => ({ name: name!, display_name, description: "", command: "" })),
+  );
+  const { result } = renderHook(() => ({ acp: useAcpAgentNames(), tool: useAgentDisplayNames() }));
+  await waitFor(() => expect(result.current.acp("zeta-acp")).toBe("Zeta Agent"));
+  expect(result.current.tool("zeta-acp")).toBe("Zeta Agent");
+  expect(result.current.acp("codex")).toBe("Codex ACP");
+  expect(result.current.tool("codex")).toBe("Codex");
+  expect(result.current.acp("claude")).toBe("Claude Code");
 });

@@ -96,6 +96,7 @@ export async function installDefaultMocks(page: Page) {
     { "aoe-runtime-epoch": "mock-runtime", "aoe-runtime-revision": "1" },
   );
   for (const list of ["agents", "profiles", "groups", "devices", "themes"]) await inert(`/api/${list}`, []);
+  await inert("/api/acp/agents", []);
   await inert("/api/recent-projects", { projects: [] });
   await inert("/api/filesystem/home", { path: "/home/user" });
   await inert("/api/filesystem/browse", { entries: [], has_more: false });

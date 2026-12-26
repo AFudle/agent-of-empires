@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 
 import { type RespawnState, useRespawnSession } from "../../hooks/useRespawnSession";
 import type { AcpState, AuthStatus } from "../../lib/acpTypes";
-import { useAgentDisplayNames } from "../../lib/agentDisplayName";
+import { useAcpAgentNames } from "../../lib/agentDisplayName";
 import { useAgentProfile } from "../../lib/agentProfileContext";
 import { fetchAccountTargets, fetchAgents, switchSessionAccount } from "../../lib/api";
 import {
@@ -79,7 +79,7 @@ export function UsageLimitBanner({
     return () => clearInterval(tick);
   }, []);
 
-  const agentName = useAgentDisplayNames();
+  const agentName = useAcpAgentNames();
   const name = agent ? agentName(agent) : null;
   const parsed = rateLimit.resets_at ? new Date(rateLimit.resets_at) : null;
   const reset = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;

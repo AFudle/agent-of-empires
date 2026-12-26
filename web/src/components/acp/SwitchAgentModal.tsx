@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchAcpAgents, fetchContextPrimer, switchAcpAgent, type AcpAgentInfo } from "../../lib/api";
-import { useAgentDisplayNames } from "../../lib/agentDisplayName";
+import { useAcpAgentNames } from "../../lib/agentDisplayName";
 import { CancelButton, ConfirmButton, Dialog } from "../Dialog";
 import { CHOICE, CHOICE_SELECTED } from "../../lib/surfaces";
 
@@ -31,7 +31,7 @@ export function SwitchAgentModal({
 }: Props) {
   const [agents, setAgents] = useState<AcpAgentInfo[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const agentName = useAgentDisplayNames();
+  const agentName = useAcpAgentNames();
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +98,13 @@ export function SwitchAgentModal({
 
   if (!open) return null;
 
+  const nameOf = (id: string) => agents.find((a) => a.name === id)?.display_name ?? agentName(id);
+  // Aliases share a name, so their ids tell the choices apart.
+  const labelOf = (id: string) => {
+    const name = nameOf(id);
+    return agents.some((a) => a.name !== id && nameOf(a.name) === name) ? `${name} (${id})` : name;
+  };
+
   const handleConfirm = async () => {
     if (!selected) return;
     setSubmitting(true);
@@ -115,8 +122,8 @@ export function SwitchAgentModal({
       const recap = primer?.primer?.trim() ?? "";
       const unprocessed = primer?.unprocessed_prompt?.trim() ?? "";
       const prefill = buildHandoffPrefill({
-        from: currentAgent ?? "previous agent",
-        to: selected,
+        from: currentAgent ? labelOf(currentAgent) : "previous agent",
+        to: labelOf(selected),
         recap,
         unprocessed,
         rateLimited,
@@ -130,7 +137,7 @@ export function SwitchAgentModal({
     }
   };
 
-  const currentName = agentName(currentAgent);
+  const currentName = currentAgent ? nameOf(currentAgent) : agentName(currentAgent);
   const title = rateLimited ? "Continue in another Agent" : "Switch agent?";
   const hasAlternatives = agents.some((a) => a.name !== currentAgent);
 
@@ -152,7 +159,7 @@ export function SwitchAgentModal({
           >
             {submitting
               ? "Switching..."
-              : `${rateLimited ? "Continue in" : "Switch to"} ${selected ? agentName(selected) : ""}`}
+              : `${rateLimited ? "Continue in" : "Switch to"} ${selected ? labelOf(selected) : ""}`}
           </ConfirmButton>
         </>
       }
@@ -165,8 +172,9 @@ export function SwitchAgentModal({
           </>
         ) : (
           <>
-            Hand this session off from {currentAgent ?? "the current agent"} to a different installed Agent, keeping the
-            transcript. We will pre-fill the composer with a recap of the recent turns for you to review before sending.
+            Hand this session off from {currentAgent ? currentName : "the current agent"} to a different installed
+            Agent, keeping the transcript. We will pre-fill the composer with a recap of the recent turns for you to
+            review before sending.
           </>
         )}
       </p>
@@ -202,7 +210,7 @@ export function SwitchAgentModal({
                     />
                     <span className="flex-1">
                       <span className="block text-[15px] md:text-sm">
-                        {agentName(a.name)}
+                        {labelOf(a.name)}
                         {isCurrent && (
                           <span className="ml-2 text-xs md:text-meta text-text-muted">
                             {rateLimited ? "current · limit reached" : "(current)"}
@@ -217,7 +225,7 @@ export function SwitchAgentModal({
                           </span>
                         )}
                       </span>
-                      {a.description !== agentName(a.name) && (
+                      {a.description !== nameOf(a.name) && (
                         <span className="block text-meta text-text-secondary">{a.description}</span>
                       )}
                     </span>

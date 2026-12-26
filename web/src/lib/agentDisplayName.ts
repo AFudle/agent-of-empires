@@ -1,21 +1,46 @@
 import { useSyncExternalStore } from "react";
-import { fetchAgents } from "./api";
+import { fetchAcpAgents, fetchAgents } from "./api";
 import type { AgentInfo } from "./types";
 
 const NONE: ReadonlyMap<string, string> = new Map();
-let names = NONE;
+let toolNames = NONE;
+let acpNames = NONE;
+// Both orders are stored, as `useSyncExternalStore` needs stable snapshots.
+let toolFirst = NONE;
+let acpFirst = NONE;
 let requested = false;
+let requestedAcp = false;
 const listeners = new Set<() => void>();
+
+function publish() {
+  toolFirst = new Map([...acpNames, ...toolNames]);
+  acpFirst = new Map([...toolNames, ...acpNames]);
+  listeners.forEach((l) => l());
+}
 
 /** Replaces the names with the server's `display_name`s; an empty list is ignored. */
 export function setAgentNames(agents: AgentInfo[]) {
   if (agents.length === 0) return;
   // A Map, so custom registry keys such as `constructor` never hit Object.prototype.
-  names = new Map(agents.map((a) => [a.name, a.display_name]));
-  listeners.forEach((l) => l());
+  toolNames = new Map(agents.map((a) => [a.name, a.display_name]));
+  publish();
+}
+
+function loadAcp() {
+  if (requestedAcp) return;
+  requestedAcp = true;
+  fetchAcpAgents().then((agents) => {
+    requestedAcp = agents.length > 0;
+    // An older Daemon sends no `display_name`.
+    const named = agents.flatMap((a) => (a.display_name ? [[a.name, a.display_name] as const] : []));
+    if (named.length === 0) return;
+    acpNames = new Map(named);
+    publish();
+  });
 }
 
 function load() {
+  loadAcp();
   if (requested) return;
   requested = true;
   fetchAgents().then((agents) => {
@@ -41,8 +66,17 @@ export function resolveAgentDisplayName(agent: string | null | undefined, known:
   return known.get(agent) ?? agent;
 }
 
-/** A resolver that re-renders its component once the server's names arrive. */
-export function useAgentDisplayNames(): (agent: string | null | undefined) => string {
-  const known = useSyncExternalStore(subscribe, () => names);
+function useNames(snapshot: () => ReadonlyMap<string, string>): (agent: string | null | undefined) => string {
+  const known = useSyncExternalStore(subscribe, snapshot);
   return (agent) => resolveAgentDisplayName(agent, known);
+}
+
+/** A resolver for a Session's tool that re-renders its component once the server's names arrive. */
+export function useAgentDisplayNames() {
+  return useNames(() => toolFirst);
+}
+
+/** Like `useAgentDisplayNames`, for an ACP registry id. */
+export function useAcpAgentNames() {
+  return useNames(() => acpFirst);
 }

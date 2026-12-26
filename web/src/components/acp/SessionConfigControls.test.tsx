@@ -10,7 +10,7 @@ const defaults = vi.hoisted(() => ({ loadSessionModelDefault: vi.fn(), saveAgent
 vi.mock("../../lib/agentModelDefault", () => defaults);
 const NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor" };
 vi.mock("../../lib/agentDisplayName", () => ({
-  useAgentDisplayNames: () => (agent: string) => NAMES[agent] ?? agent,
+  useAcpAgentNames: () => (agent: string) => NAMES[agent] ?? agent,
 }));
 
 afterEach(() => {

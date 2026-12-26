@@ -10,7 +10,7 @@ import {
   providerDescriptor,
   truncateLabel as truncate,
 } from "../../lib/acpConfigOptions";
-import { useAgentDisplayNames } from "../../lib/agentDisplayName";
+import { useAcpAgentNames } from "../../lib/agentDisplayName";
 import { loadSessionModelDefault, saveAgentModelDefault, type AgentModelDefault } from "../../lib/agentModelDefault";
 import { isImeComposing } from "../../lib/ime";
 import { INPUT, MENU, MENU_HEADING, MENU_ITEM, MENU_OPTION_ROW } from "../../lib/surfaces";
@@ -381,7 +381,7 @@ export function ModelDefaultItem({
   className?: string;
 }) {
   const { sessionId, agent, open } = target;
-  const agentName = useAgentDisplayNames();
+  const agentName = useAcpAgentNames();
   const [state, setState] = useState<DefaultState>({ status: "loading" });
   useEffect(() => {
     let alive = true;

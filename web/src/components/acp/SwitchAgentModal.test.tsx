@@ -106,13 +106,23 @@ describe("SwitchAgentModal (rate_limit)", () => {
     await waitFor(() => expect(onPrefill).toHaveBeenCalledTimes(1));
     const prefilled = onPrefill.mock.calls[0]?.[0] as string;
     expect(prefilled).toContain("CONTEXT HANDOFF");
-    expect(prefilled).toContain("rate-limited");
-    expect(prefilled).toContain("claude");
-    expect(prefilled).toContain("codex");
+    expect(prefilled).toContain("Claude Code was rate-limited; continuing with Codex.");
     expect(prefilled).toContain("user: hi");
     expect(prefilled).toContain("deploy the thing");
     expect(prefilled.indexOf("user: hi")).toBeLessThan(prefilled.indexOf("deploy the thing"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("names a plugin agent by its declared name and tells shared names apart by id", async () => {
+    mockFetchAgents.mockResolvedValue([
+      { name: "claude", display_name: "Claude Code", description: "", command: "a" },
+      { name: "claude-code", display_name: "Claude Code", description: "", command: "a" },
+      { name: "zeta-acp", display_name: "Zeta Agent", description: "", command: "z" },
+    ]);
+    const { findByText, getByText } = mount({ currentAgent: "zeta-acp", trigger: "manual" });
+    await findByText("Claude Code (claude-code)");
+    getByText(/Hand this session off from Zeta Agent to/);
+    getByText("Switch to Claude Code (claude)");
   });
 
   it.each([
