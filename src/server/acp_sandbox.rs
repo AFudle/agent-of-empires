@@ -443,7 +443,14 @@ case "$1" in
         [ "$2" = inspect ]
         case "$3" in
             --format) echo sha256:0123456789abcdef ;;
-            aoe-sandbox:*) [ -e "$root/layers-built" ] || exit 1 ;;
+        esac
+        for target do :; done
+        case "$target" in
+            aoe-sandbox:*)
+                [ -e "$root/layers-built" ] || {
+                    echo "Error: No such image: $target" >&2
+                    exit 1
+                } ;;
         esac
         exit 0 ;;
     info) exit 0 ;;
@@ -676,7 +683,11 @@ mod tests {
         instance.tool = "helper".into();
         let _hooks = ConstructionHookCleanup(instance.id.clone());
         let (_state, store) = native(&instance).await;
-        let stored = || store.load().unwrap().remove(0).sandbox_image_error;
+        let stored = || {
+            crate::server::test_support::load_instances_from_disk_for_test("default")
+                .remove(0)
+                .sandbox_image_error
+        };
 
         let (instance, _container, _) = construct_for_test(store.clone(), instance).await;
         assert_eq!(
