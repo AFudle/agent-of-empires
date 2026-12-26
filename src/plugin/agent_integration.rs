@@ -174,16 +174,19 @@ fn claims_bundled(entry: &AgentIntegrationContribution) -> bool {
         && entry.command.is_some()
 }
 
+/// Whether `entry`'s `store` and `skills`, where declared, equal the fallback's.
 fn matches_bundled_store(entry: &AgentIntegrationContribution) -> bool {
-    entry.store.is_none()
-        || super::bundled_agents::definition(&entry.tool).and_then(|fallback| fallback.native_store)
-            == entry.store.as_ref()
+    let fallback = super::bundled_agents::definition(&entry.tool);
+    (entry.store.is_none()
+        || fallback.and_then(|fallback| fallback.native_store) == entry.store.as_ref())
+        && (entry.skills.is_none()
+            || fallback.and_then(|fallback| fallback.native_skills) == entry.skills.as_ref())
 }
 
-/// Whether `entry`'s `store` is refused: only a reserved-namespace takeover of a
-/// bundled tool may declare one, and it must equal the fallback's.
+/// Whether `entry`'s `store` or `skills` is refused: only a reserved-namespace
+/// takeover of a bundled tool may declare them, and they must equal the fallback's.
 fn store_refused(plugin: &super::LoadedPlugin, entry: &AgentIntegrationContribution) -> bool {
-    if entry.store.is_none() {
+    if entry.store.is_none() && entry.skills.is_none() {
         return false;
     }
     let allowed = plugin.manifest.id.is_reserved_namespace() && matches_bundled_store(entry);
@@ -192,7 +195,7 @@ fn store_refused(plugin: &super::LoadedPlugin, entry: &AgentIntegrationContribut
             plugin.id(),
             &entry.tool,
             &entry.tool,
-            "a store is only allowed on a reserved-namespace takeover and must equal the bundled fallback's",
+            "a store or skills root is only allowed on a reserved-namespace takeover and must equal the bundled fallback's",
         );
     }
     !allowed
@@ -609,9 +612,11 @@ impl DeclaredAgent {
             definition.fork_strategy = fallback.fork_strategy;
             definition.fork_host_only = fallback.fork_host_only;
             definition.native_store = fallback.native_store;
+            definition.native_skills = fallback.native_skills;
             definition.argv_grammar = fallback.argv_grammar();
         } else {
             definition.native_store = None;
+            definition.native_skills = None;
         }
         // An undeclared table stays the bundled one. A declared table replaces the
         // switches, value options and refused subcommands; the bundled selector and
@@ -6557,15 +6562,45 @@ switches = ["--verbose", "--session"]
 
     #[test]
     fn a_store_that_differs_from_the_bundled_fallback_refuses_the_declaration() {
-        for (tool, id, var, dir, applies) in [
-            ("claude", "aoe.x", "CLAUDE_CONFIG_DIR", ".claude", true),
-            ("claude", "aoe.x", "CODEX_HOME", ".ssh", false),
-            ("claude", "acme.x", "CLAUDE_CONFIG_DIR", ".claude", false),
-            ("example", "acme.x", "EXAMPLE_HOME", ".example", false),
+        for (tool, id, var, dir, skills, applies) in [
+            (
+                "claude",
+                "aoe.x",
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+                "skills",
+                true,
+            ),
+            (
+                "claude",
+                "aoe.x",
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+                "other",
+                false,
+            ),
+            ("claude", "aoe.x", "CODEX_HOME", ".ssh", "skills", false),
+            (
+                "claude",
+                "acme.x",
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+                "skills",
+                false,
+            ),
+            (
+                "example",
+                "acme.x",
+                "EXAMPLE_HOME",
+                ".example",
+                "skills",
+                false,
+            ),
         ] {
             let manifest = format!(
-                "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n",
-                bundled_manifest(id, 68, tool, "launch command")
+                "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n\
+                 [agent_integrations.skills]\nlabel = \"Claude\"\ndir = \"{skills}\"\n",
+                bundled_manifest(id, 75, tool, "launch command")
             );
             let registry = test_registry(&[(manifest, true)]);
             let plugin = &registry.all()[0];

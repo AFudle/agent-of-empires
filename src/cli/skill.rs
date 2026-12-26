@@ -10,7 +10,7 @@ use reqwest::Method;
 
 use crate::daemon::transport::path_segment;
 
-use crate::session::skills_model::{self, SkillError, SkillProvenance};
+use crate::session::skills_model::{self, SkillError, SkillProvenance, SkillRoot};
 
 #[derive(Subcommand, Debug)]
 pub enum SkillCommands {
@@ -122,13 +122,14 @@ pub async fn run(command: SkillCommands) -> Result<()> {
 }
 
 fn list(args: SkillListArgs) -> Result<()> {
-    let skills = skills_model::discover_all()?;
+    let roots = skills_model::host_skill_roots()?;
+    let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
     if args.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "skills": skills,
-                "roots": skills_model::skill_roots(),
+                "roots": roots,
             }))?
         );
         return Ok(());
@@ -150,9 +151,10 @@ fn list(args: SkillListArgs) -> Result<()> {
 }
 
 fn view(args: SkillViewArgs) -> Result<()> {
-    let (home, app_dir) = skills_dirs()?;
-    let provenance = parse_source(&args.source)?;
-    let skill = skills_model::read_skill(&home, &app_dir, &provenance, &args.directory)
+    let roots = skills_model::host_skill_roots()?;
+    let app_dir = crate::session::get_app_dir()?;
+    let provenance = parse_source(&roots, &args.source)?;
+    let skill = skills_model::read_skill(&roots, &app_dir, &provenance, &args.directory)
         .map_err(skill_error)?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&skill)?);
@@ -241,7 +243,8 @@ fn read_stdin_capped() -> Result<String> {
 }
 
 async fn adopt(args: SkillAdoptArgs) -> Result<()> {
-    let provenance = parse_external_source(&args.source)?;
+    let roots = skills_model::host_skill_roots()?;
+    let provenance = parse_external_source(&roots, &args.source)?;
     let SkillProvenance::External { root } = provenance else {
         unreachable!("parse_external_source returns External");
     };
@@ -313,27 +316,22 @@ async fn sync(args: SkillSyncArgs) -> Result<()> {
     Ok(())
 }
 
-fn skills_dirs() -> Result<(PathBuf, PathBuf)> {
-    let home = dirs::home_dir().context("could not resolve home dir for skills")?;
-    Ok((home, crate::session::get_app_dir()?))
-}
-
-fn parse_source(source: &str) -> Result<SkillProvenance> {
+fn parse_source(roots: &[SkillRoot], source: &str) -> Result<SkillProvenance> {
     if source == "aoe-managed" {
         Ok(SkillProvenance::AoeManaged)
     } else {
-        parse_external_source(source)
+        parse_external_source(roots, source)
     }
 }
 
-fn parse_external_source(source: &str) -> Result<SkillProvenance> {
-    if skills_model::skill_root(source).is_none() {
-        let roots = skills_model::skill_roots()
+fn parse_external_source(roots: &[SkillRoot], source: &str) -> Result<SkillProvenance> {
+    if skills_model::skill_root(roots, source).is_none() {
+        let ids = roots
             .iter()
-            .map(|root| root.id)
+            .map(|root| root.id.as_ref())
             .collect::<Vec<_>>()
             .join(", ");
-        bail!("unknown skill source {source:?}; expected one of: {roots}");
+        bail!("unknown skill source {source:?}; expected one of: {ids}");
     }
     Ok(SkillProvenance::External {
         root: source.to_string(),

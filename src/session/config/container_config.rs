@@ -1884,13 +1884,16 @@ fn sync_managed_skills_into_sandbox(
     if !auto_propagate {
         return;
     }
-    let Some(root) = crate::session::skills_model::primary_root_for_agent(mount.tool_name) else {
+    // The sandbox mirrors the default layout, wherever the host store is.
+    let roots = crate::session::skills_model::skill_roots(Path::new("/"), |_| None, |_| None);
+    let Some(root) = crate::session::skills_model::primary_root_for_agent(&roots, mount.tool_name)
+    else {
         return;
     };
     let Some(suffix) = root.relative_path.strip_prefix(mount.host_rel.as_str()) else {
         tracing::debug!(target: "session.skills",
             agent = mount.tool_name,
-            root = root.id,
+            root = %root.id,
             "skills root is outside the sandboxed config dir; host only"
         );
         return;
@@ -1901,7 +1904,7 @@ fn sync_managed_skills_into_sandbox(
     let outcomes = crate::session::skills_model::sync_skills_into(
         &target,
         app_dir,
-        root.id,
+        &root.id,
         &crate::session::skills_model::SyncOptions::default(),
     );
     crate::session::skills_model::log_sync_outcomes(

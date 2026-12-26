@@ -352,13 +352,20 @@ Physical source roots are stable ids:
 
 | Source id | Directory | Consumers |
 | --- | --- | --- |
-| `claude-user` | `~/.claude/skills` | Claude, OpenCode |
+| `claude-user` | `skills` in Claude's store, by default `~/.claude/skills` | Claude, OpenCode |
 | `agents-standard` | `~/.agents/skills` | Codex, OpenCode |
 | `gemini-user` | `~/.gemini/skills` | Gemini |
 | `opencode-user` | `~/.config/opencode/skills` | OpenCode |
 | `kimi-legacy` | `~/.kimi-code/skills` | Kimi legacy installations |
 | `prime-agent-user` | `~/.prime/agent/skills` | Prime Agent |
 | `aoe-managed` | `<app-dir>/skills` | AoE-managed packages |
+
+Claude's store is `session.agent_config_dir` for `claude`, else
+`CLAUDE_CONFIG_DIR`, else `~/.claude`. When it is not `~/.claude`, `claude-user`
+serves Claude only, and OpenCode, which always reads `~/.claude/skills`, gets
+that directory as `opencode-claude`. Syncing without `roots` skips
+`opencode-claude`. A root's `relativePath` is absolute when it is outside the
+home directory.
 
 ### GET /api/skills
 

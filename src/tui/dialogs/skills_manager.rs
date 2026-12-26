@@ -14,7 +14,9 @@ use ratatui::widgets::*;
 use ratatui_textarea::TextArea;
 
 use super::{centered_rect, DialogResult};
-use crate::session::skills_model::{self, DiscoveredSkill, SkillError, SyncOutcome, SyncStatus};
+use crate::session::skills_model::{
+    self, DiscoveredSkill, SkillError, SkillRoot, SyncOutcome, SyncStatus,
+};
 use crate::tui::components::hint_buttons::ListMouse;
 use crate::tui::components::text::wrapped_line_count_with;
 use crate::tui::styles::Theme;
@@ -22,7 +24,7 @@ use crate::tui::worker::Worker;
 
 /// One share request handed to the worker thread.
 struct SyncRequest {
-    home: PathBuf,
+    roots: Vec<SkillRoot>,
     app_dir: PathBuf,
 }
 
@@ -52,7 +54,7 @@ pub struct SkillsManagerDialog {
     selected: usize,
     info: Option<String>,
     popup: Option<Popup>,
-    home: PathBuf,
+    roots: Vec<SkillRoot>,
     app_dir: PathBuf,
     /// Spawned on the first share, so browsing starts no thread. Reconciling
     /// walks and digests whole packages, which would freeze the draw loop.
@@ -116,14 +118,14 @@ fn summarize_sync(outcomes: &[SyncOutcome]) -> String {
 
 impl SkillsManagerDialog {
     pub fn new() -> Self {
-        let home = dirs::home_dir().unwrap_or_default();
+        let roots = skills_model::host_skill_roots().unwrap_or_default();
         let app_dir = crate::session::get_app_dir().unwrap_or_default();
         let mut dialog = Self {
             rows: Vec::new(),
             selected: 0,
             info: None,
             popup: None,
-            home,
+            roots,
             app_dir,
             sync_worker: None,
             syncing: false,
@@ -148,7 +150,7 @@ impl SkillsManagerDialog {
     }
 
     fn reload(&mut self) {
-        self.rows = skills_model::discover(&self.home, &self.app_dir);
+        self.rows = skills_model::discover(&self.roots, &self.app_dir);
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
         }
@@ -291,7 +293,7 @@ impl SkillsManagerDialog {
             KeyCode::Esc => {}
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 let content = text_area.lines().join("\n");
-                match skills_model::edit_skill(&self.home, &self.app_dir, &directory, &content) {
+                match skills_model::edit_skill(&self.roots, &self.app_dir, &directory, &content) {
                     Ok(()) => self.reload_after(format!("Saved {directory}.")),
                     Err(e) => {
                         self.info = Some(describe_skill_error(e));
@@ -354,7 +356,7 @@ impl SkillsManagerDialog {
     fn handle_confirm_delete_key(&mut self, key: KeyEvent, directory: String) -> DialogResult<()> {
         match key.code {
             KeyCode::Char('y') | KeyCode::Enter => {
-                match skills_model::delete_skill(&self.home, &self.app_dir, &directory) {
+                match skills_model::delete_skill(&self.roots, &self.app_dir, &directory) {
                     Ok(()) => self.reload_after(format!("Deleted {directory}.")),
                     Err(e) => self.info = Some(describe_skill_error(e)),
                 }
@@ -374,7 +376,7 @@ impl SkillsManagerDialog {
         };
         let provenance = row.provenance.clone();
         let directory = row.directory.clone();
-        match skills_model::read_skill(&self.home, &self.app_dir, &provenance, &directory) {
+        match skills_model::read_skill(&self.roots, &self.app_dir, &provenance, &directory) {
             Ok(skill) => {
                 self.view_scroll_max.set(0);
                 self.popup = Some(Popup::View {
@@ -396,13 +398,13 @@ impl SkillsManagerDialog {
             self.info = Some(format!(
                 "{} is {}-managed; adopt it into AoE first.",
                 row.directory,
-                row.provenance.source_label()
+                row.provenance.source_label(&self.roots)
             ));
             return;
         }
         let provenance = row.provenance.clone();
         let directory = row.directory.clone();
-        match skills_model::read_skill(&self.home, &self.app_dir, &provenance, &directory) {
+        match skills_model::read_skill(&self.roots, &self.app_dir, &provenance, &directory) {
             Ok(skill) => {
                 let lines: Vec<String> = if skill.content.is_empty() {
                     vec![String::new()]
@@ -432,7 +434,7 @@ impl SkillsManagerDialog {
         }
         let provenance = row.provenance.clone();
         let directory = row.directory.clone();
-        match skills_model::adopt_skill(&self.home, &self.app_dir, &provenance, &directory, None) {
+        match skills_model::adopt_skill(&self.roots, &self.app_dir, &provenance, &directory, None) {
             Ok(dest) => self.reload_after(format!("Adopted {directory} as {dest}.")),
             Err(e) => self.info = Some(describe_skill_error(e)),
         }
@@ -448,7 +450,7 @@ impl SkillsManagerDialog {
             self.info = Some(format!(
                 "AoE does not manage {} ({}); nothing to delete.",
                 row.directory,
-                row.provenance.source_label()
+                row.provenance.source_label(&self.roots)
             ));
             return;
         }
@@ -465,14 +467,14 @@ impl SkillsManagerDialog {
         let worker = self.sync_worker.get_or_insert_with(|| {
             Worker::spawn("aoe-skills-sync", |request: SyncRequest| {
                 skills_model::sync_all_roots(
-                    &request.home,
+                    &request.roots,
                     &request.app_dir,
                     &skills_model::SyncOptions::default(),
                 )
             })
         });
         worker.request(SyncRequest {
-            home: self.home.clone(),
+            roots: self.roots.clone(),
             app_dir: self.app_dir.clone(),
         });
         self.syncing = true;
@@ -539,7 +541,7 @@ impl SkillsManagerDialog {
                         // branded badge the dashboard gives them; every other
                         // source stays dim so the managed ones stand out.
                         Span::styled(
-                            format!("{:<10}", row.provenance.source_label()),
+                            format!("{:<10}", row.provenance.source_label(&self.roots)),
                             Style::default().fg(if row.provenance.is_writable() {
                                 theme.accent
                             } else {
@@ -778,7 +780,7 @@ mod tests {
             selected: 0,
             info: None,
             popup: None,
-            home: tmp.join("home"),
+            roots: skills_model::skill_roots(&tmp.join("home"), |_| None, |_| None),
             app_dir: tmp.join("app"),
             sync_worker: None,
             syncing: false,
@@ -805,7 +807,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut dialog = dialog_in(tmp.path());
         skills_model::create_skill(&dialog.app_dir, "managed1", Some("d")).unwrap();
-        write_host_skill(&dialog.home, "host1");
+        write_host_skill(&tmp.path().join("home"), "host1");
         dialog.reload();
         dialog.selected = dialog
             .rows

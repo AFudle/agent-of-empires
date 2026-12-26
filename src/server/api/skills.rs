@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::mutation_guard::ElevatedMutationGuard;
 use super::{api_error, AppState};
-use crate::session::skills_model::{self, SkillError, SkillProvenance};
+use crate::session::skills_model::{self, SkillError, SkillProvenance, SkillRoot};
 
 fn skill_error(error: SkillError) -> Response {
     match error {
@@ -41,15 +41,23 @@ fn task_error(error: tokio::task::JoinError) -> Response {
     )
 }
 
-fn source_provenance(source: &str) -> Result<SkillProvenance, String> {
+fn source_provenance(roots: &[SkillRoot], source: &str) -> Result<SkillProvenance, String> {
     if source == "aoe-managed" {
         return Ok(SkillProvenance::AoeManaged);
     }
-    skills_model::skill_root(source)
+    skills_model::skill_root(roots, source)
         .map(|_| SkillProvenance::External {
             root: source.to_string(),
         })
         .ok_or_else(|| format!("Unknown skill source {source:?}"))
+}
+
+async fn host_roots() -> Result<Vec<SkillRoot>, Response> {
+    match tokio::task::spawn_blocking(skills_model::host_skill_roots).await {
+        Ok(Ok(roots)) => Ok(roots),
+        Ok(Err(error)) => Err(skill_error(SkillError::Io(error))),
+        Err(error) => Err(task_error(error)),
+    }
 }
 
 /// `GET /api/skills`: discover skills across every supported host root.
@@ -57,8 +65,17 @@ pub async fn list_skills(State(state): State<Arc<AppState>>) -> Response {
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    match tokio::task::spawn_blocking(skills_model::discover_all).await {
-        Ok(Ok(skills)) => Json(json!({
+    let roots = match host_roots().await {
+        Ok(roots) => roots,
+        Err(response) => return response,
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
+        anyhow::Ok((skills, roots))
+    })
+    .await;
+    match result {
+        Ok(Ok((skills, roots))) => Json(json!({
             "skills": skills.into_iter().map(|skill| {
                 let provenance_label = skill.provenance.label();
                 let writable = skill.provenance.is_writable();
@@ -71,14 +88,10 @@ pub async fn list_skills(State(state): State<Arc<AppState>>) -> Response {
                     "writable": writable,
                 })
             }).collect::<Vec<_>>(),
-            "roots": skills_model::skill_roots(),
+            "roots": roots,
         }))
         .into_response(),
-        Ok(Err(error)) => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            format!("{error:#}"),
-        ),
+        Ok(Err(error)) => skill_error(SkillError::Io(error)),
         Err(error) => task_error(error),
     }
 }
@@ -91,16 +104,17 @@ pub async fn read_skill(
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    let provenance = match source_provenance(&source) {
+    let roots = match host_roots().await {
+        Ok(roots) => roots,
+        Err(response) => return response,
+    };
+    let provenance = match source_provenance(&roots, &source) {
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, "invalid_skill_source", message),
     };
     let result = tokio::task::spawn_blocking(move || {
-        let home = dirs::home_dir().ok_or_else(|| {
-            SkillError::Io(anyhow::anyhow!("could not resolve home dir for skills"))
-        })?;
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
-        skills_model::read_skill(&home, &app_dir, &provenance, &directory)
+        skills_model::read_skill(&roots, &app_dir, &provenance, &directory)
     })
     .await;
     match result {
@@ -143,12 +157,13 @@ pub async fn edit_skill(
     Json(body): Json<EditSkillBody>,
 ) -> Response {
     let edited = directory.clone();
+    let roots = match host_roots().await {
+        Ok(roots) => roots,
+        Err(response) => return response,
+    };
     let result = tokio::task::spawn_blocking(move || {
-        let home = dirs::home_dir().ok_or_else(|| {
-            SkillError::Io(anyhow::anyhow!("could not resolve home dir for skills"))
-        })?;
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
-        skills_model::edit_skill(&home, &app_dir, &directory, &body.content)
+        skills_model::edit_skill(&roots, &app_dir, &directory, &body.content)
     })
     .await;
     mutation_response(result, "skill updated", &edited, false)
@@ -160,12 +175,13 @@ pub async fn delete_skill(
     Path(directory): Path<String>,
 ) -> Response {
     let removed = directory.clone();
+    let roots = match host_roots().await {
+        Ok(roots) => roots,
+        Err(response) => return response,
+    };
     let result = tokio::task::spawn_blocking(move || {
-        let home = dirs::home_dir().ok_or_else(|| {
-            SkillError::Io(anyhow::anyhow!("could not resolve home dir for skills"))
-        })?;
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
-        skills_model::delete_skill(&home, &app_dir, &directory)
+        skills_model::delete_skill(&roots, &app_dir, &directory)
     })
     .await;
     mutation_response(result, "skill removed", &removed, false)
@@ -183,18 +199,19 @@ pub async fn adopt_skill(
     Path((source, directory)): Path<(String, String)>,
     Json(body): Json<AdoptSkillBody>,
 ) -> Response {
-    let provenance = match source_provenance(&source) {
+    let roots = match host_roots().await {
+        Ok(roots) => roots,
+        Err(response) => return response,
+    };
+    let provenance = match source_provenance(&roots, &source) {
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, "invalid_skill_source", message),
     };
     let (adopted, requested) = (provenance.clone(), directory.clone());
     let result = tokio::task::spawn_blocking(move || {
-        let home = dirs::home_dir().ok_or_else(|| {
-            SkillError::Io(anyhow::anyhow!("could not resolve home dir for skills"))
-        })?;
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
         skills_model::adopt_skill(
-            &home,
+            &roots,
             &app_dir,
             &provenance,
             &directory,
@@ -247,8 +264,12 @@ pub async fn sync_skills(
     _guard: ElevatedMutationGuard,
     Json(body): Json<SyncSkillsBody>,
 ) -> Response {
+    let known = match host_roots().await {
+        Ok(known) => known,
+        Err(response) => return response,
+    };
     for root in &body.roots {
-        if skills_model::skill_root(root).is_none() {
+        if skills_model::skill_root(&known, root).is_none() {
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_skill_source",
@@ -258,20 +279,17 @@ pub async fn sync_skills(
     }
     let (roots, directories) = (body.roots.clone(), body.directories.clone());
     let result = tokio::task::spawn_blocking(move || {
-        let home = dirs::home_dir().ok_or_else(|| {
-            SkillError::Io(anyhow::anyhow!("could not resolve home dir for skills"))
-        })?;
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
         let options = skills_model::SyncOptions {
             replace: body.replace.into_iter().collect(),
             only: body.directories.into_iter().collect(),
         };
         if body.roots.is_empty() {
-            Ok(skills_model::sync_all_roots(&home, &app_dir, &options))
+            Ok(skills_model::sync_all_roots(&known, &app_dir, &options))
         } else {
             let mut out = Vec::new();
             for root in &body.roots {
-                out.extend(skills_model::sync_root(&home, &app_dir, root, &options)?);
+                out.extend(skills_model::sync_root(&known, &app_dir, root, &options)?);
             }
             Ok(out)
         }

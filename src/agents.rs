@@ -544,6 +544,8 @@ pub struct AgentDef<'a> {
     pub trust: Option<&'a aoe_plugin_api::agent_integration::AgentTrustDeclaration>,
     /// Declared native conversation store a launch routes.
     pub native_store: Option<&'a aoe_plugin_api::agent_integration::AgentStoreDeclaration>,
+    /// Declared skills root inside `native_store`.
+    pub native_skills: Option<&'a aoe_plugin_api::agent_integration::AgentSkillsDeclaration>,
     pub sidecar_hooks: Option<SidecarHooks>,
     pub session_support: Option<SessionSupport<'a>>,
     pub fork_strategy: ForkStrategy,
@@ -751,6 +753,7 @@ pub(crate) const fn agent(
         hook_config: None,
         trust: None,
         native_store: None,
+        native_skills: None,
         sidecar_hooks: None,
         session_support: None,
         fork_strategy: ForkStrategy::Unsupported,

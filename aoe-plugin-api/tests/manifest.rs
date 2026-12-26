@@ -136,7 +136,16 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
     };
     let ok = body("EXAMPLE_HOME", ".example", true);
     assert!(parse(68, &ok).agent_integrations[0].store.is_some());
+    let skills = |dir: &str| {
+        format!("{ok}[agent_integrations.skills]\nlabel = \"Example\"\ndir = \"{dir}\"\n")
+    };
+    assert!(parse(75, &skills("skills")).agent_integrations[0]
+        .skills
+        .is_some());
     for (api, text, expected) in [
+        (74, skills("skills"), "skills requires api_version >= 75"),
+        (75, skills("/abs"), "skills.dir"),
+        (75, skills("../out"), "skills.dir"),
         (67, ok.clone(), "store requires api_version >= 68"),
         (
             68,

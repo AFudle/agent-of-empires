@@ -62,6 +62,20 @@ pub struct AgentIntegrationContribution {
     /// only for a reserved-namespace takeover whose store equals the fallback's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<AgentStoreDeclaration>,
+    /// Requires API 75 and `store`: where the agent reads skills, which AoE
+    /// lists and writes. Honoured under the same rule as `store`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<AgentSkillsDeclaration>,
+}
+
+/// The agent's skills root inside its native store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSkillsDeclaration {
+    /// How skill listings name the root.
+    pub label: String,
+    /// The directory under the store, such as `skills`.
+    pub dir: String,
 }
 
 /// The agent's native conversation store. A launch uses the store its

@@ -2256,6 +2256,7 @@ fn validate_agent_declaration(
         && integration.extension.is_none()
         && integration.sandbox_mounts.is_empty()
         && integration.store.is_none()
+        && integration.skills.is_none()
     {
         return;
     }
@@ -2278,6 +2279,24 @@ fn validate_agent_declaration(
     validate_agent_sandbox_mounts(i, integration, check);
     if let Some(store) = &integration.store {
         validate_agent_store(i, store, integration, check);
+    }
+    if let Some(skills) = &integration.skills {
+        check(
+            integration.store.is_some(),
+            format!("agent_integrations[{i}].skills requires store"),
+        );
+        check(
+            !skills.label.trim().is_empty() && !skills.label.chars().any(char::is_control),
+            format!(
+                "agent_integrations[{i}].skills.label must be nonblank without control characters"
+            ),
+        );
+        check(
+            declaration_rel_path_ok(&skills.dir),
+            format!(
+                "agent_integrations[{i}].skills.dir must be a relative directory inside the store"
+            ),
+        );
     }
     check(
         !integration.hooks_and_trust_overlap(),
@@ -2976,7 +2995,8 @@ impl PluginManifest {
                         && integration.trust.is_none()
                         && integration.extension.is_none()
                         && integration.sandbox_mounts.is_empty()
-                        && integration.store.is_none()),
+                        && integration.store.is_none()
+                        && integration.skills.is_none()),
                 format!("agent_integrations[{i}] declarations require api_version >= 21"),
             );
             check(
@@ -3054,6 +3074,10 @@ impl PluginManifest {
             check(
                 self.api_version >= 68 || integration.store.is_none(),
                 format!("agent_integrations[{i}].store requires api_version >= 68"),
+            );
+            check(
+                self.api_version >= 75 || integration.skills.is_none(),
+                format!("agent_integrations[{i}].skills requires api_version >= 75"),
             );
             if let Some(profile) = &integration.profile {
                 check(

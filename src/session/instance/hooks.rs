@@ -601,12 +601,30 @@ impl Instance {
         if !config.skills.auto_propagate {
             return;
         }
-        let (Some(home), Ok(app_dir)) = (dirs::home_dir(), crate::session::get_app_dir()) else {
+        // The session's environment and recorded store, as its launch reads them.
+        // A sandbox ignores `session.environment` on the host.
+        let environment = if self.is_sandboxed() {
+            Vec::new()
+        } else {
+            self.resolved_host_environment()
+        };
+        let (Some(home), Ok(app_dir)) = (host_home(&environment), crate::session::get_app_dir())
+        else {
             tracing::warn!(target: "session.skills", "skipping skill propagation: no home or app dir");
             return;
         };
+        let recorded = self.selected_claude_store_pin().map(|pin| pin.store);
+        let roots = crate::session::skills_model::skill_roots(
+            &home,
+            |tool| {
+                recorded
+                    .clone()
+                    .or_else(|| self.declared_agent_config_dir_for(tool))
+            },
+            |var| crate::hooks::resolve_config_dir_override(var, &environment),
+        );
         let Some(outcomes) =
-            crate::session::skills_model::sync_for_agent(&home, &app_dir, &self.tool)
+            crate::session::skills_model::sync_for_agent(&roots, &app_dir, &self.tool)
         else {
             tracing::debug!(target: "session.skills", agent = %self.tool, "no skills location known for agent");
             return;

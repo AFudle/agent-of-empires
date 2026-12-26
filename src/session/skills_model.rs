@@ -1,5 +1,6 @@
 //! Always-compiled model of skills discovered by AoE.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 use uuid::Uuid;
+
+use super::capture::store::{self, declared_store, StoreInputs};
 
 /// Reject a `SKILL.md` larger than this before parsing, so a pathological file
 /// cannot make the host read an unbounded amount into memory.
@@ -23,36 +26,65 @@ const MAX_SKILL_PACKAGE_DEPTH: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillRoot {
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     pub label: &'static str,
-    pub relative_path: &'static str,
-    pub consumers: &'static [&'static str],
+    /// Home-relative, or absolute for a store outside the home directory.
+    pub relative_path: String,
+    pub consumers: Vec<&'static str>,
     pub primary_agent: &'static str,
     pub legacy: bool,
+    #[serde(skip)]
+    pub dir: PathBuf,
 }
 
-const SKILL_ROOTS: &[SkillRoot] = &[
-    SkillRoot {
-        id: "claude-user",
-        label: "Claude",
-        relative_path: ".claude/skills",
-        consumers: &["claude", "opencode"],
-        primary_agent: "claude",
-        legacy: false,
-    },
-    SkillRoot {
+impl SkillRoot {
+    fn new(
+        home: &Path,
+        id: impl Into<Cow<'static, str>>,
+        label: &'static str,
+        dir: PathBuf,
+        consumers: &[&'static str],
+        primary_agent: &'static str,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label,
+            relative_path: dir
+                .strip_prefix(home)
+                .unwrap_or(&dir)
+                .to_string_lossy()
+                .into_owned(),
+            consumers: consumers.to_vec(),
+            primary_agent,
+            legacy: false,
+            dir,
+        }
+    }
+}
+
+struct StaticRoot {
+    id: &'static str,
+    label: &'static str,
+    relative_path: &'static str,
+    consumers: &'static [&'static str],
+    primary_agent: &'static str,
+    legacy: bool,
+}
+
+const STATIC_ROOTS: &[StaticRoot] = &[
+    // Prime Agent also loads this standard root (upstream
+    // `packages/coding-agent/docs/skills.md` lists `~/.agents/skills/` alongside
+    // `~/.prime/agent/skills/`), so it is a consumer even though its own root below is where
+    // AoE writes managed skills.
+    StaticRoot {
         id: "agents-standard",
         label: "Agent Skills",
         relative_path: ".agents/skills",
-        // Prime Agent also loads this standard root (upstream
-        // `packages/coding-agent/docs/skills.md` lists `~/.agents/skills/` alongside
-        // `~/.prime/agent/skills/`), so it is a consumer even though its own root below is where
-        // AoE writes managed skills.
         consumers: &["codex", "opencode", "prime-agent"],
         primary_agent: "codex",
         legacy: false,
     },
-    SkillRoot {
+    StaticRoot {
         id: "gemini-user",
         label: "Gemini",
         relative_path: ".gemini/skills",
@@ -60,7 +92,7 @@ const SKILL_ROOTS: &[SkillRoot] = &[
         primary_agent: "gemini",
         legacy: false,
     },
-    SkillRoot {
+    StaticRoot {
         id: "opencode-user",
         label: "OpenCode",
         relative_path: ".config/opencode/skills",
@@ -68,7 +100,7 @@ const SKILL_ROOTS: &[SkillRoot] = &[
         primary_agent: "opencode",
         legacy: false,
     },
-    SkillRoot {
+    StaticRoot {
         id: "kimi-legacy",
         label: "Kimi (legacy)",
         relative_path: ".kimi-code/skills",
@@ -76,7 +108,7 @@ const SKILL_ROOTS: &[SkillRoot] = &[
         primary_agent: "kimi",
         legacy: true,
     },
-    SkillRoot {
+    StaticRoot {
         id: "prime-agent-user",
         label: "Prime Agent",
         relative_path: ".prime/agent/skills",
@@ -86,18 +118,107 @@ const SKILL_ROOTS: &[SkillRoot] = &[
     },
 ];
 
-pub fn skill_roots() -> &'static [SkillRoot] {
-    SKILL_ROOTS
+/// OpenCode reads `~/.claude/skills` wherever Claude's store is, so a relocated
+/// store leaves that directory as a root of its own. Only naming it syncs into it.
+const OPENCODE_CLAUDE_ROOT: &str = "opencode-claude";
+
+/// Every root under `home`: one per native agent declaring `skills`, in the
+/// store a launch would pick from `declared` (`session.agent_config_dir`) and
+/// `ambient` (environment variables), followed by the fixed ones.
+pub fn skill_roots(
+    home: &Path,
+    declared: impl Fn(&str) -> Option<PathBuf>,
+    ambient: impl Fn(&str) -> Option<String>,
+) -> Vec<SkillRoot> {
+    let mut roots = Vec::new();
+    let mut opencode_claude = None;
+    for agent in crate::agents::native_agents() {
+        let Some(skills) = agent.native_skills else {
+            continue;
+        };
+        let Some(store) = declared_store(agent.name) else {
+            continue;
+        };
+        let declared = declared(agent.name);
+        let ambient = ambient(&store.config_dir_env)
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute());
+        let inputs = StoreInputs {
+            recorded: None,
+            declared: declared.as_deref(),
+            ambient: ambient.as_deref(),
+            home: Some(home),
+            container: false,
+        };
+        let Ok(route) = store::resolve(store, &inputs, |path| Ok(path.to_path_buf())) else {
+            continue;
+        };
+        let default_dir = home.join(&store.default_dir);
+        let store_dir = if route.default {
+            &default_dir
+        } else {
+            &route.dir
+        };
+        let mut consumers = vec![agent.name];
+        if agent.name == "claude" {
+            if route.default {
+                consumers.push("opencode");
+            } else {
+                opencode_claude = Some(SkillRoot::new(
+                    home,
+                    OPENCODE_CLAUDE_ROOT,
+                    "OpenCode (~/.claude)",
+                    default_dir.join(&skills.dir),
+                    &["opencode"],
+                    "opencode",
+                ));
+            }
+        }
+        roots.push(SkillRoot::new(
+            home,
+            format!("{}-user", agent.name),
+            &skills.label,
+            store_dir.join(&skills.dir),
+            &consumers,
+            agent.name,
+        ));
+    }
+    roots.extend(STATIC_ROOTS.iter().map(|root| SkillRoot {
+        legacy: root.legacy,
+        ..SkillRoot::new(
+            home,
+            root.id,
+            root.label,
+            home.join(root.relative_path),
+            root.consumers,
+            root.primary_agent,
+        )
+    }));
+    roots.extend(opencode_claude);
+    roots
 }
 
-pub fn skill_root(id: &str) -> Option<&'static SkillRoot> {
-    SKILL_ROOTS.iter().find(|root| root.id == id)
+/// The roots outside any session: the default profile's config and this
+/// process's environment.
+pub fn host_skill_roots() -> Result<Vec<SkillRoot>> {
+    let home = home_dir()?;
+    let profile = super::config::resolve_default_profile();
+    let config = super::config::profile_config::resolve_config_or_warn(&profile);
+    Ok(skill_roots(
+        &home,
+        |tool| config.session.agent_config_dir_for(tool, &home),
+        |var| std::env::var(var).ok(),
+    ))
+}
+
+pub fn skill_root<'a>(roots: &'a [SkillRoot], id: &str) -> Option<&'a SkillRoot> {
+    roots.iter().find(|root| root.id == id)
 }
 
 /// The root an agent's managed skills are written to. `None` for an agent with
 /// no known skills location, which is most of the registry.
-pub fn primary_root_for_agent(agent: &str) -> Option<&'static SkillRoot> {
-    SKILL_ROOTS.iter().find(|root| root.primary_agent == agent)
+pub fn primary_root_for_agent<'a>(roots: &'a [SkillRoot], agent: &str) -> Option<&'a SkillRoot> {
+    roots.iter().find(|root| root.primary_agent == agent)
 }
 
 /// Where a skill was discovered.
@@ -125,10 +246,10 @@ impl SkillProvenance {
     }
 
     /// The short source name shown to a user, e.g. `AoE`, `Claude`, `Gemini`.
-    pub fn source_label(&self) -> &'static str {
+    pub fn source_label(&self, roots: &[SkillRoot]) -> &'static str {
         match self {
             SkillProvenance::AoeManaged => "AoE",
-            SkillProvenance::External { root } => skill_root(root)
+            SkillProvenance::External { root } => skill_root(roots, root)
                 .map(|entry| entry.label)
                 // An unknown root cannot be labelled, but it is still a real
                 // directory on disk, so say so rather than showing nothing.
@@ -248,11 +369,11 @@ fn home_dir() -> Result<PathBuf> {
 
 /// Discover every skill across all host-discovered roots and the managed store, source-qualified
 /// and sorted deterministically (by provenance label, then directory).
-pub fn discover(home: &Path, app_dir: &Path) -> Vec<DiscoveredSkill> {
+pub fn discover(roots: &[SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill> {
     let mut out = Vec::new();
-    for root in SKILL_ROOTS {
+    for root in roots {
         collect_from_dir(
-            &home.join(root.relative_path),
+            &root.dir,
             &SkillProvenance::External {
                 root: root.id.to_string(),
             },
@@ -271,11 +392,6 @@ pub fn discover(home: &Path, app_dir: &Path) -> Vec<DiscoveredSkill> {
             .then_with(|| a.directory.cmp(&b.directory))
     });
     out
-}
-
-/// Convenience wrapper resolving the real `$HOME` and app dir.
-pub fn discover_all() -> Result<Vec<DiscoveredSkill>> {
-    Ok(discover(&home_dir()?, &super::get_app_dir()?))
 }
 
 /// Enumerate immediate child dirs of `root` that hold a `SKILL.md`, parse each, and push the
@@ -331,13 +447,13 @@ fn collect_from_dir(root: &Path, provenance: &SkillProvenance, out: &mut Vec<Dis
 
 /// Read one source-qualified skill in full.
 pub fn read_skill(
-    home: &Path,
+    roots: &[SkillRoot],
     app_dir: &Path,
     provenance: &SkillProvenance,
     directory: &str,
 ) -> Result<ReadSkill, SkillError> {
     validate_dir_name(directory)?;
-    let root = skill_root_for(home, app_dir, provenance)?;
+    let root = skill_root_for(roots, app_dir, provenance)?;
     let dir = resolve_skill_dir(&root, directory)?;
     let skill_md = dir.join("SKILL.md");
     match std::fs::symlink_metadata(&skill_md) {
@@ -398,7 +514,7 @@ pub fn create_skill(
 
 /// Overwrite a managed skill's `SKILL.md` with validated content.
 pub fn edit_skill(
-    home: &Path,
+    roots: &[SkillRoot],
     app_dir: &Path,
     directory: &str,
     content: &str,
@@ -406,14 +522,14 @@ pub fn edit_skill(
     validate_dir_name(directory)?;
     let managed_root = app_dir.join("skills");
     if !managed_root.join(directory).exists() {
-        return Err(absent_write_target(home, directory));
+        return Err(absent_write_target(roots, directory));
     }
     // The managed dir exists: confirm it is a real, in-store directory (not a
     // symlink pointing at a host path) before writing SKILL.md into it.
     let managed_dir = resolve_skill_dir(&managed_root, directory)?;
     let managed_md = managed_dir.join("SKILL.md");
     if !managed_md.is_file() {
-        return Err(absent_write_target(home, directory));
+        return Err(absent_write_target(roots, directory));
     }
     if content.len() as u64 > MAX_SKILL_MD_BYTES {
         return Err(SkillError::InvalidInput(
@@ -426,12 +542,16 @@ pub fn edit_skill(
 }
 
 /// Delete a managed skill directory.
-pub fn delete_skill(home: &Path, app_dir: &Path, directory: &str) -> Result<(), SkillError> {
+pub fn delete_skill(
+    roots: &[SkillRoot],
+    app_dir: &Path,
+    directory: &str,
+) -> Result<(), SkillError> {
     validate_dir_name(directory)?;
     let managed_root = app_dir.join("skills");
     let managed_path = match resolve_skill_dir(&managed_root, directory) {
         Ok(path) => path,
-        Err(SkillError::NotFound(_)) => return Err(absent_write_target(home, directory)),
+        Err(SkillError::NotFound(_)) => return Err(absent_write_target(roots, directory)),
         Err(error) => return Err(error),
     };
     validate_skill_md_at(&managed_path, directory)?;
@@ -441,7 +561,7 @@ pub fn delete_skill(home: &Path, app_dir: &Path, directory: &str) -> Result<(), 
 
 /// Copy a host-discovered skill into the managed store, leaving the original untouched.
 pub fn adopt_skill(
-    home: &Path,
+    roots: &[SkillRoot],
     app_dir: &Path,
     source: &SkillProvenance,
     directory: &str,
@@ -456,7 +576,7 @@ pub fn adopt_skill(
             ))
         }
     };
-    let src_dir = resolve_skill_dir(&external_skill_dir(home, root)?, directory)?;
+    let src_dir = resolve_skill_dir(external_skill_dir(roots, root)?, directory)?;
     validate_skill_md_at(&src_dir, directory)?;
     let dest_name = dest.unwrap_or(directory);
     validate_dir_name(dest_name)?;
@@ -943,54 +1063,63 @@ pub fn log_sync_outcomes(context: &str, outcomes: &[SyncOutcome]) {
 
 /// Reconcile the managed store into one host root.
 pub fn sync_root(
-    home: &Path,
+    roots: &[SkillRoot],
     app_dir: &Path,
     root_id: &str,
     options: &SyncOptions,
 ) -> Result<Vec<SyncOutcome>, SkillError> {
-    let target = external_skill_dir(home, root_id)?;
-    Ok(sync_skills_into(&target, app_dir, root_id, options))
+    let target = external_skill_dir(roots, root_id)?;
+    Ok(sync_skills_into(target, app_dir, root_id, options))
 }
 
 /// Reconcile the managed store into every host root, so a skill authored once
 /// is present for every agent AoE knows a skills location for.
-pub fn sync_all_roots(home: &Path, app_dir: &Path, options: &SyncOptions) -> Vec<SyncOutcome> {
-    SKILL_ROOTS
+pub fn sync_all_roots(
+    roots: &[SkillRoot],
+    app_dir: &Path,
+    options: &SyncOptions,
+) -> Vec<SyncOutcome> {
+    roots
         .iter()
-        .flat_map(|root| {
-            sync_skills_into(&home.join(root.relative_path), app_dir, root.id, options)
-        })
+        .filter(|root| root.id != OPENCODE_CLAUDE_ROOT)
+        .flat_map(|root| sync_skills_into(&root.dir, app_dir, &root.id, options))
         .collect()
 }
 
 /// Reconcile the managed store into the one root `agent` is the primary consumer of.
-pub fn sync_for_agent(home: &Path, app_dir: &Path, agent: &str) -> Option<Vec<SyncOutcome>> {
-    let root = primary_root_for_agent(agent)?;
+pub fn sync_for_agent(
+    roots: &[SkillRoot],
+    app_dir: &Path,
+    agent: &str,
+) -> Option<Vec<SyncOutcome>> {
+    let root = primary_root_for_agent(roots, agent)?;
     // Never replaces: a session launching must not overwrite a skill the user
     // wrote by hand, no matter what the managed store contains.
     Some(sync_skills_into(
-        &home.join(root.relative_path),
+        &root.dir,
         app_dir,
-        root.id,
+        &root.id,
         &SyncOptions::default(),
     ))
 }
 
-fn external_skill_dir(home: &Path, root: &str) -> Result<PathBuf, SkillError> {
-    skill_root(root)
-        .map(|entry| home.join(entry.relative_path))
+fn external_skill_dir<'a>(roots: &'a [SkillRoot], root: &str) -> Result<&'a Path, SkillError> {
+    skill_root(roots, root)
+        .map(|entry| entry.dir.as_path())
         .ok_or_else(|| SkillError::InvalidInput(format!("unsupported skills root {root:?}")))
 }
 
 /// The designated root that a source-qualified skill's directory must live
 /// under (the external host root, or the managed store).
 fn skill_root_for(
-    home: &Path,
+    roots: &[SkillRoot],
     app_dir: &Path,
     provenance: &SkillProvenance,
 ) -> Result<PathBuf, SkillError> {
     match provenance {
-        SkillProvenance::External { root } => external_skill_dir(home, root),
+        SkillProvenance::External { root } => {
+            external_skill_dir(roots, root).map(Path::to_path_buf)
+        }
         SkillProvenance::AoeManaged => Ok(app_dir.join("skills")),
     }
 }
@@ -1064,14 +1193,9 @@ fn validate_skill_md_at(dir: &Path, directory: &str) -> Result<(), SkillError> {
 
 /// Classify a write whose managed target does not exist: a host-discovered skill of the same
 /// directory is read-only (adopt first), otherwise it is simply absent.
-fn absent_write_target(home: &Path, directory: &str) -> SkillError {
-    for root in SKILL_ROOTS {
-        if home
-            .join(root.relative_path)
-            .join(directory)
-            .join("SKILL.md")
-            .is_file()
-        {
+fn absent_write_target(roots: &[SkillRoot], directory: &str) -> SkillError {
+    for root in roots {
+        if root.dir.join(directory).join("SKILL.md").is_file() {
             return SkillError::ReadOnly(format!(
                 "skill {directory:?} is host-discovered and read-only; adopt it first"
             ));
@@ -1273,6 +1397,38 @@ fn validate_dir_name(name: &str) -> Result<(), SkillError> {
 mod tests {
     use super::*;
 
+    /// The roots of an unrelocated home, whatever the runner's environment says.
+    fn roots_in(home: &Path) -> Vec<SkillRoot> {
+        skill_roots(home, |_| None, |_| None)
+    }
+
+    #[test]
+    fn a_relocated_claude_store_leaves_the_default_directory_to_opencode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, app) = (tmp.path().join("home"), tmp.path().join("app"));
+        let moved = tmp.path().join("moved");
+        write_skill(&moved.join("skills"), "theirs", "theirs", "d");
+        create_skill(&app, "mine", Some("d")).unwrap();
+        let roots = skill_roots(
+            &home,
+            |_| None,
+            |var| (var == "CLAUDE_CONFIG_DIR").then(|| moved.display().to_string()),
+        );
+
+        let found = discover(&roots, &app);
+        assert_eq!(found[1].provenance.label(), "external:claude-user");
+        sync_all_roots(&roots, &app, &SyncOptions::default());
+        assert!(moved.join("skills/mine/SKILL.md").is_file());
+        assert!(!home.join(".claude/skills").exists());
+
+        let claude = skill_root(&roots, "claude-user").unwrap();
+        assert_eq!(claude.consumers, ["claude"]);
+        let opencode = skill_root(&roots, OPENCODE_CLAUDE_ROOT).unwrap();
+        assert_eq!(opencode.relative_path, ".claude/skills");
+        let primary = primary_root_for_agent(&roots, "opencode").unwrap();
+        assert_eq!(primary.id, "opencode-user");
+    }
+
     fn write_skill(dir: &Path, directory: &str, name: &str, description: &str) {
         let d = dir.join(directory);
         std::fs::create_dir_all(&d).unwrap();
@@ -1289,7 +1445,13 @@ mod tests {
         let app = tmp.path().to_path_buf();
         create_skill(&app, "my-skill", Some("use for testing")).unwrap();
 
-        let read = read_skill(tmp.path(), &app, &SkillProvenance::AoeManaged, "my-skill").unwrap();
+        let read = read_skill(
+            &roots_in(tmp.path()),
+            &app,
+            &SkillProvenance::AoeManaged,
+            "my-skill",
+        )
+        .unwrap();
         assert_eq!(read.name, "my-skill");
         assert_eq!(read.description, "use for testing");
         assert!(read.content.contains("name: my-skill"));
@@ -1301,15 +1463,20 @@ mod tests {
 
         create_skill(&app, "s", None).unwrap();
         let diverging = "---\nname: other\ndescription: d\n---\n\nbody\n";
-        edit_skill(tmp.path(), &app, "s", diverging).unwrap();
+        edit_skill(&roots_in(tmp.path()), &app, "s", diverging).unwrap();
         assert_eq!(
-            read_skill(tmp.path(), &app, &SkillProvenance::AoeManaged, "s")
-                .unwrap()
-                .name,
+            read_skill(
+                &roots_in(tmp.path()),
+                &app,
+                &SkillProvenance::AoeManaged,
+                "s"
+            )
+            .unwrap()
+            .name,
             "other"
         );
         assert!(matches!(
-            edit_skill(tmp.path(), &app, "s", "not frontmatter"),
+            edit_skill(&roots_in(tmp.path()), &app, "s", "not frontmatter"),
             Err(SkillError::InvalidInput(_))
         ));
 
@@ -1335,7 +1502,7 @@ mod tests {
         let before = std::fs::read_to_string(&src).unwrap();
 
         let dest = adopt_skill(
-            &home,
+            &roots_in(&home),
             &app,
             &SkillProvenance::External {
                 root: "claude-user".to_string(),
@@ -1349,7 +1516,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&src).unwrap(), before);
 
         edit_skill(
-            &home,
+            &roots_in(&home),
             &app,
             "review",
             "---\nname: review\ndescription: d2\n---\n\nb\n",
@@ -1358,7 +1525,7 @@ mod tests {
         std::fs::remove_dir_all(app.join("skills/review")).unwrap();
         assert!(matches!(
             edit_skill(
-                &home,
+                &roots_in(&home),
                 &app,
                 "review",
                 "---\nname: review\ndescription: d\n---\n\nb\n"
@@ -1369,12 +1536,18 @@ mod tests {
         // A managed source is not adoptable, and adoption never overwrites a managed skill.
         create_skill(&app, "review", None).unwrap();
         assert!(matches!(
-            adopt_skill(&home, &app, &SkillProvenance::AoeManaged, "review", None),
+            adopt_skill(
+                &roots_in(&home),
+                &app,
+                &SkillProvenance::AoeManaged,
+                "review",
+                None
+            ),
             Err(SkillError::InvalidInput(_))
         ));
         assert!(matches!(
             adopt_skill(
-                &home,
+                &roots_in(&home),
                 &app,
                 &SkillProvenance::External {
                     root: "claude-user".to_string()
@@ -1411,7 +1584,7 @@ mod tests {
         assert_eq!(status_of(&second, "shared"), SyncStatus::Unchanged);
 
         edit_skill(
-            &home,
+            &roots_in(&home),
             &app,
             "shared",
             "---\nname: shared\ndescription: d2\n---\n\nnew body\n",
@@ -1470,7 +1643,7 @@ mod tests {
         )
         .unwrap();
         edit_skill(
-            &home,
+            &roots_in(&home),
             &app,
             "edited",
             "---\nname: edited\ndescription: d3\n---\n\nupstream\n",
@@ -1486,7 +1659,7 @@ mod tests {
         assert!(std::fs::read_to_string(target.join("edited/SKILL.md"))
             .unwrap()
             .contains("my edits"));
-        delete_skill(&home, &app, "edited").unwrap();
+        delete_skill(&roots_in(&home), &app, "edited").unwrap();
         assert_eq!(sync_edited(), SyncStatus::Conflict);
         assert!(target.join("edited/SKILL.md").is_file());
     }
@@ -1564,7 +1737,7 @@ mod tests {
             .unwrap()
             .contains("the user's own"));
 
-        sync_for_agent(&home, &app, "claude").unwrap();
+        sync_for_agent(&roots_in(&home), &app, "claude").unwrap();
         assert!(std::fs::read_to_string(target.join("spared/SKILL.md"))
             .unwrap()
             .contains("the user's own"));
@@ -1617,7 +1790,7 @@ mod tests {
         write_skill(&target, "mine", "mine", "hand written");
         sync_skills_into(&target, &app, "gemini-user", &SyncOptions::default());
         assert!(target.join("doomed/SKILL.md").is_file());
-        delete_skill(&home, &app, "doomed").unwrap();
+        delete_skill(&roots_in(&home), &app, "doomed").unwrap();
 
         let out = sync_skills_into(&target, &app, "gemini-user", &SyncOptions::only("wanted"));
         assert_eq!(
@@ -1643,23 +1816,23 @@ mod tests {
         let home = tmp.path().join("home");
         let app = tmp.path().join("app");
         create_skill(&app, "gone", None).unwrap();
-        delete_skill(&home, &app, "gone").unwrap();
+        delete_skill(&roots_in(&home), &app, "gone").unwrap();
         assert!(!app.join("skills/gone").exists());
 
         write_skill(&home.join(".claude/skills"), "hostonly", "hostonly", "d");
         assert!(matches!(
-            delete_skill(&home, &app, "hostonly"),
+            delete_skill(&roots_in(&home), &app, "hostonly"),
             Err(SkillError::ReadOnly(_))
         ));
         assert!(matches!(
-            delete_skill(&home, &app, "nope"),
+            delete_skill(&roots_in(&home), &app, "nope"),
             Err(SkillError::NotFound(_))
         ));
 
         let malformed = app.join("skills/not-a-skill");
         std::fs::create_dir_all(&malformed).unwrap();
         assert!(matches!(
-            delete_skill(&home, &app, "not-a-skill"),
+            delete_skill(&roots_in(&home), &app, "not-a-skill"),
             Err(SkillError::NotFound(_))
         ));
         assert!(malformed.exists());
@@ -1682,7 +1855,7 @@ mod tests {
 
         assert!(matches!(
             edit_skill(
-                &home,
+                &roots_in(&home),
                 &app,
                 "evil",
                 "---\nname: evil\ndescription: d\n---\n"
@@ -1699,7 +1872,7 @@ mod tests {
         symlink(outside.join("target"), host_skills.join("evil")).unwrap();
         assert!(matches!(
             adopt_skill(
-                &home,
+                &roots_in(&home),
                 &app,
                 &SkillProvenance::External {
                     root: "claude-user".to_string()
@@ -1714,7 +1887,12 @@ mod tests {
         std::fs::create_dir_all(&rooted).unwrap();
         symlink(&outside, rooted.join("skills")).unwrap();
         assert!(matches!(
-            read_skill(&home, &rooted, &SkillProvenance::AoeManaged, "target"),
+            read_skill(
+                &roots_in(&home),
+                &rooted,
+                &SkillProvenance::AoeManaged,
+                "target"
+            ),
             Err(SkillError::InvalidInput(_))
         ));
     }
