@@ -1226,6 +1226,7 @@ async fn stop_acp_worker_inner(
 #[derive(Debug, Serialize)]
 pub struct AcpAgentInfo {
     pub name: String,
+    pub display_name: String,
     pub description: String,
     pub command: String,
     #[serde(skip_serializing_if = "crate::agents::AgentLifecycle::is_active")]
@@ -1236,12 +1237,19 @@ pub struct AcpAgentInfo {
 pub async fn list_acp_agents(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let registry = state.acp_supervisor.registry_snapshot().await;
     let policy = super::super::agent_policy().await;
-    Json(acp_agent_entries(&registry, &policy)).into_response()
+    let session = state
+        .blocking_on_served_profile(|profile| {
+            crate::session::config::profile_config::resolve_config_or_warn(profile).session
+        })
+        .await
+        .unwrap_or_default();
+    Json(acp_agent_entries(&registry, &policy, &session)).into_response()
 }
 
 fn acp_agent_entries(
     registry: &crate::acp::AgentRegistry,
     policy: &crate::acp::agent_policy::AgentPolicy,
+    session: &crate::session::config::SessionConfig,
 ) -> Vec<AcpAgentInfo> {
     let mut entries: Vec<AcpAgentInfo> = registry
         .list()
@@ -1249,6 +1257,7 @@ fn acp_agent_entries(
         .filter(|(name, _)| policy.allows(name))
         .map(|(name, spec)| AcpAgentInfo {
             name: name.clone(),
+            display_name: registry.display_name(name, session).to_string(),
             description: spec.description.clone(),
             command: spec.command.clone(),
             lifecycle: crate::agents::registry_lifecycle(name),
@@ -1827,6 +1836,39 @@ pub async fn switch_acp_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_agent_entries_carry_the_declared_plugin_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        std::fs::write(dir.path().join("bin/proxy"), "").unwrap();
+        let manifest = "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
+             api_version = 37\ncapabilities = [\"acp.agent.provide\"]\n\
+             [[agent_integrations]]\ntool = \"zeta\"\n\
+             [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta Agent\"\n\
+             failure_policy = \"refuse\"\n[agent_integrations.acp.proxy]\n\
+             command = \"bin/proxy\"\nprotocol_version = 2\nprimitive_schema_version = 4\n";
+        let plugin = crate::plugin::LoadedPlugin {
+            manifest: toml::from_str(manifest).unwrap(),
+            enabled: true,
+            trust: aoe_plugin_api::TrustLevel::Community,
+            validation: crate::plugin::registry::ValidationState::Local,
+            source: None,
+            dir: Some(dir.path().to_path_buf()),
+            manifest_hash: String::new(),
+            granted: true,
+        };
+        let registry = crate::acp::AgentRegistry::with_snapshot(
+            &crate::plugin::PluginRegistry::from_test_plugins(vec![plugin]),
+        );
+        let entries = acp_agent_entries(
+            &registry,
+            &crate::acp::agent_policy::AgentPolicy::for_test(false, &[]),
+            &Default::default(),
+        );
+        let entry = entries.iter().find(|e| e.name == "zeta-acp").unwrap();
+        assert_eq!(entry.display_name, "Zeta Agent");
+    }
 
     async fn durable_stop_state(row: crate::session::Instance) -> Arc<AppState> {
         crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);

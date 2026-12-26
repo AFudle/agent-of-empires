@@ -88,6 +88,8 @@ pub struct StructuredViewState {
     /// Workspace file list for the `@`-mention picker, fetched once per
     /// session on the first `@` and cached for its lifetime.
     pub file_index: FileIndex,
+    /// The daemon's display names by agent id.
+    pub agent_names: HashMap<String, String>,
     /// Session roots used to shorten tool-call paths in the transcript.
     /// Fetched best-effort from the daemon; `None` keeps raw paths.
     pub path_roots: Option<SessionPathRoots>,
@@ -408,6 +410,18 @@ pub enum ToastKind {
 }
 
 impl StructuredViewState {
+    /// The session's agent as users know it; `transcript.agent_name` is its id.
+    pub fn agent_display_name(&self) -> Option<&str> {
+        let id = self.transcript.agent_name.as_deref()?;
+        Some(
+            self.agent_names
+                .get(id)
+                .map(String::as_str)
+                .or_else(|| crate::acp::agent_registry::display_name_for(id))
+                .unwrap_or(id),
+        )
+    }
+
     /// Notices the daemon still reports that the user has not dismissed here
     /// and the notice policy has not hidden.
     pub fn visible_notices(&self) -> impl Iterator<Item = &SessionNotice> {
@@ -504,6 +518,7 @@ impl StructuredViewState {
             slash_selected: 0,
             dismissed_slash_query: None,
             file_index: FileIndex::Unloaded,
+            agent_names: HashMap::new(),
             path_roots: None,
             mention: None,
             dismissed_mention: None,

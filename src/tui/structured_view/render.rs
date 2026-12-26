@@ -1131,7 +1131,7 @@ fn render_transcript(
                 .fg(if active { theme.title } else { theme.hint })
                 .add_modifier(Modifier::BOLD),
         ));
-        if let Some(agent) = state.transcript.agent_name.as_deref() {
+        if let Some(agent) = state.agent_display_name() {
             identity.push(Span::styled(
                 format!(" · {agent}"),
                 Style::default().fg(theme.hint),
@@ -1330,7 +1330,7 @@ fn metadata_card_width(
 /// (agent, directory, permission mode) as shown on the metadata card.
 fn metadata_fields(state: &StructuredViewState) -> (&str, &str, &str) {
     (
-        state.transcript.agent_name.as_deref().unwrap_or("agent"),
+        state.agent_display_name().unwrap_or("agent"),
         state
             .path_roots
             .as_ref()
@@ -1954,7 +1954,7 @@ fn render_status(
             Style::default().fg(theme.branch),
         ));
     }
-    if let Some(agent) = state.transcript.agent_name.as_deref() {
+    if let Some(agent) = state.agent_display_name() {
         spans.push(Span::styled(
             format!("· {agent} "),
             Style::default().fg(theme.hint),
@@ -3385,6 +3385,20 @@ mod tests {
 
     fn render_dump(state: &StructuredViewState, w: u16, h: u16) -> String {
         render_rows(state, w, h, true).concat()
+    }
+
+    #[test]
+    fn a_later_snapshot_keeps_the_declared_agent_name() {
+        use crate::acp::state::{AcpSessionId, AcpState, AgentName};
+        let mut state = test_state();
+        state.agent_names = [("zeta-acp".to_string(), "Zeta Agent".to_string())].into();
+        let id = AgentName("zeta-acp".into());
+        let snapshot = AcpState::new(AcpSessionId("s-1".into()), id, None);
+        state.transcript.apply_reduced_state(1, snapshot, &[]);
+
+        let painted = render_dump(&state, 100, 20);
+        assert!(painted.contains("Zeta Agent"), "{painted}");
+        assert!(!painted.contains("zeta-acp"), "{painted}");
     }
 
     /// Render once and report where the transcript landed, so a test can check

@@ -199,6 +199,7 @@ struct ViewSetup {
 /// startup error.
 pub(crate) struct ViewSideInfo {
     session: Result<crate::acp::session_paths::SessionViewInfo, String>,
+    agent_names: std::collections::HashMap<String, String>,
     compaction_reminder: Option<u8>,
     notice_policy: crate::session::config::NoticePolicy,
     show_message_times: bool,
@@ -231,10 +232,15 @@ async fn setup_view(endpoint: DaemonEndpoint, session_id: &str) -> Result<ViewSe
         let http = state.http.clone();
         let session_id = state.session_id.clone();
         tokio::spawn(async move {
-            let session = http
-                .session_view_info(&session_id)
-                .await
-                .map_err(|e| e.to_string());
+            let (session, agent_names) = tokio::join!(
+                http.session_view_info(&session_id),
+                http.agent_display_names()
+            );
+            let session = session.map_err(|e| e.to_string());
+            let agent_names = agent_names.unwrap_or_else(|e| {
+                tracing::warn!(target: "acp.tui", "agent name fetch failed; showing built-in names and ids: {e}");
+                Default::default()
+            });
             let compaction_reminder = match http.compaction_reminder().await {
                 Ok(pct) => pct,
                 Err(e) => {
@@ -266,6 +272,7 @@ async fn setup_view(endpoint: DaemonEndpoint, session_id: &str) -> Result<ViewSe
             let _ = session_info_tx
                 .send(ViewSideInfo {
                     session,
+                    agent_names,
                     compaction_reminder,
                     notice_policy,
                     show_message_times,
@@ -483,6 +490,7 @@ fn apply_session_info(
 /// Fold the one-shot side-channel payload into the view. Shared by the
 /// full-screen loop and the embedded preview.
 pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInfo) {
+    state.agent_names = side.agent_names;
     state.compaction_reminder_percent = side.compaction_reminder;
     state.notice_policy = side.notice_policy;
     state.set_message_times(side.show_message_times);
