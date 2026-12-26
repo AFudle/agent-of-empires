@@ -449,9 +449,9 @@ mod tests {
         let _env = EnvGuard::unset(&[])
             .and_set("HOME", home.path())
             .and_set("XDG_CONFIG_HOME", home.path().join(".config"));
-        let _provider = FakeProvider::install_for("codex");
-        assert!(sessions_call("codex", "default").is_none());
-        assert!(mcp_call("codex", None, None, &NativeInput::default()).is_none());
+        let _provider = FakeProvider::install_for("omp");
+        assert!(sessions_call("omp", "default").is_none());
+        assert!(mcp_call("omp", None, None, &NativeInput::default()).is_none());
     }
 
     #[test]
