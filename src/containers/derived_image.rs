@@ -111,18 +111,29 @@ impl ImageBuilder for RuntimeBuilder<'_> {
 
     fn build(&self, tag: &str, dockerfile: &str) -> Result<Option<SandboxImageError>> {
         let base = self.runtime.base;
-        // A file, because the child must not wait on a pipe this thread fills.
-        let mut stdin = tempfile::tempfile()?;
-        stdin.write_all(dockerfile.as_bytes())?;
-        stdin.rewind()?;
+        // This host's I/O trouble, such as a full disk, says nothing about the runtime.
+        let host_failure = |error: std::io::Error| {
+            tracing::warn!(target: "containers.image", runtime = %base.name, %tag, %error, "could not run the sandbox image build");
+            Ok(Some(SandboxImageError::BuildFailed))
+        };
+        let stdin = match dockerfile_stdin(dockerfile) {
+            Ok(stdin) => stdin,
+            Err(error) => return host_failure(error),
+        };
         let mut cmd = base.command();
         cmd.args(["build", "-t", tag, "-"]).stdin(stdin);
         tracing::info!(target: "containers.image", runtime = %base.name, %tag, "building sandbox image layers");
-        let output = crate::process::run_until_cancelled_process_group(
+        let output = match crate::process::run_until_cancelled_process_group(
             &mut cmd,
             BUILD_TIMEOUT,
             self.cancel,
-        )?;
+        ) {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(DockerError::NotInstalled);
+            }
+            Err(error) => return host_failure(error),
+        };
         if self.cancel.is_cancelled() {
             return Err(DockerError::Cancelled(format!("build of {tag}")));
         }
@@ -157,6 +168,14 @@ impl ImageBuilder for RuntimeBuilder<'_> {
         );
         Ok(Some(SandboxImageError::BuildFailed))
     }
+}
+
+/// A file, because the child must not wait on a pipe this thread fills.
+fn dockerfile_stdin(dockerfile: &str) -> std::io::Result<std::fs::File> {
+    let mut stdin = tempfile::tempfile()?;
+    stdin.write_all(dockerfile.as_bytes())?;
+    stdin.rewind()?;
+    Ok(stdin)
 }
 
 /// `image inspect` with `args`; its stdout, or the reason there is none.
