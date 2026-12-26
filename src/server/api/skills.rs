@@ -52,8 +52,11 @@ fn source_provenance(roots: &[SkillRoot], source: &str) -> Result<SkillProvenanc
         .ok_or_else(|| format!("Unknown skill source {source:?}"))
 }
 
-async fn host_roots() -> Result<Vec<SkillRoot>, Response> {
-    match tokio::task::spawn_blocking(skills_model::host_skill_roots).await {
+async fn host_roots(state: &AppState) -> Result<Vec<SkillRoot>, Response> {
+    match state
+        .blocking_on_served_profile(skills_model::host_skill_roots)
+        .await
+    {
         Ok(Ok(roots)) => Ok(roots),
         Ok(Err(error)) => Err(skill_error(SkillError::Io(error))),
         Err(error) => Err(task_error(error)),
@@ -65,7 +68,7 @@ pub async fn list_skills(State(state): State<Arc<AppState>>) -> Response {
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    let roots = match host_roots().await {
+    let roots = match host_roots(&state).await {
         Ok(roots) => roots,
         Err(response) => return response,
     };
@@ -104,7 +107,7 @@ pub async fn read_skill(
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    let roots = match host_roots().await {
+    let roots = match host_roots(&state).await {
         Ok(roots) => roots,
         Err(response) => return response,
     };
@@ -153,11 +156,12 @@ pub struct EditSkillBody {
 /// `PUT /api/skills/{directory}`: edit an AoE-managed skill.
 pub async fn edit_skill(
     _guard: ElevatedMutationGuard,
+    State(state): State<Arc<AppState>>,
     Path(directory): Path<String>,
     Json(body): Json<EditSkillBody>,
 ) -> Response {
     let edited = directory.clone();
-    let roots = match host_roots().await {
+    let roots = match host_roots(&state).await {
         Ok(roots) => roots,
         Err(response) => return response,
     };
@@ -172,10 +176,11 @@ pub async fn edit_skill(
 /// `DELETE /api/skills/{directory}`: delete an AoE-managed skill.
 pub async fn delete_skill(
     _guard: ElevatedMutationGuard,
+    State(state): State<Arc<AppState>>,
     Path(directory): Path<String>,
 ) -> Response {
     let removed = directory.clone();
-    let roots = match host_roots().await {
+    let roots = match host_roots(&state).await {
         Ok(roots) => roots,
         Err(response) => return response,
     };
@@ -196,10 +201,11 @@ pub struct AdoptSkillBody {
 /// the AoE-managed store.
 pub async fn adopt_skill(
     _guard: ElevatedMutationGuard,
+    State(state): State<Arc<AppState>>,
     Path((source, directory)): Path<(String, String)>,
     Json(body): Json<AdoptSkillBody>,
 ) -> Response {
-    let roots = match host_roots().await {
+    let roots = match host_roots(&state).await {
         Ok(roots) => roots,
         Err(response) => return response,
     };
@@ -262,9 +268,10 @@ pub struct SyncSkillsBody {
 /// see, not an error that should abandon the remaining roots.
 pub async fn sync_skills(
     _guard: ElevatedMutationGuard,
+    State(state): State<Arc<AppState>>,
     Json(body): Json<SyncSkillsBody>,
 ) -> Response {
-    let known = match host_roots().await {
+    let known = match host_roots(&state).await {
         Ok(known) => known,
         Err(response) => return response,
     };
@@ -326,5 +333,31 @@ fn mutation_response(
             skill_error(error)
         }
         Err(error) => task_error(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn roots_follow_the_served_profiles_agent_config_dir() {
+        let guard = crate::session::test_support::isolate_app_dir();
+        let moved = guard.path().join("moved");
+        crate::session::create_profile("default").unwrap();
+        crate::session::create_profile("test").unwrap();
+        let toml = format!("[session.agent_config_dir]\nclaude = {moved:?}\n");
+        crate::session::config::profile_config::save_profile_config(
+            "test",
+            &toml::from_str(&toml).unwrap(),
+        )
+        .unwrap();
+        let state = crate::server::test_support::build_test_app_state(Vec::new());
+
+        let roots = host_roots(&state).await.unwrap();
+
+        let claude = skills_model::skill_root(&roots, "claude-user").unwrap();
+        assert_eq!(claude.dir, moved.join("skills"));
     }
 }

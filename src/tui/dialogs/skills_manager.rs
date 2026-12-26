@@ -64,12 +64,6 @@ pub struct SkillsManagerDialog {
     view_scroll_max: Cell<u16>,
 }
 
-impl Default for SkillsManagerDialog {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// The `info` message for a [`SkillError`], worded as the CLI and web do.
 fn describe_skill_error(error: SkillError) -> String {
     match error {
@@ -117,8 +111,8 @@ fn summarize_sync(outcomes: &[SyncOutcome]) -> String {
 }
 
 impl SkillsManagerDialog {
-    pub fn new() -> Self {
-        let roots = skills_model::host_skill_roots().unwrap_or_default();
+    pub fn new(profile: &str) -> Self {
+        let roots = skills_model::host_skill_roots(profile).unwrap_or_default();
         let app_dir = crate::session::get_app_dir().unwrap_or_default();
         let mut dialog = Self {
             rows: Vec::new(),

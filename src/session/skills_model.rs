@@ -205,11 +205,11 @@ pub fn skill_roots(
     roots
 }
 
-/// The roots outside any session: the default profile's config and this
-/// process's environment.
-pub fn host_skill_roots() -> Result<Vec<SkillRoot>> {
+/// The roots outside any session: `profile`'s config and this process's
+/// environment.
+pub fn host_skill_roots(profile: &str) -> Result<Vec<SkillRoot>> {
     let home = home_dir()?;
-    let profile = super::config::resolve_default_profile();
+    let profile = super::config::effective_profile(profile);
     let config = super::config::profile_config::resolve_config_or_warn(&profile);
     Ok(skill_roots(
         &home,
