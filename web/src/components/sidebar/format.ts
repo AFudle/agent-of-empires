@@ -1,3 +1,5 @@
+import type { SessionResponse } from "../../lib/types";
+
 /** Mirrors the TUI presets in `src/tui/dialogs/snooze_duration.rs`. */
 export const SNOOZE_PRESETS: readonly { label: string; minutes: number }[] = [
   { label: "1 hour", minutes: 60 },
@@ -39,3 +41,16 @@ export function formatSnoozeRemainingShort(snoozedUntilIso: string): string {
 
 /** The id of the subagent summary a Session link is described by. */
 export const subagentSummaryId = (sessionId: string) => `subagent-summary-${sessionId}`;
+
+const IMAGE_ERRORS: Record<NonNullable<SessionResponse["sandbox_image_error"]>, string> = {
+  build_failed: "Plugin image build failed, using the base image (see aoe logs)",
+  build_timed_out: "Plugin image build timed out, using the base image",
+  unsupported_runtime: "Apple Container can't build the plugin image, using the base image",
+  unknown: "Plugin image unavailable, using the base image",
+};
+
+/** Why the first affected Session runs its base sandbox image, or null. */
+export function sandboxImageErrorText(sessions: SessionResponse[]): string | null {
+  const error = sessions.find((s) => s.sandbox_image_error)?.sandbox_image_error;
+  return error ? IMAGE_ERRORS[error] : null;
+}

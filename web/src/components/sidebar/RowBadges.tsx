@@ -11,7 +11,12 @@ import { computeSessionRowTag, useSessionRowTagMode } from "../../lib/sessionRow
 import { FoldChevron } from "../icons";
 import { PluginRowLine } from "../plugin/PluginSlots";
 import { workspaceQueuedReason } from "./sessionQueuedReason";
-import { formatDurationSecondsShort, formatSnoozeRemainingShort, subagentSummaryId } from "./format";
+import {
+  formatDurationSecondsShort,
+  formatSnoozeRemainingShort,
+  sandboxImageErrorText,
+  subagentSummaryId,
+} from "./format";
 import type { RowModel, SubagentGroup } from "./rowModel";
 
 const CHIP = "inline-flex shrink-0 items-center rounded border px-1 py-0 md:text-meta max-md:text-[12px]";
@@ -35,13 +40,6 @@ function Chip({
     </span>
   );
 }
-
-const IMAGE_ERRORS: Record<NonNullable<SessionResponse["sandbox_image_error"]>, string> = {
-  build_failed: "Plugin image build failed, using the base image (see aoe logs)",
-  build_timed_out: "Plugin image build timed out, using the base image",
-  unsupported_runtime: "Apple Container can't build the plugin image, using the base image",
-  unknown: "Plugin image unavailable, using the base image",
-};
 
 const Pulse = () => <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400/80" />;
 
@@ -118,7 +116,7 @@ export function RowTrailingBadges({ workspace, model }: { workspace: Workspace; 
       : null;
   const rowTag = computeSessionRowTag(workspace, useSessionRowTagMode(), model.label);
   const baseBranch = first?.base_branch ?? null;
-  const imageError = workspace.sessions.find((s) => s.sandbox_image_error)?.sandbox_image_error;
+  const imageError = sandboxImageErrorText(workspace.sessions);
   const sessionIds = useMemo(() => workspace.sessions.map((s) => s.id), [workspace.sessions]);
   const hasDraft = useHasDraftForSessions(sessionIds);
   const queuedCounts = useQueuedCounts(workspace.sessions);
@@ -171,9 +169,9 @@ export function RowTrailingBadges({ workspace, model }: { workspace: Workspace; 
         </span>
       )}
       {imageError && (
-        <span title={IMAGE_ERRORS[imageError]} className={`${CHIP} ${AMBER}`}>
+        <span title={imageError} className={`${CHIP} ${AMBER}`}>
           <span aria-hidden="true">base image</span>
-          <span className="sr-only">{IMAGE_ERRORS[imageError]}</span>
+          <span className="sr-only">{imageError}</span>
         </span>
       )}
       {effectiveArchived && (
