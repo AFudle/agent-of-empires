@@ -1,5 +1,6 @@
-//! One image pull per Container runtime and image in this process. Every caller waits on the
-//! running pull as a waiter, so a second caller never starts a second runtime process.
+//! One image pull, or build of sandbox image layers, per Container runtime and image in this
+//! process. Every caller waits on the running one as a waiter, so a second caller never starts a
+//! second runtime process.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -220,17 +221,17 @@ where
                 Err(DockerError::ImagePullFailed {
                     runtime: key.runtime,
                     image: key.image.clone(),
-                    detail: "the pull panicked".into(),
+                    detail: "the pull or build panicked".into(),
                     reason: PullFailureReason::Other,
                 })
             });
         let duration_ms = started.elapsed().as_millis();
         match &outcome {
             Ok(()) => {
-                tracing::info!(target: "containers.image", image = %key.image, runtime = key.runtime, ok = true, duration_ms, "image pull finished")
+                tracing::info!(target: "containers.image", image = %key.image, runtime = key.runtime, ok = true, duration_ms, "image pull or build finished")
             }
             Err(error) => {
-                tracing::warn!(target: "containers.image", image = %key.image, runtime = key.runtime, ok = false, duration_ms, %error, "image pull finished")
+                tracing::warn!(target: "containers.image", image = %key.image, runtime = key.runtime, ok = false, duration_ms, %error, "image pull or build finished")
             }
         }
         let mut flights = lock(&FLIGHTS);
@@ -304,7 +305,10 @@ impl Waiter {
             if self.joined && cancel.is_cancelled() {
                 self.joined = false;
                 if !self.flight.leave(&mut state) {
-                    return Err(DockerError::Cancelled(format!("pull of {}", self.image)));
+                    return Err(DockerError::Cancelled(format!(
+                        "wait for image {}",
+                        self.image
+                    )));
                 }
             }
             state = self
@@ -349,6 +353,7 @@ fn reissue(error: &DockerError) -> DockerError {
             detail: detail.clone(),
             reason: *reason,
         },
+        DockerError::LayerBuildFailed(reason) => DockerError::LayerBuildFailed(*reason),
         DockerError::Cancelled(what) => DockerError::Cancelled(what.clone()),
         DockerError::DaemonNotRunning => DockerError::DaemonNotRunning,
         DockerError::PermissionDenied => DockerError::PermissionDenied,

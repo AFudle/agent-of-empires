@@ -195,7 +195,7 @@ impl ContainerRuntime {
         image_pull::cancel(&self.pull_key(image), expected, backstop)
     }
 
-    fn pull_key(&self, image: &str) -> image_pull::PullKey {
+    pub(super) fn pull_key(&self, image: &str) -> image_pull::PullKey {
         image_pull::PullKey {
             runtime: self.display_name(),
             image: image.to_string(),

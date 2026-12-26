@@ -8,6 +8,7 @@ use aoe_plugin_api::agent_integration::AgentSandboxLayer;
 use tokio_util::sync::CancellationToken;
 
 use super::error::{sanitize_stderr, DockerError, Result};
+use super::image_pull;
 use super::runtime::{ContainerRuntime, RuntimeKind};
 use super::runtime_base::RuntimeBase;
 
@@ -28,14 +29,14 @@ trait ImageBuilder {
     fn image_id(&self, image: &str) -> Result<String>;
     /// `Err` when the runtime gave no clear answer, which is not absence.
     fn exists_locally(&self, image: &str) -> Result<bool>;
-    /// `Ok(Some(_))` is a failure the base image stands in for; `Err` ends the start.
+    /// The base image stands in for a `LayerBuildFailed`; any other error ends the start.
     fn build(
         &self,
         tag: &str,
         base: &str,
         base_id: &str,
         layers: &[AgentSandboxLayer],
-    ) -> Result<Option<SandboxImageError>>;
+    ) -> Result<()>;
 }
 
 fn ensure_layered(
@@ -48,7 +49,11 @@ fn ensure_layered(
     let error = if builder.exists_locally(&tag)? {
         None
     } else {
-        builder.build(&tag, base, &base_id, layers)?
+        match builder.build(&tag, base, &base_id, layers) {
+            Ok(()) => None,
+            Err(DockerError::LayerBuildFailed(error)) => Some(error),
+            Err(error) => return Err(error),
+        }
     };
     Ok(LayeredImage {
         image: if error.is_some() {
@@ -116,13 +121,43 @@ impl ImageBuilder for RuntimeBuilder<'_> {
         image_exists(&self.runtime.base, image, self.cancel)
     }
 
+    /// Joins this process's running build of `tag`, or starts one.
     fn build(
         &self,
         tag: &str,
         base: &str,
         base_id: &str,
         layers: &[AgentSandboxLayer],
-    ) -> Result<Option<SandboxImageError>> {
+    ) -> Result<()> {
+        let runtime = ContainerRuntime {
+            base: self.runtime.base,
+            kind: self.runtime.kind,
+        };
+        let (built, base, base_id) = (tag.to_owned(), base.to_owned(), base_id.to_owned());
+        let layers = layers.to_vec();
+        image_pull::join_with(self.runtime.pull_key(tag), move |flight| {
+            let builder = RuntimeBuilder {
+                runtime: &runtime,
+                cancel: flight.kill,
+            };
+            // Another build may have ended between the caller's check and this one's start.
+            if builder.exists_locally(&built)? {
+                return Ok(());
+            }
+            builder.run_build(&built, &base, &base_id, &layers)
+        })
+        .wait(self.cancel)
+    }
+}
+
+impl RuntimeBuilder<'_> {
+    fn run_build(
+        &self,
+        tag: &str,
+        base: &str,
+        base_id: &str,
+        layers: &[AgentSandboxLayer],
+    ) -> Result<()> {
         // Untagging an image named only by its ID would delete it, and an ID can't move on.
         let hex = |id: &str| id.trim_start_matches("sha256:").to_owned();
         let pinned = if hex(base_id).starts_with(&hex(base)) {
@@ -135,11 +170,11 @@ impl ImageBuilder for RuntimeBuilder<'_> {
         // This host's I/O trouble, such as a full disk, says nothing about the runtime.
         let host_failure = |error: std::io::Error| {
             tracing::warn!(target: "containers.image", runtime = %base.name, %tag, %error, "could not run the sandbox image build");
-            Ok(Some(SandboxImageError::BuildFailed))
+            DockerError::LayerBuildFailed(SandboxImageError::BuildFailed)
         };
         let stdin = match dockerfile_stdin(&dockerfile(from, layers)) {
             Ok(stdin) => stdin,
-            Err(error) => return host_failure(error),
+            Err(error) => return Err(host_failure(error)),
         };
         let mut cmd = base.command();
         cmd.args(["build", "-t", tag, "-"]).stdin(stdin);
@@ -153,18 +188,20 @@ impl ImageBuilder for RuntimeBuilder<'_> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(DockerError::NotInstalled);
             }
-            Err(error) => return host_failure(error),
+            Err(error) => return Err(host_failure(error)),
         };
         if self.cancel.is_cancelled() {
             return Err(DockerError::Cancelled(format!("build of {tag}")));
         }
         let Some(output) = output else {
             tracing::warn!(target: "containers.image", runtime = %base.name, %tag, timeout_s = BUILD_TIMEOUT.as_secs(), "sandbox image build timed out; killed");
-            return Ok(Some(SandboxImageError::BuildTimedOut));
+            return Err(DockerError::LayerBuildFailed(
+                SandboxImageError::BuildTimedOut,
+            ));
         };
         // A build can succeed without loading its image, with a non-default buildx builder.
         if output.status.success() && self.exists_locally(tag)? {
-            return Ok(None);
+            return Ok(());
         }
         // The build's stderr carries the RUN steps' output, so only a probe can blame the runtime.
         let mut probe = base.command();
@@ -187,7 +224,9 @@ impl ImageBuilder for RuntimeBuilder<'_> {
             stderr = %tail(&output.stderr),
             "sandbox image build failed"
         );
-        Ok(Some(SandboxImageError::BuildFailed))
+        Err(DockerError::LayerBuildFailed(
+            SandboxImageError::BuildFailed,
+        ))
     }
 }
 
@@ -355,7 +394,7 @@ mod tests {
     use std::cell::RefCell;
 
     struct Fake {
-        outcome: fn() -> Result<Option<SandboxImageError>>,
+        outcome: fn() -> Result<()>,
         built: RefCell<Vec<String>>,
     }
 
@@ -366,23 +405,15 @@ mod tests {
         fn exists_locally(&self, image: &str) -> Result<bool> {
             Ok(self.built.borrow().iter().any(|tag| tag == image))
         }
-        fn build(
-            &self,
-            tag: &str,
-            _: &str,
-            _: &str,
-            _: &[AgentSandboxLayer],
-        ) -> Result<Option<SandboxImageError>> {
+        fn build(&self, tag: &str, _: &str, _: &str, _: &[AgentSandboxLayer]) -> Result<()> {
             assert!(!self.exists_locally(tag)?, "built twice");
-            let outcome = (self.outcome)()?;
-            if outcome.is_none() {
-                self.built.borrow_mut().push(tag.to_owned());
-            }
-            Ok(outcome)
+            (self.outcome)()?;
+            self.built.borrow_mut().push(tag.to_owned());
+            Ok(())
         }
     }
 
-    fn fake(outcome: fn() -> Result<Option<SandboxImageError>>) -> Fake {
+    fn fake(outcome: fn() -> Result<()>) -> Fake {
         Fake {
             outcome,
             built: RefCell::default(),
@@ -398,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_built_image_is_reused() {
-        let builder = fake(|| Ok(None));
+        let builder = fake(|| Ok(()));
         let first = ensure_layered(&builder, "base", &layers()).unwrap();
         assert!(first.image.starts_with("aoe-sandbox:0123456789ab-"));
         assert_eq!(ensure_layered(&builder, "base", &layers()).unwrap(), first);
@@ -406,7 +437,11 @@ mod tests {
 
     #[test]
     fn only_a_failed_build_falls_back_to_the_base_image() {
-        let failed = fake(|| Ok(Some(SandboxImageError::BuildFailed)));
+        let failed = fake(|| {
+            Err(DockerError::LayerBuildFailed(
+                SandboxImageError::BuildFailed,
+            ))
+        });
         assert_eq!(
             ensure_layered(&failed, "base", &layers()).unwrap(),
             LayeredImage {
@@ -431,7 +466,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     #[serial_test::serial]
-    fn a_build_starts_from_the_inspected_image_and_leaves_no_tag() {
+    fn concurrent_starts_share_one_build_on_the_inspected_image() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let docker = root.path().join("docker");
@@ -441,22 +476,40 @@ echo "$*" >> log
 case "$*" in
     "image inspect aoe-sandbox:"*) [ -e built ] || { echo "Error: No such image" >&2; exit 1; } ;;
     "image inspect"*) echo sha256:0123456789abcdef ;;
-    build*) cat >> log; touch built ;;
+    build*) cat >> log; while [ ! -e go ]; do sleep 0.05; done; touch built ;;
 esac
 "#;
         std::fs::write(&docker, script).unwrap();
         std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _path = crate::session::test_support::path_prepended(root.path());
 
-        let built = ContainerRuntime::docker()
-            .ensure_layered_image("base:latest", &layers(), &CancellationToken::new())
-            .unwrap();
-        assert_eq!(built.error, None);
+        let start = || {
+            std::thread::spawn(|| {
+                ContainerRuntime::docker().ensure_layered_image(
+                    "base:latest",
+                    &layers(),
+                    &CancellationToken::new(),
+                )
+            })
+        };
+        let starts = [start(), start()];
+        let key =
+            ContainerRuntime::docker().pull_key(&layered_tag("sha256:0123456789abcdef", &layers()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while image_pull::waiters_for_test(&key) < 2 {
+            assert!(std::time::Instant::now() < deadline, "no shared build");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::write(root.path().join("go"), "").unwrap();
+        for start in starts {
+            assert_eq!(start.join().unwrap().unwrap().error, None);
+        }
         let log = std::fs::read_to_string(root.path().join("log")).unwrap();
         let pinned = log
             .lines()
             .find_map(|line| line.strip_prefix("tag sha256:0123456789abcdef "))
             .expect(&log);
+        assert_eq!(log.matches("build -t").count(), 1, "{log}");
         assert!(log.contains(&format!("FROM {pinned}\n")), "{log}");
         assert!(log.contains(&format!("rmi -f {pinned}\n")), "{log}");
     }
