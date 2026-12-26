@@ -301,6 +301,10 @@ impl McpRewriter for PluginMcpRewriter {
         })
     }
 
+    fn has_plugin_host(&self) -> bool {
+        self.host.is_some()
+    }
+
     fn provider_call<'a>(
         &'a self,
         plugin_id: &'a str,

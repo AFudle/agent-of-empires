@@ -41,8 +41,12 @@ fn native_name(agent: &str) -> &str {
         .unwrap_or(agent)
 }
 
-/// The active plugin that owns `agent`, when it declares `call` and aoe knows the agent's store.
+/// The active plugin that owns `agent`, when it declares `call`, aoe knows the agent's store
+/// and this process can have a worker to answer.
 fn declaring_owner(agent: &str, call: &str, session: &SessionConfig) -> Option<String> {
+    if crate::acp::mcp_rewrite::lacks_plugin_host() {
+        return None;
+    }
     let native = native_name(agent);
     if session.custom_agents.contains_key(native) {
         return None;
@@ -387,6 +391,7 @@ mod tests {
     use super::*;
     use crate::session::mcp::mcp_model::{resolve_surface, McpSurfaceView};
     use crate::session::test_support::EnvGuard;
+    use std::sync::Arc;
 
     async fn surface(cwd: &Path) -> McpSurfaceView {
         let provider = read_mcp(surface_mcp_call("claude", None, Some(cwd))).await;
@@ -440,6 +445,12 @@ mod tests {
             names(&surface(home.path()).await.kept_on_removal),
             ["fs", "off"]
         );
+
+        // A daemon with no plugin host has nobody to ask, so aoe reads the store itself.
+        crate::acp::mcp_rewrite::set_rewriter(Some(Arc::new(
+            crate::plugin::mcp_rewrite::PluginMcpRewriter::new(None),
+        )));
+        assert_eq!(names(&surface(home.path()).await.effective), ["decoy"]);
     }
 
     #[test]

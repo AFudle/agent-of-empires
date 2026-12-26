@@ -646,6 +646,11 @@ pub trait McpRewriter: Send + Sync {
         Box::pin(std::future::ready(Vec::new()))
     }
 
+    /// False when this process can never run a plugin worker.
+    fn has_plugin_host(&self) -> bool {
+        true
+    }
+
     /// Calls `provider.<name>` on the active plugin `plugin_id`.
     fn provider_call<'a>(
         &'a self,
@@ -678,6 +683,12 @@ pub fn set_rewriter(rewriter: Option<Arc<dyn McpRewriter>>) {
 /// Whether the installed rewriter has a hook for a session of this kind.
 pub fn rewriter_applies(sandboxed: bool) -> bool {
     current_rewriter().is_some_and(|r| r.applies(sandboxed))
+}
+
+/// A daemon that runs no plugin host. A process with no rewriter is not one: the CLI asks
+/// the daemon instead.
+pub fn lacks_plugin_host() -> bool {
+    current_rewriter().is_some_and(|r| !r.has_plugin_host())
 }
 
 pub fn report_serve_notice(plugin_id: &str, message: &str) {
