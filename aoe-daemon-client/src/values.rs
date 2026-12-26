@@ -270,6 +270,31 @@ impl ProjectScope {
     }
 }
 
+/// Why a sandbox runs its base image instead of the one with its agent plugin's layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxImageError {
+    BuildFailed,
+    BuildTimedOut,
+    UnsupportedRuntime,
+    /// A reason a newer version recorded.
+    #[serde(other)]
+    Unknown,
+}
+
+impl SandboxImageError {
+    pub fn user_text(self) -> &'static str {
+        match self {
+            Self::BuildFailed => "Plugin image build failed, using the base image (see aoe logs)",
+            Self::BuildTimedOut => "Plugin image build timed out, using the base image",
+            Self::UnsupportedRuntime => {
+                "Apple Container can't build the plugin image, using the base image"
+            }
+            Self::Unknown => "Plugin image unavailable, using the base image",
+        }
+    }
+}
+
 /// How far a session's `/mcp` credential reaches. `Inherit` defers to the next layer up and
 /// is never an effective level.
 #[derive(

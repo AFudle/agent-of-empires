@@ -1017,6 +1017,10 @@ pub struct Instance {
     // Docker sandbox integration
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_info: Option<SandboxInfo>,
+    /// Why the container was created on the base image instead of the one with the agent
+    /// plugin's layers. Written by each container create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_image_error: Option<aoe_daemon_client::SandboxImageError>,
     /// Target of the last container this row built or adopted; absent on older rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_pin: Option<SandboxPin>,

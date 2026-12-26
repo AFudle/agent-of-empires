@@ -358,6 +358,7 @@ impl HomeView {
                                 != row.workspace_cleanup_on_delete
                             || previous.is_sandboxed != row.is_sandboxed
                             || previous.sandbox_container_name != row.sandbox_container_name
+                            || previous.sandbox_image_error != row.sandbox_image_error
                     })
         });
         if namespace_changed {

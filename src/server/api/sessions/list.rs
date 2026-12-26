@@ -1564,6 +1564,7 @@ mod workspace_ordering_tests {
             access_request: None,
             plugin_prompts: Vec::new(),
             sandbox_container_name: None,
+            sandbox_image_error: None,
             outside_repository: false,
             scratch: false,
             created_without_setup: false,

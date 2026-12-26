@@ -99,6 +99,11 @@ describe("SessionRow chips", () => {
     );
     expect(screen.getByTitle(/Rate-limited/)).not.toBeNull();
   });
+
+  it("says why a sandbox runs its base image", () => {
+    renderRow(ws({ sandbox_image_error: "build_failed" }));
+    expect(screen.getByTitle(/Plugin image build failed/)).not.toBeNull();
+  });
 });
 
 describe("SessionRow source link", () => {

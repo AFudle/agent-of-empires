@@ -50,7 +50,7 @@ impl<'a> CachedPreview<'a> {
 /// clipped on every frame and the user sees content shifted up.
 pub fn agent_info_height(instance: &Instance) -> u16 {
     let base: u16 = 3; // profile+tool / path / status
-    let sandbox_lines: u16 = if instance.is_sandboxed() { 1 } else { 0 };
+    let sandbox_lines = sandbox_lines(instance).len() as u16;
     if let Some(wt) = instance.worktree_info.as_ref() {
         // blank + header + branch + main (+ optional base)
         let base_branch_line: u16 = if wt.base_branch.is_some() { 1 } else { 0 };
@@ -70,12 +70,20 @@ pub fn agent_info_height(instance: &Instance) -> u16 {
 /// (info header + one row for the inner ` Terminal Output ` banner).
 pub fn terminal_info_height(instance: &Instance) -> u16 {
     let base: u16 = 3; // title / path / status
-    let sandbox_lines: u16 = if instance.sandbox_info.as_ref().is_some_and(|s| s.enabled) {
-        1
-    } else {
-        0
+    base + sandbox_lines(instance).len() as u16
+}
+
+/// The container name and why it runs its base image, one row each.
+fn sandbox_lines(instance: &Instance) -> Vec<(&'static str, &str)> {
+    let Some(sandbox) = instance.sandbox_info.as_ref().filter(|s| s.enabled) else {
+        return Vec::new();
     };
-    base + sandbox_lines
+    let error = instance
+        .sandbox_image_error
+        .map(|error| ("Image:   ", error.user_text()));
+    std::iter::once(("Sandbox: ", sandbox.container_name.as_str()))
+        .chain(error)
+        .collect()
 }
 
 /// The geometry of the preview body, computed once so every consumer agrees on
@@ -204,13 +212,11 @@ impl Preview {
                     ),
                 ]),
             ];
-            if let Some(sandbox) = &instance.sandbox_info {
-                if sandbox.enabled {
-                    info_lines.push(Line::from(vec![
-                        Span::styled("Sandbox: ", Style::default().fg(theme.dimmed)),
-                        Span::styled(&sandbox.container_name, Style::default().fg(theme.sandbox)),
-                    ]));
-                }
+            for (label, value) in sandbox_lines(instance) {
+                info_lines.push(Line::from(vec![
+                    Span::styled(label, Style::default().fg(theme.dimmed)),
+                    Span::styled(value, Style::default().fg(theme.sandbox)),
+                ]));
             }
             frame.render_widget(Paragraph::new(info_lines), info_area);
         }
@@ -375,13 +381,11 @@ impl Preview {
         ]);
 
         // Add sandbox information if present
-        if let Some(sandbox) = &instance.sandbox_info {
-            if sandbox.enabled {
-                info_lines.push(Line::from(vec![
-                    Span::styled("Sandbox: ", Style::default().fg(theme.dimmed)),
-                    Span::styled(&sandbox.container_name, Style::default().fg(theme.sandbox)),
-                ]));
-            }
+        for (label, value) in sandbox_lines(instance) {
+            info_lines.push(Line::from(vec![
+                Span::styled(label, Style::default().fg(theme.dimmed)),
+                Span::styled(value, Style::default().fg(theme.sandbox)),
+            ]));
         }
 
         // Add worktree information if present

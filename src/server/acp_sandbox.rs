@@ -433,7 +433,10 @@ find_resource() {
     return 1
 }
 case "$1" in
-    image) [ "$2" = inspect ]; exit 0 ;;
+    image)
+        [ "$2" = inspect ]
+        case "$3" in aoe-sandbox:*) [ -e "$root/layers-built" ] || exit 1 ;; esac
+        exit 0 ;;
     volume) [ "$2" = ls ]; exit 0 ;;
     exec) exit 1 ;;
     run)
@@ -635,6 +638,49 @@ mod tests {
         ] {
             std::fs::write(resource.join(field), value).unwrap();
         }
+    }
+
+    /// The launch reloads its row once the container is up, so only the stored row counts.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    #[serial_test::serial(hook_base)]
+    async fn a_failed_layer_build_is_stored_until_a_later_create_succeeds() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _app = crate::session::test_support::isolate_app_dir();
+        crate::session::config::update_config(|config| {
+            config.sandbox.container_runtime = crate::session::ContainerRuntimeName::Docker;
+        })
+        .unwrap();
+        crate::session::test_support::install_agent_plugin(
+            "acme.helper",
+            "id = \"acme.helper\"\nname = \"Helper\"\nversion = \"0.1.0\"\napi_version = 75\n\
+             [[agent_integrations]]\ntool = \"helper\"\ncommand = \"helper\"\n\
+             [[agent_integrations.sandbox_layers]]\nrun = [[\"install-helper\"]]\n",
+        );
+        let (runtime, _path) = construction_runtime();
+        let project = runtime.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut instance = construction_instance(&project);
+        instance.tool = "helper".into();
+        let _hooks = ConstructionHookCleanup(instance.id.clone());
+        let (_state, store) = native(&instance).await;
+        let stored = || store.load().unwrap().remove(0).sandbox_image_error;
+
+        let (instance, _container, _) = construct_for_test(store.clone(), instance).await;
+        assert_eq!(
+            stored(),
+            Some(aoe_daemon_client::SandboxImageError::BuildFailed)
+        );
+        assert_eq!(
+            instance.sandbox_info.as_ref().unwrap().image,
+            "alpine:latest"
+        );
+
+        std::fs::write(runtime.path().join("layers-built"), "").unwrap();
+        std::fs::remove_dir_all(runtime.path().join("resources/built-original")).unwrap();
+        construct_for_test(store.clone(), instance).await;
+        assert_eq!(stored(), None);
     }
 
     #[cfg(unix)]

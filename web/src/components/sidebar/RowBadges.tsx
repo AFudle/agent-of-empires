@@ -36,6 +36,13 @@ function Chip({
   );
 }
 
+const IMAGE_ERRORS: Record<NonNullable<SessionResponse["sandbox_image_error"]>, string> = {
+  build_failed: "Plugin image build failed, using the base image (see aoe logs)",
+  build_timed_out: "Plugin image build timed out, using the base image",
+  unsupported_runtime: "Apple Container can't build the plugin image, using the base image",
+  unknown: "Plugin image unavailable, using the base image",
+};
+
 const Pulse = () => <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400/80" />;
 
 /** Ticks once a second until the wake time, then reads "waking…" until the next poll clears it. */
@@ -111,6 +118,7 @@ export function RowTrailingBadges({ workspace, model }: { workspace: Workspace; 
       : null;
   const rowTag = computeSessionRowTag(workspace, useSessionRowTagMode(), model.label);
   const baseBranch = first?.base_branch ?? null;
+  const imageError = workspace.sessions.find((s) => s.sandbox_image_error)?.sandbox_image_error;
   const sessionIds = useMemo(() => workspace.sessions.map((s) => s.id), [workspace.sessions]);
   const hasDraft = useHasDraftForSessions(sessionIds);
   const queuedCounts = useQueuedCounts(workspace.sessions);
@@ -160,6 +168,12 @@ export function RowTrailingBadges({ workspace, model }: { workspace: Workspace; 
         <span title="Created without setup" className={`${CHIP} ${MUTED}`}>
           <WrenchOff aria-hidden="true" className="h-3 w-3" />
           <span className="sr-only">Created without setup</span>
+        </span>
+      )}
+      {imageError && (
+        <span title={IMAGE_ERRORS[imageError]} className={`${CHIP} ${AMBER}`}>
+          <span aria-hidden="true">base image</span>
+          <span className="sr-only">{IMAGE_ERRORS[imageError]}</span>
         </span>
       )}
       {effectiveArchived && (

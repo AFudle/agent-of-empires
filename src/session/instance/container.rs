@@ -509,7 +509,27 @@ impl Instance {
         run_hook: impl BeforeStartHook,
     ) -> Result<(containers::DockerContainer, bool)> {
         let guard = self.is_structured();
-        self.ensure_container_guarded(store, cancel, launch_generation, run_hook, guard)
+        let shown = self.sandbox_image_error;
+        let ensured =
+            self.ensure_container_guarded(store, cancel, launch_generation, run_hook, guard)?;
+        if self.sandbox_image_error != shown {
+            self.store_sandbox_image_error(store);
+        }
+        Ok(ensured)
+    }
+
+    /// Written at once: a launch reloads its row after the container is up, which would drop a
+    /// value held only in memory. A row not stored yet is saved with it later.
+    fn store_sandbox_image_error(&self, store: &dyn SessionStore) {
+        let stored = store.commit_metadata(&mut |rows, _| {
+            if let Some(row) = rows.iter_mut().find(|row| row.id == self.id) {
+                row.sandbox_image_error = self.sandbox_image_error;
+            }
+            Ok(())
+        });
+        if let Err(error) = stored {
+            tracing::warn!(target: "containers.image", session = %self.id, "could not store the sandbox image error: {error:#}");
+        }
     }
 
     fn ensure_container_guarded(
@@ -778,25 +798,30 @@ impl Instance {
         // Pulls only a missing image, aborting when the start is cancelled. A create
         // that asks for the latest image force-pulls earlier, before its hooks.
         checkpoint()?;
-        let used_image =
-            containers::ContainerRuntime::from(global_config.sandbox.container_runtime)
-                .ensure_image(
-                    &image,
-                    launch_config.sandbox().picks_automatic_image(&image),
-                    cancel,
-                )?;
+        let runtime = containers::ContainerRuntime::from(global_config.sandbox.container_runtime);
+        let used_image = runtime.ensure_image(
+            &image,
+            launch_config.sandbox().picks_automatic_image(&image),
+            cancel,
+        )?;
+        let layers = container_config::declared_sandbox_layers(
+            &self.tool,
+            Some(command.as_str()),
+            &profile_config.session,
+        );
+        let layered = runtime.ensure_layered_image(&used_image, &layers, cancel)?;
         checkpoint()?;
-        // The automatic image may have fallen back to its minor tag; record
-        // what the container actually runs.
-        let container = if used_image == image {
+        // The automatic image may have fallen back to its minor tag; record that one. The
+        // layered tag is not recorded: a later create derives it from the base image again.
+        if let Some(sandbox) = self.sandbox_info.as_mut() {
+            sandbox.image = used_image.clone();
+        }
+        let container = if layered.image == image {
             container
         } else {
-            if let Some(sandbox) = self.sandbox_info.as_mut() {
-                sandbox.image = used_image.clone();
-            }
             DockerContainer::new(
                 &self.id,
-                &used_image,
+                &layered.image,
                 global_config.sandbox.container_runtime.into(),
             )
         };
@@ -855,6 +880,7 @@ impl Instance {
             || hook_runtime_available(&container),
         );
 
+        self.sandbox_image_error = layered.error;
         self.sandbox_pin = container.pin(&container_id, None, Some(&config));
         if let Some(ref mut sandbox) = self.sandbox_info {
             sandbox.container_id = Some(container_id);

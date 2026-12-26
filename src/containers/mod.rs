@@ -1,4 +1,5 @@
 pub mod container_interface;
+pub mod derived_image;
 pub mod error;
 mod execution;
 pub mod image_pull;
