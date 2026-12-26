@@ -195,8 +195,17 @@ pub fn skill_roots(
     roots.extend(STATIC_ROOTS.iter().map(from_static));
     // Last, so `opencode-user` stays OpenCode's primary root.
     let compat = from_static(&OPENCODE_CLAUDE);
-    match roots.iter_mut().find(|root| root.dir == compat.dir) {
-        Some(root) => root.consumers.extend(compat.consumers),
+    let real = super::capture::canonicalize_or_raw::<&Path>;
+    let compat_real = real(&compat.dir);
+    match roots.iter_mut().find(|root| real(&root.dir) == compat_real) {
+        Some(root) => {
+            root.consumers.extend(compat.consumers);
+            // Reads refuse a symlinked root, so keep whichever path is the directory.
+            if !compat.dir.is_symlink() {
+                root.dir = compat.dir;
+                root.relative_path = compat.relative_path;
+            }
+        }
         None => roots.push(SkillRoot {
             marker: OPENCODE_CLAUDE_MARKER.into(),
             ..compat
@@ -1451,6 +1460,28 @@ mod tests {
         assert_eq!(primary.id, "opencode-user");
         let back = sync_all_roots(&roots_in(&home), &app, &SyncOptions::default());
         assert!(back.iter().all(|o| o.status == SyncStatus::Unchanged));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_skills_dir_symlinked_to_claudes_default_is_one_readable_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, app) = (tmp.path().join("home"), tmp.path().join("app"));
+        let work = home.join(".claude-work");
+        write_skill(&home.join(".claude/skills"), "mine", "mine", "d");
+        std::fs::create_dir_all(&work).unwrap();
+        std::os::unix::fs::symlink(home.join(".claude/skills"), work.join("skills")).unwrap();
+
+        let roots = skill_roots(
+            &home,
+            |_| None,
+            |var| (var == "CLAUDE_CONFIG_DIR").then(|| work.display().to_string()),
+        );
+        assert_eq!(discover(&roots, &app).len(), 1);
+        let claude = SkillProvenance::External {
+            root: "claude-user".into(),
+        };
+        read_skill(&roots, &app, &claude, "mine").unwrap();
     }
 
     fn write_skill(dir: &Path, directory: &str, name: &str, description: &str) {
