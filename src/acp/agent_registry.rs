@@ -8,6 +8,7 @@ use super::resolved_agent::{AcpAgentSource, Provenance, ResolvedAcpAgent};
 /// name it get an explicit refusal instead of a silent fallback.
 pub const RETIRED_BUNDLED_AGENT: &str = "aoe-agent";
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -529,12 +530,13 @@ impl AgentRegistry {
     }
 
     /// The name to show users for `name`: the declared name of the registry row a spawn of it
-    /// runs. The user's own command or wrapper never takes a plugin's name, only a native one.
+    /// runs, else the name of the tool `name`. The user's own command or wrapper never takes a
+    /// plugin's ACP name, and a wrapper or custom agent no plugin tool's name either.
     pub fn display_name<'a>(
         &'a self,
         name: &'a str,
         session: &crate::session::config::SessionConfig,
-    ) -> &'a str {
+    ) -> Cow<'a, str> {
         let wrapper = self.builtin_row(name).is_none()
             && self
                 .inherited_base(name, &session.agent_detect_as)
@@ -543,7 +545,13 @@ impl AgentRegistry {
             .filter(|_| !wrapper)
             .map(|row| row.display_name.as_str())
             .or_else(|| display_name_for(name))
-            .unwrap_or(name)
+            .map(Cow::Borrowed)
+            .or_else(|| {
+                tool_label(session, name)
+                    .filter(|_| !wrapper)
+                    .map(Cow::Owned)
+            })
+            .unwrap_or(Cow::Borrowed(name))
     }
 
     /// [`Self::display_name`] of each of `names`, with the id added where two share one, as
@@ -553,7 +561,7 @@ impl AgentRegistry {
         names: &[&str],
         session: &crate::session::config::SessionConfig,
     ) -> Vec<String> {
-        let shown: Vec<&str> = names
+        let shown: Vec<Cow<str>> = names
             .iter()
             .map(|name| self.display_name(name, session))
             .collect();
@@ -564,7 +572,7 @@ impl AgentRegistry {
                 if shown.iter().filter(|other| *other == label).count() > 1 {
                     format!("{label} ({name})")
                 } else {
-                    (*label).to_string()
+                    label.to_string()
                 }
             })
             .collect()
@@ -618,6 +626,19 @@ pub fn display_name_for(agent: &str) -> Option<&'static str> {
         _ => crate::agents::native_definition(agent),
     }
     .map(|def| def.display_name)
+}
+
+/// The name `/api/agents` gives `tool`: a built-in keeps its name, and a user's custom agent
+/// shadows a plugin tool.
+pub fn tool_label(session: &crate::session::config::SessionConfig, tool: &str) -> Option<String> {
+    let shadowed = crate::agents::get_agent(tool).is_none()
+        && session
+            .custom_agents
+            .get(tool)
+            .is_some_and(|command| !command.trim().is_empty());
+    crate::agents::labels_for(tool)
+        .filter(|_| !shadowed)
+        .map(|(name, _)| name)
 }
 
 /// The agent a structured-view session of `tool` spawns as: an explicit override, the tool's
@@ -1294,6 +1315,29 @@ mod tests {
                 assert_eq!(registry.display_name(name, &session), "Acp", "{name}");
             }
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_tool_without_an_acp_row_shows_its_declared_name_unless_the_user_shadows_it() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        crate::session::test_support::install_agent_plugin(
+            "acme.runner",
+            "id = \"acme.runner\"\nname = \"Runner\"\nversion = \"1.0.0\"\napi_version = 74\n\
+             [[agent_integrations]]\ntool = \"zzrunner\"\ndisplay_name = \"Zz Runner\"\n\
+             command = \"zzrunner\"\n",
+        );
+        let registry = AgentRegistry::with_defaults();
+        let mut session = crate::session::config::SessionConfig::default();
+        session
+            .agent_acp_cmd
+            .insert("zzrunner".into(), "zzrunner acp".into());
+        assert_eq!(registry.display_name("zzrunner", &session), "Zz Runner");
+        session
+            .custom_agents
+            .insert("zzrunner".into(), "my-runner".into());
+        assert_eq!(registry.display_name("zzrunner", &session), "zzrunner");
     }
 
     #[test]

@@ -293,7 +293,7 @@ mod tests {
         let session = crate::session::config::SessionConfig::default();
         assert!(agents.iter().all(|o| o
             .label
-            .starts_with(registry.display_name(&o.value, &session))));
+            .starts_with(&*registry.display_name(&o.value, &session))));
 
         // Models with no selected agent: empty (nothing to resolve yet).
         let models = resolve_option_source(&state, OptionSource::AcpModels, &[])

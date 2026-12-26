@@ -216,16 +216,6 @@ pub fn attach_presets(
     let config = resolve_config_or_warn(profile);
     let base = default_preset(&config);
     let acp_registry = std::cell::OnceCell::new();
-    // A terminal preset's agent, as `/api/agents` names it: a built-in keeps its name, and a
-    // user's custom agent shadows a plugin tool.
-    let display_name = |agent: &str| {
-        let custom = config.session.custom_agents.get(agent);
-        let shadowed = crate::agents::get_agent(agent).is_none()
-            && custom.is_some_and(|command| !command.trim().is_empty());
-        crate::agents::labels_for(agent)
-            .filter(|_| !shadowed)
-            .map_or_else(|| agent.to_string(), |(name, _)| name)
-    };
     for provider in snapshot["providers"].as_array_mut().into_iter().flatten() {
         let provider_id = provider["id"].as_str().unwrap_or_default().to_string();
         for source in provider["sources"].as_array_mut().into_iter().flatten() {
@@ -263,7 +253,10 @@ pub fn attach_presets(
                     .get_or_init(crate::acp::AgentRegistry::with_defaults)
                     .display_name(&effective.agent, &config.session)
                     .to_string(),
-                PresetView::Terminal => display_name(&effective.agent),
+                PresetView::Terminal => {
+                    crate::acp::agent_registry::tool_label(&config.session, &effective.agent)
+                        .unwrap_or_else(|| effective.agent.clone())
+                }
             },
             "view": effective.view,
             "worktree": effective.worktree,
