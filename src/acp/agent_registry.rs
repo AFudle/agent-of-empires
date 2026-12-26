@@ -535,17 +535,15 @@ impl AgentRegistry {
         name: &'a str,
         session: &crate::session::config::SessionConfig,
     ) -> &'a str {
-        if let Some(row) = self.builtin_row(name) {
-            return &row.display_name;
-        }
-        let own = session.agent_acp_cmd.contains_key(name)
-            || self
+        let wrapper = self.builtin_row(name).is_none()
+            && self
                 .inherited_base(name, &session.agent_detect_as)
                 .is_some();
-        match self.resolved(name) {
-            Some(row) if !own => &row.display_name,
-            _ => display_name_for(name).unwrap_or(name),
-        }
+        self.launched_row(name, session)
+            .filter(|_| !wrapper)
+            .map(|row| row.display_name.as_str())
+            .or_else(|| display_name_for(name))
+            .unwrap_or(name)
     }
 
     /// [`Self::display_name`] of each of `names`, with the id added where two share one, as

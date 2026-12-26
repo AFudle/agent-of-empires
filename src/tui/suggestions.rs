@@ -2353,7 +2353,11 @@ impl SuggestionsFeed {
     /// "Starts with Claude Code · Structured · worktree", from what Start will create.
     fn preset_line(&self, item: &Item) -> Option<String> {
         let start = item.start.as_ref()?;
-        let agent = start.agent_display_name.as_ref().unwrap_or(&start.agent);
+        let agent = start
+            .agent_display_name
+            .as_deref()
+            .or_else(|| crate::acp::agent_registry::display_name_for(&start.agent))
+            .unwrap_or(&start.agent);
         let mut parts = vec![
             plain_line(agent),
             if start.view == "structured" {
@@ -3516,7 +3520,7 @@ mod tests {
         let mut resolved = item("a", Some("repo"), false);
         resolved.start = Some(crate::daemon::suggestions::ItemStart {
             agent: "claude".into(),
-            agent_display_name: None,
+            agent_display_name: Some("Zeta Agent".into()),
             view: "terminal".into(),
             worktree: false,
             sandbox: false,
@@ -3529,6 +3533,7 @@ mod tests {
                 .start
                 .clone()
                 .map(|start| crate::daemon::suggestions::ItemStart {
+                    agent_display_name: None,
                     yolo: false,
                     prompt: None,
                     ..start
@@ -3536,12 +3541,15 @@ mod tests {
         let rig = view_with(vec![resolved, unresolved], idle_worker());
         let item = |id: &str| rig.store.item(&("p".into(), id.into())).unwrap();
         assert_eq!(rig.store.effective_prompt(item("a")), "review PR 42");
-        assert!(rig.store.preset_line(item("a")).unwrap().ends_with("yolo"));
+        let line = rig.store.preset_line(item("a")).unwrap();
+        assert!(line.starts_with("Starts with Zeta Agent") && line.ends_with("yolo"));
         assert!(rig
             .store
             .effective_prompt(item("b"))
             .starts_with("Not sent: the expanded prompt exceeds"));
-        assert!(!rig.store.preset_line(item("b")).unwrap().contains("yolo"));
+        // An older daemon sends no name.
+        let line = rig.store.preset_line(item("b")).unwrap();
+        assert!(line.starts_with("Starts with Claude Code") && !line.contains("yolo"));
     }
 
     #[test]
