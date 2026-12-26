@@ -82,7 +82,8 @@ fn run_doctor(profile: &str) {
 
     let config = crate::session::config::profile_config::resolve_config_or_warn(profile);
     let runtime = crate::containers::get_container_runtime();
-    let base = config.sandbox.effective_image();
+    let image = config.sandbox.effective_image();
+    let base = runtime.local_image(&image, config.sandbox.picks_automatic_image(&image));
     println!("Base image: {base}");
     let registry = crate::plugin::registry();
     let mut declared = false;
