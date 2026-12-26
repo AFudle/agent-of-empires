@@ -565,6 +565,20 @@ async fn native_purge_never_starts_the_managed_container() {
     );
 }
 
+/// Removes a built image on every exit path. Create it before building.
+struct ImageCleanup {
+    binary: &'static str,
+    image: String,
+}
+
+impl Drop for ImageCleanup {
+    fn drop(&mut self) {
+        let _ = Command::new(self.binary)
+            .args(["rmi", "-f", &self.image])
+            .output();
+    }
+}
+
 /// Builds a declared layer for real on each runtime this host has. Linux CI must have both.
 #[test]
 #[parallel]
@@ -574,6 +588,12 @@ fn declared_image_layers_build_on_each_runtime() {
     use aoe_plugin_api::agent_integration::AgentSandboxLayer;
 
     const BASE: &str = "ghcr.io/containerd/busybox:1.36";
+    // A failed build's output only reaches the log. Global, because the build has its own thread.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("containers.image=info")
+        .with_ansi(false)
+        .with_test_writer()
+        .try_init();
     let cancel = tokio_util::sync::CancellationToken::new();
     for name in [ContainerRuntimeName::Docker, ContainerRuntimeName::Podman] {
         let runtime = ContainerRuntime::from(name);
@@ -596,22 +616,35 @@ fn declared_image_layers_build_on_each_runtime() {
             env: [("LAYER".to_string(), id.clone())].into(),
         }];
         let base = runtime.ensure_image(BASE, false, &cancel).unwrap();
+        let (tag, exists) = runtime.layered_image_status(&base, &layers).unwrap();
+        assert!(!exists, "{binary}");
+        let cleanup = ImageCleanup { binary, image: tag };
         let built = runtime
             .ensure_layered_image(&base, &layers, &cancel)
             .unwrap();
-        assert_eq!(built.error, None, "{binary}");
+        assert_eq!(
+            built.error, None,
+            "{binary}: see the build output in the log"
+        );
+        assert_eq!(built.image, cleanup.image, "{binary}");
         assert_eq!(
             runtime.layered_image_status(&base, &layers).unwrap(),
             (built.image.clone(), true),
             "{binary}"
         );
+        let base_tags = Command::new(binary)
+            .args(["image", "inspect", "--format", "{{.RepoTags}}", &base])
+            .output()
+            .unwrap();
+        let base_tags = String::from_utf8_lossy(&base_tags.stdout).into_owned();
+        assert!(
+            base_tags.contains("busybox") && !base_tags.contains("aoe-sandbox-base"),
+            "{binary}: {base_tags}"
+        );
         let output = Command::new(binary)
             .args(["run", "--rm", &built.image, "cat", "/layer"])
             .output()
             .unwrap();
-        let _ = Command::new(binary)
-            .args(["rmi", "-f", &built.image])
-            .output();
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
             format!("built {id}"),
