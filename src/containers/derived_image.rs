@@ -29,7 +29,13 @@ trait ImageBuilder {
     /// `Err` when the runtime gave no clear answer, which is not absence.
     fn exists_locally(&self, image: &str) -> Result<bool>;
     /// `Ok(Some(_))` is a failure the base image stands in for; `Err` ends the start.
-    fn build(&self, tag: &str, dockerfile: &str) -> Result<Option<SandboxImageError>>;
+    fn build(
+        &self,
+        tag: &str,
+        base: &str,
+        base_id: &str,
+        layers: &[AgentSandboxLayer],
+    ) -> Result<Option<SandboxImageError>>;
 }
 
 fn ensure_layered(
@@ -37,11 +43,12 @@ fn ensure_layered(
     base: &str,
     layers: &[AgentSandboxLayer],
 ) -> Result<LayeredImage> {
-    let tag = layered_tag(&builder.image_id(base)?, layers);
+    let base_id = builder.image_id(base)?;
+    let tag = layered_tag(&base_id, layers);
     let error = if builder.exists_locally(&tag)? {
         None
     } else {
-        builder.build(&tag, &dockerfile(base, layers))?
+        builder.build(&tag, base, &base_id, layers)?
     };
     Ok(LayeredImage {
         image: if error.is_some() {
@@ -109,14 +116,28 @@ impl ImageBuilder for RuntimeBuilder<'_> {
         image_exists(&self.runtime.base, image, self.cancel)
     }
 
-    fn build(&self, tag: &str, dockerfile: &str) -> Result<Option<SandboxImageError>> {
+    fn build(
+        &self,
+        tag: &str,
+        base: &str,
+        base_id: &str,
+        layers: &[AgentSandboxLayer],
+    ) -> Result<Option<SandboxImageError>> {
+        // Untagging an image named only by its ID would delete it, and an ID can't move on.
+        let hex = |id: &str| id.trim_start_matches("sha256:").to_owned();
+        let pinned = if hex(base_id).starts_with(&hex(base)) {
+            None
+        } else {
+            Some(PinnedBase::new(self.runtime, base_id, self.cancel)?)
+        };
+        let from = pinned.as_ref().map_or(base, |pinned| &pinned.name);
         let base = self.runtime.base;
         // This host's I/O trouble, such as a full disk, says nothing about the runtime.
         let host_failure = |error: std::io::Error| {
             tracing::warn!(target: "containers.image", runtime = %base.name, %tag, %error, "could not run the sandbox image build");
             Ok(Some(SandboxImageError::BuildFailed))
         };
-        let stdin = match dockerfile_stdin(dockerfile) {
+        let stdin = match dockerfile_stdin(&dockerfile(from, layers)) {
             Ok(stdin) => stdin,
             Err(error) => return host_failure(error),
         };
@@ -167,6 +188,49 @@ impl ImageBuilder for RuntimeBuilder<'_> {
             "sandbox image build failed"
         );
         Ok(Some(SandboxImageError::BuildFailed))
+    }
+}
+
+/// A tag of its own for the inspected base image, so a build uses that image even if the name it
+/// was found by moves on meanwhile. BuildKit takes no image ID in `FROM`. Untagged on drop.
+struct PinnedBase<'a> {
+    runtime: &'a ContainerRuntime,
+    name: String,
+}
+
+impl<'a> PinnedBase<'a> {
+    fn new(runtime: &'a ContainerRuntime, id: &str, cancel: &CancellationToken) -> Result<Self> {
+        // `localhost/` keeps both runtimes from looking for the name in a public registry.
+        let pinned = Self {
+            runtime,
+            name: format!("localhost/aoe-sandbox-base:{}", uuid::Uuid::new_v4()),
+        };
+        let mut cmd = runtime.base.command();
+        cmd.args(["tag", id, &pinned.name]);
+        let output = runtime
+            .base
+            .probe_output_until_cancelled(&mut cmd, cancel)?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(image_probe_error(&runtime.base, id, &stderr));
+        }
+        Ok(pinned)
+    }
+}
+
+impl Drop for PinnedBase<'_> {
+    fn drop(&mut self) {
+        let mut cmd = self.runtime.base.command();
+        // Forced, `docker rmi` only untags an image a container still uses, where Podman would
+        // remove the container.
+        match self.runtime.kind {
+            RuntimeKind::Podman => cmd.args(["untag", &self.name, &self.name]),
+            _ => cmd.args(["rmi", "-f", &self.name]),
+        };
+        let untagged = self.runtime.base.probe_output(&mut cmd);
+        if !untagged.is_ok_and(|output| output.status.success()) {
+            tracing::warn!(target: "containers.image", runtime = %self.runtime.base.name, name = %self.name, "could not remove the temporary base image tag");
+        }
     }
 }
 
@@ -302,7 +366,13 @@ mod tests {
         fn exists_locally(&self, image: &str) -> Result<bool> {
             Ok(self.built.borrow().iter().any(|tag| tag == image))
         }
-        fn build(&self, tag: &str, _: &str) -> Result<Option<SandboxImageError>> {
+        fn build(
+            &self,
+            tag: &str,
+            _: &str,
+            _: &str,
+            _: &[AgentSandboxLayer],
+        ) -> Result<Option<SandboxImageError>> {
             assert!(!self.exists_locally(tag)?, "built twice");
             let outcome = (self.outcome)()?;
             if outcome.is_none() {
@@ -356,6 +426,39 @@ mod tests {
             build_abort(&docker, denied),
             DockerError::PermissionDenied
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_build_starts_from_the_inspected_image_and_leaves_no_tag() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let docker = root.path().join("docker");
+        let script = r#"#!/bin/sh
+cd "${0%/*}"
+echo "$*" >> log
+case "$*" in
+    "image inspect aoe-sandbox:"*) [ -e built ] || { echo "Error: No such image" >&2; exit 1; } ;;
+    "image inspect"*) echo sha256:0123456789abcdef ;;
+    build*) cat >> log; touch built ;;
+esac
+"#;
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = crate::session::test_support::path_prepended(root.path());
+
+        let built = ContainerRuntime::docker()
+            .ensure_layered_image("base:latest", &layers(), &CancellationToken::new())
+            .unwrap();
+        assert_eq!(built.error, None);
+        let log = std::fs::read_to_string(root.path().join("log")).unwrap();
+        let pinned = log
+            .lines()
+            .find_map(|line| line.strip_prefix("tag sha256:0123456789abcdef "))
+            .expect(&log);
+        assert!(log.contains(&format!("FROM {pinned}\n")), "{log}");
+        assert!(log.contains(&format!("rmi -f {pinned}\n")), "{log}");
     }
 
     #[test]

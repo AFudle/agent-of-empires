@@ -453,7 +453,7 @@ case "$1" in
                 } ;;
         esac
         exit 0 ;;
-    info) exit 0 ;;
+    info|tag|rmi) exit 0 ;;
     build) exit 1 ;;
     volume) [ "$2" = ls ]; exit 0 ;;
     exec) exit 1 ;;
