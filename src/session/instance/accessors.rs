@@ -173,7 +173,7 @@ impl Instance {
             agent_mode: None,
             pending_host_env: Vec::new(),
             launch_admission: None,
-            before_start_minted_for_launch: false,
+            before_start_minted_for_launch: None,
             terminal_destination_preflight: false,
             capture_started_at: None,
             unproven_native_birth_generation: None,

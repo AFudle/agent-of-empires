@@ -1345,10 +1345,10 @@ pub struct Instance {
     /// secret; never persisted, never printed.
     #[serde(skip)]
     launch_admission: Option<container::LaunchAdmission>,
-    /// The come-up's `before_start` environment was already resolved, ahead of the
-    /// destructive steps of this launch: the come-up itself does not mint again.
+    /// When the `before_start` environment of the launch in progress was resolved: the
+    /// come-up does not mint again while it is fresh.
     #[serde(skip)]
-    before_start_minted_for_launch: bool,
+    before_start_minted_for_launch: Option<std::time::Instant>,
     /// The row is the Terminal destination a switch is preparing ahead of retirement: a reload
     /// from the store re-applies the pending agent rebind, so the container is the
     /// destination tool's. A running container built for another tool is the live runner's:

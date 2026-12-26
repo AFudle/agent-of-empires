@@ -23,10 +23,12 @@
 //! - A resolution is fresh for [`BEFORE_START_RESOLUTION_MAX_AGE`] and for the inputs its
 //!   hook ran on (the fingerprint: commands, project, profile, tool and the environment the
 //!   hook is given). Anything else is dropped and overwritten when found.
-//!   The come-up consumes it; an already-running container attaches with it without
-//!   consuming it, and forwards that fresh resolution rather than an older row cache.
+//!   The come-up consumes it, and mints again if it goes stale during the image steps; an
+//!   already-running container attaches with it without consuming it, and forwards that
+//!   fresh resolution rather than an older row cache.
 //! - A come-up that has to mint again gates again, with the admission's agent and request
-//!   environment kept on the row ([`LaunchAdmission`]), before any destructive step.
+//!   environment kept on the row ([`LaunchAdmission`]), before any destructive step unless it
+//!   replaces one gone stale during the image steps.
 //! - A restart resolves the hook first, before the title and lifecycle locks and before it
 //!   stops or discards anything, wanting [`RESTART_RESOLUTION_MARGIN`] of life left. Under the
 //!   locks it re-checks strictly and runs no hook.
@@ -567,13 +569,12 @@ impl Instance {
         // to mint, before any destructive step below (store move, container removal, image
         // pull): a refusal then leaves everything as it was. A running container comes up
         // nothing and leaves the session's resolution alone.
-        self.before_start_minted_for_launch = false;
+        self.before_start_minted_for_launch = None;
         if self.launch_admission.is_some()
             && !launch_config.profile.host_hooks.before_start.is_empty()
             && !container.is_running()?
         {
             self.ensure_before_start_env(true, &launch_config, &mut run_hook)?;
-            self.before_start_minted_for_launch = true;
         }
         // Migration takes the transition lock exclusively, before the shared guard below.
         if self.sandbox_store_move_pending() {
@@ -730,7 +731,6 @@ impl Instance {
             );
         }
 
-        let mut recreate = false;
         if container.exists()? {
             if container.sandbox_store_generation_matches()? == Some(false) {
                 if acp_workspace_guard {
@@ -757,7 +757,7 @@ impl Instance {
                 // Built before its agent shared a credential file, so it
                 // mounts only the store, whose copy the come-up no longer
                 // refreshes.
-                recreate = container.shared_credential_mounts_match(&config)? == Some(false);
+                let recreate = container.shared_credential_mounts_match(&config)? == Some(false);
                 if recreate {
                     if acp_workspace_guard {
                         self.ensure_config_mounts_project(&config)?;
@@ -828,10 +828,8 @@ impl Instance {
 
         // Mint before building the container config so the docker-run env also
         // carries the values (leak-safe via the inherit path in run_create).
-        // A container just removed for its credential mount was minted above.
-        if !recreate {
-            self.ensure_before_start_env(true, &launch_config, &mut scoped_hook)?;
-        }
+        // A resolution from earlier in this launch is kept unless it has gone stale.
+        self.ensure_before_start_env(true, &launch_config, &mut scoped_hook)?;
         // A `before_start` hook may have reloaded the row, which records the
         // requested image again.
         if let Some(sandbox) = self.sandbox_info.as_mut() {
@@ -1880,8 +1878,11 @@ impl Instance {
         if !force {
             return self.backfill_before_start_env(config, run_hook);
         }
-        // Already resolved for this launch, ahead of its destructive steps.
-        if std::mem::take(&mut self.before_start_minted_for_launch) {
+        // Already resolved for this launch, and not stale since.
+        if self
+            .before_start_minted_for_launch
+            .is_some_and(|at| at.elapsed() < BEFORE_START_RESOLUTION_MAX_AGE)
+        {
             return Ok(());
         }
         self.come_up_before_start_env(config, run_hook)
@@ -1951,6 +1952,7 @@ impl Instance {
                         sandbox.before_start_env.clone_from(&resolved.env);
                     }
                     scrub(&mut resolved.env);
+                    this.before_start_minted_for_launch = Some(resolved.at);
                     return Ok(());
                 }
                 Some(mut stale) => scrub(&mut stale.env),
@@ -1972,6 +1974,7 @@ impl Instance {
                 );
                 this.admission_result(gate)?;
             }
+            this.before_start_minted_for_launch = Some(std::time::Instant::now());
             Ok(())
         });
         self.settled(run_hook, come_up)
