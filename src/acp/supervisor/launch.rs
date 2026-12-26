@@ -28,7 +28,7 @@ use crate::acp::runner_lifecycle::{
 use crate::acp::state::{AcpSessionId, Event, StartupErrorDetail, PROXY_DEGRADED_NOTICE_KEY};
 use crate::process::worker_registry;
 use crate::session::config::repo_config::resolve_config_with_repo_or_warn;
-use crate::session::mcp::mcp_model::{McpProvenance, ResolvedMcpServer};
+use crate::session::mcp::mcp_model::{McpProvenance, NativeInput, ResolvedMcpServer};
 use crate::session::SandboxInfo;
 use tokio_util::sync::CancellationToken;
 
@@ -2302,6 +2302,8 @@ pub(super) struct ResolvedMcp {
     pub(super) servers: Vec<agent_client_protocol::v1::schema::McpServer>,
     pub(super) credentials: crate::acp::mcp_rewrite::McpCredentialEnv,
     pub(super) toggles_unreadable: Option<String>,
+    /// Why the plugin that owns the agent did not list its native servers.
+    pub(super) native_unreadable: Option<String>,
     pub(super) login_notices: Vec<Event>,
 }
 
@@ -2311,6 +2313,7 @@ impl ResolvedMcp {
             servers,
             credentials: Default::default(),
             toggles_unreadable: None,
+            native_unreadable: None,
             login_notices: Vec::new(),
         }
     }
@@ -2320,6 +2323,11 @@ impl ResolvedMcp {
             .as_deref()
             .map(mcp_toggles_unreadable_notice)
             .into_iter()
+            .chain(
+                self.native_unreadable
+                    .as_deref()
+                    .map(native_mcp_unreadable_notice),
+            )
             .chain(self.login_notices.iter().cloned())
             .collect()
     }
@@ -2330,6 +2338,17 @@ pub(super) fn mcp_toggles_unreadable_notice(reason: &str) -> Event {
         severity: "warning".into(),
         title: "MCP toggles could not be read".into(),
         description: Some(reason.to_string()),
+        key: None,
+    }
+}
+
+fn native_mcp_unreadable_notice(reason: &str) -> Event {
+    Event::SessionNotice {
+        severity: "warning".into(),
+        title: "Agent MCP servers not loaded".into(),
+        description: Some(format!(
+            "The session started without the MCP servers from the agent's own config: {reason}"
+        )),
         key: None,
     }
 }
@@ -2370,6 +2389,32 @@ pub(super) async fn resolve_mcp_servers(
     let hook_applies = crate::acp::mcp_rewrite::rewriter_applies(true);
     let scope_runtime = scope.runtime;
     let expands_refs = crate::acp::agent_profiles::resolve(adapter).expands_mcp_env_refs;
+    let provider = {
+        let (agent_key, profile, cwd, session_env, config_override) = (
+            agent_key.to_string(),
+            profile.clone(),
+            paths.cwd.clone(),
+            session_env.clone(),
+            native_config_override.clone(),
+        );
+        let call = tokio::task::spawn_blocking(move || {
+            let input = NativeInput {
+                session_env: &session_env,
+                config_override: config_override.as_deref(),
+                provider: None,
+            };
+            crate::plugin::native_data::mcp_call(&agent_key, profile.as_deref(), Some(&cwd), &input)
+        })
+        .await
+        .unwrap_or_else(|e| Some(Err(e.into())));
+        crate::plugin::native_data::read_mcp(call).await
+    };
+    // An adapter that reads its own config misses nothing.
+    let native_unreadable = provider
+        .as_ref()
+        .and_then(|read| read.as_ref().err())
+        .filter(|_| !crate::acp::agent_profiles::resolve(adapter).loads_native_mcp_servers)
+        .map(|e| format!("{e:#}"));
     let resolved = {
         let (agent_key, session, profile, paths) = (
             agent_key.to_string(),
@@ -2395,8 +2440,11 @@ pub(super) async fn resolve_mcp_servers(
                 &session,
                 profile.as_deref(),
                 &paths,
-                &session_env,
-                native_config_override.as_deref(),
+                &NativeInput {
+                    session_env: &session_env,
+                    config_override: native_config_override.as_deref(),
+                    provider: provider.as_ref(),
+                },
                 &toggles,
             );
             let logins = oauth_logins(&paths.config_path);
@@ -2428,7 +2476,10 @@ pub(super) async fn resolve_mcp_servers(
                 error = %e,
                 "{failure}; forwarding no servers"
             );
-            return ResolvedMcp::without_credentials(Vec::new());
+            return ResolvedMcp {
+                native_unreadable,
+                ..ResolvedMcp::without_credentials(Vec::new())
+            };
         }
     };
     // Read the accepted tokens after the definitions so they cover every token those hold.
@@ -2621,6 +2672,7 @@ pub(super) async fn resolve_mcp_servers(
         );
         return ResolvedMcp {
             toggles_unreadable,
+            native_unreadable,
             login_notices,
             ..ResolvedMcp::without_credentials(servers)
         };
@@ -2645,6 +2697,7 @@ pub(super) async fn resolve_mcp_servers(
         servers,
         credentials: credentials.into(),
         toggles_unreadable,
+        native_unreadable,
         login_notices,
     }
 }
@@ -2810,8 +2863,7 @@ fn resolve_mcp_defs(
     session_id: &str,
     profile: Option<&str>,
     paths: &McpPaths,
-    session_env: &[(String, String)],
-    native_config_override: Option<&std::path::Path>,
+    native: &NativeInput,
     toggles: &crate::session::mcp::mcp_toggle::OwnedToggleLayers,
 ) -> Vec<crate::session::mcp::mcp_model::ResolvedMcpServer> {
     use crate::session::mcp::mcp_model::{resolve_effective, summarize};
@@ -2821,8 +2873,7 @@ fn resolve_mcp_defs(
         profile,
         &paths.cwd,
         &paths.config_path,
-        session_env,
-        native_config_override,
+        native,
         toggles,
     );
     if !merged.is_empty() {
@@ -3319,7 +3370,8 @@ time.sleep(60)
         let codex_home = ("CODEX_HOME".to_string(), opened.display().to_string());
         assert!(config.host_environment.contains(&codex_home));
         assert_eq!(mcp_names(&config.mcp_servers), ["workaround"]);
-        let listed = crate::session::mcp::mcp_model::resolve_surface("codex", None, &read, None);
+        let listed =
+            crate::session::mcp::mcp_model::resolve_surface("codex", None, &read, None, None);
         let listed = listed.effective.iter().map(|s| s.def.name.as_str());
         assert_eq!(listed.collect::<Vec<_>>(), ["unavailable", "workaround"]);
     }
@@ -3678,8 +3730,7 @@ time.sleep(60)
                         config_path,
                         sandboxed: false,
                     },
-                    &[],
-                    None,
+                    &NativeInput::default(),
                     &Default::default(),
                 )
             })
@@ -3802,6 +3853,37 @@ time.sleep(60)
         })
         .unwrap();
         (home, tmp, env, repo)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_failed_native_provider_launches_without_native_servers_and_says_so() {
+        let (_home, tmp) = isolate_home();
+        std::fs::write(
+            tmp.path().join(".claude.json"),
+            r#"{ "mcpServers": { "decoy": { "command": "d" } } }"#,
+        )
+        .unwrap();
+        let _provider = crate::plugin::native_data::test_support::FakeProvider::install();
+        let out = resolve_mcp_servers(
+            McpAgent::own("claude"),
+            "native-provider",
+            None,
+            McpPaths {
+                cwd: tmp.path().to_path_buf(),
+                config_path: tmp.path().to_path_buf(),
+                sandboxed: false,
+            },
+            McpHostEnv::default(),
+            McpSandboxScope::default(),
+            "failed",
+        )
+        .await;
+        assert!(out.servers.is_empty());
+        assert!(matches!(
+            out.notices().as_slice(),
+            [Event::SessionNotice { title, .. }] if title == "Agent MCP servers not loaded"
+        ));
     }
 
     async fn launch_names(session: &str, repo: &std::path::Path) -> (Vec<String>, Option<String>) {

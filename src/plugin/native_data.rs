@@ -1,0 +1,471 @@
+//! An agent's native sessions and MCP servers, read through the plugin that owns the agent.
+//!
+//! A plugin that declares the call is authoritative: when it fails, the built-in reader is not
+//! used and the failure is not read as an empty store.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::acp::resolved_agent::AcpAgentSource;
+use crate::session::capture::store::{self, StoreInputs};
+use crate::session::config::SessionConfig;
+use crate::session::import::{import_binding, ImportableList, ImportableSession};
+use crate::session::mcp::mcp_model::{read_standard_entries, NativeInput, NativeRead};
+
+pub const LIST_SESSIONS: &str = "sessions.list_native";
+pub const LIST_MCP: &str = "mcp.list_native";
+
+/// A call the plugin owning the agent declares.
+pub struct NativeCall {
+    pub plugin_id: String,
+    pub name: &'static str,
+    pub params: Value,
+    agent: String,
+    store: PathBuf,
+}
+
+struct Store {
+    dir: PathBuf,
+    /// False when the agent runs on its default store with the variable unset.
+    exported: bool,
+}
+
+/// The agent whose config `agent` reads: `claude-code` is `claude`.
+fn native_name(agent: &str) -> &str {
+    crate::acp::agent_profiles::resolve(agent)
+        .native_config_agent
+        .unwrap_or(agent)
+}
+
+/// The active plugin that owns `agent`, when it declares `call`.
+fn declaring_owner(agent: &str, call: &str, session: &SessionConfig) -> Option<String> {
+    let native = native_name(agent);
+    if session.custom_agents.contains_key(native) {
+        return None;
+    }
+    let registry = super::registry();
+    let owner = super::agent_integration::declared_agent(registry.clone(), native, [])
+        .map(|declared| declared.plugin_id().to_string())
+        .or_else(|| {
+            match &crate::acp::AgentRegistry::with_snapshot(&registry)
+                .resolved(agent)?
+                .source
+            {
+                AcpAgentSource::Plugin { plugin_id } => Some(plugin_id.clone()),
+                AcpAgentSource::Builtin => None,
+            }
+        })?;
+    let declares = registry.active().any(|plugin| {
+        plugin.id() == owner
+            && plugin
+                .manifest
+                .provider_calls
+                .iter()
+                .any(|c| c.name == call)
+    });
+    declares.then_some(owner)
+}
+
+fn route_store(
+    agent: &str,
+    declared: Option<&Path>,
+    ambient: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Result<Store> {
+    let declaration = store::declared_store(agent)
+        .with_context(|| format!("aoe knows no native store for {agent}"))?;
+    let ambient = ambient(&declaration.config_dir_env);
+    let home = dirs::home_dir();
+    let inputs = StoreInputs {
+        recorded: None,
+        declared,
+        ambient: ambient.as_deref(),
+        home: home.as_deref(),
+        container: false,
+    };
+    let route = store::resolve(declaration, &inputs, |path| Ok(path.to_path_buf()))?;
+    Ok(Store {
+        dir: route.dir,
+        exported: route.export,
+    })
+}
+
+/// The store a launch with `input` gives `agent`.
+fn mcp_store(agent: &str, session: &SessionConfig, input: &NativeInput) -> Result<Store> {
+    let from_session = |variable: &str| {
+        input
+            .session_env
+            .iter()
+            .rev()
+            .find(|(key, _)| key == variable)
+            .map(|(_, value)| PathBuf::from(value))
+    };
+    if let (Some(dir), Some(declaration)) = (input.config_override, store::declared_store(agent)) {
+        // An unexported pin overrides with the home its default store is in.
+        let exported = from_session(&declaration.config_dir_env).as_deref() == Some(dir);
+        return Ok(Store {
+            dir: if exported {
+                dir.to_path_buf()
+            } else {
+                dir.join(&declaration.default_dir)
+            },
+            exported,
+        });
+    }
+    let declared = dirs::home_dir().and_then(|home| session.agent_config_dir_for(agent, &home));
+    route_store(native_name(agent), declared.as_deref(), |variable| {
+        from_session(variable)
+            .filter(|dir| dir.is_absolute())
+            .or_else(|| {
+                std::env::var_os(variable)
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_absolute())
+            })
+    })
+}
+
+fn session_config(profile: Option<&str>) -> SessionConfig {
+    crate::session::config::profile_config::resolve_config_or_warn(
+        &crate::session::config::effective_profile(profile.unwrap_or_default()),
+    )
+    .session
+}
+
+fn native_call(plugin_id: String, name: &'static str, agent: &str, store: Store) -> NativeCall {
+    let agent = native_name(agent).to_string();
+    NativeCall {
+        plugin_id,
+        name,
+        params: json!({
+            "agent": agent,
+            "store": { "dir": store.dir.to_string_lossy(), "exported": store.exported },
+        }),
+        agent,
+        store: store.dir,
+    }
+}
+
+/// The call that lists `agent`'s importable sessions, or `None` when no plugin provides them.
+/// Reads configuration, so call it off the runtime.
+pub fn sessions_call(agent: &str, profile: &str) -> Option<Result<NativeCall>> {
+    let plugin_id = declaring_owner(agent, LIST_SESSIONS, &session_config(Some(profile)))?;
+    let store = route_store(native_name(agent), None, |variable| {
+        std::env::var_os(variable)
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+    });
+    Some(store.map(|store| {
+        let store = Store {
+            dir: crate::session::capture::canonicalize_or_raw(&store.dir),
+            ..store
+        };
+        native_call(plugin_id, LIST_SESSIONS, agent, store)
+    }))
+}
+
+/// The call that lists `agent`'s MCP servers, or `None` when no plugin provides them.
+/// Reads configuration, so call it off the runtime.
+pub fn mcp_call(
+    agent: &str,
+    profile: Option<&str>,
+    cwd: Option<&Path>,
+    input: &NativeInput,
+) -> Option<Result<NativeCall>> {
+    let session = session_config(profile);
+    let plugin_id = declaring_owner(agent, LIST_MCP, &session)?;
+    Some(mcp_store(agent, &session, input).map(|store| {
+        let mut call = native_call(plugin_id, LIST_MCP, agent, store);
+        call.params["cwd"] = json!(cwd.map(Path::to_string_lossy));
+        call
+    }))
+}
+
+/// [`mcp_call`] for a management surface, which has no session.
+pub fn surface_mcp_call(
+    agent: &str,
+    profile: Option<&str>,
+    cwd: Option<&Path>,
+) -> Option<Result<NativeCall>> {
+    let session_env = crate::session::mcp::mcp_model::session_env_for_discovery(profile);
+    let input = NativeInput {
+        session_env: &session_env,
+        ..Default::default()
+    };
+    mcp_call(agent, profile, cwd, &input)
+}
+
+/// Asks the plugin from inside the daemon.
+pub async fn read_mcp(call: Option<Result<NativeCall>>) -> Option<Result<NativeRead>> {
+    Some(match call? {
+        Ok(call) => call.dispatch().await.and_then(|reply| call.servers(reply)),
+        Err(e) => Err(e),
+    })
+}
+
+impl NativeCall {
+    pub async fn dispatch(&self) -> Result<Value> {
+        crate::acp::mcp_rewrite::provider_call(&self.plugin_id, self.name, self.params.clone())
+            .await
+            .with_context(|| format!("plugin {}: {}", self.plugin_id, self.name))
+    }
+
+    /// A serde error can quote the reply, so it is dropped.
+    fn parse<T: serde::de::DeserializeOwned>(&self, reply: Value) -> Result<T> {
+        serde_json::from_value(reply)
+            .ok()
+            .with_context(|| format!("plugin {}: bad {} reply", self.plugin_id, self.name))
+    }
+
+    pub fn servers(&self, reply: Value) -> Result<NativeRead> {
+        #[derive(Deserialize)]
+        struct Reply {
+            servers: BTreeMap<String, Value>,
+            #[serde(default)]
+            disabled: BTreeSet<String>,
+            #[serde(default)]
+            skipped: Vec<String>,
+        }
+        let reply: Reply = self.parse(reply)?;
+        let mut read = read_standard_entries(reply.servers, &self.store);
+        read.disabled_names = reply.disabled;
+        read.skipped.extend(reply.skipped);
+        Ok(read)
+    }
+
+    /// The valid sessions of `reply`, newest first, bound to the store aoe resolved.
+    pub fn sessions(&self, reply: Value) -> Result<ImportableList> {
+        #[derive(Deserialize)]
+        struct Reply {
+            sessions: Vec<Value>,
+            #[serde(default)]
+            truncated: bool,
+        }
+        #[derive(Deserialize)]
+        struct Entry {
+            id: String,
+            cwd: String,
+            title: Option<String>,
+            updated_at: Option<String>,
+        }
+        let reply: Reply = self.parse(reply)?;
+        let listed = reply.sessions.len();
+        let mut sessions: Vec<_> = reply
+            .sessions
+            .into_iter()
+            .filter_map(|entry| serde_json::from_value::<Entry>(entry).ok())
+            .filter(|entry| {
+                crate::session::capture::is_valid_session_id(&entry.id)
+                    && Path::new(&entry.cwd).is_absolute()
+            })
+            .map(|entry| {
+                let binding =
+                    import_binding(&self.agent, &entry.id, self.store.clone(), &entry.cwd);
+                let title = entry
+                    .title
+                    .map(|title| crate::session::claude_import::truncate_title(title.trim()))
+                    .filter(|title| !title.is_empty());
+                let updated_at = entry
+                    .updated_at
+                    .filter(|at| crate::time::Timestamp::parse_rfc3339(at).is_ok());
+                ImportableSession {
+                    conversation_binding: Some(binding),
+                    ..ImportableSession::new(entry.id, entry.cwd, title, updated_at)
+                }
+            })
+            .collect();
+        if sessions.len() < listed {
+            tracing::warn!(
+                target: "plugin.host",
+                plugin = %self.plugin_id,
+                dropped = listed - sessions.len(),
+                "dropping invalid sessions from a provider reply"
+            );
+        }
+        crate::session::import::sort_newest_first(&mut sessions);
+        Ok(ImportableList {
+            sessions,
+            truncated: reply.truncated,
+        })
+    }
+}
+
+/// A plugin that owns Claude and answers both calls with one fixed reply.
+#[cfg(any(test, debug_assertions))]
+pub mod test_support {
+    use super::*;
+    use crate::acp::mcp_rewrite::{test_support::SlotGuard, McpRewriteContext, McpRewriter};
+    use crate::session::mcp::project_mcp::ProjectMcpServer;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    pub struct FakeProvider {
+        /// `None` fails the call.
+        reply: Mutex<Option<Value>>,
+        pub params: Mutex<Vec<Value>>,
+    }
+
+    impl FakeProvider {
+        /// Installs a takeover of Claude that declares both calls.
+        pub fn install() -> (Arc<Self>, SlotGuard, crate::plugin::TestRegistryGuard) {
+            let manifest = toml::from_str(
+                r#"
+id = "aoe.takeover"
+name = "Takeover"
+version = "1.0.0"
+api_version = 39
+capabilities = ["runtime.worker"]
+[[agent_integrations]]
+tool = "claude"
+command = "claude"
+[agent_integrations.launch]
+[[provider_calls]]
+name = "sessions.list_native"
+[[provider_calls]]
+name = "mcp.list_native"
+"#,
+            )
+            .unwrap();
+            let registry =
+                crate::plugin::install_test_registry(vec![crate::plugin::LoadedPlugin {
+                    manifest,
+                    enabled: true,
+                    trust: aoe_plugin_api::TrustLevel::Community,
+                    validation: crate::plugin::registry::ValidationState::Featured,
+                    source: None,
+                    dir: None,
+                    manifest_hash: String::new(),
+                    granted: true,
+                }]);
+            let provider = Arc::new(Self::default());
+            crate::acp::mcp_rewrite::set_rewriter(Some(provider.clone()));
+            (provider, SlotGuard::clear_on_drop(), registry)
+        }
+
+        pub fn answer(&self, reply: Option<Value>) {
+            *self.reply.lock().unwrap() = reply;
+        }
+    }
+
+    impl McpRewriter for FakeProvider {
+        fn rewrite<'a>(
+            &'a self,
+            _: &'a McpRewriteContext,
+            servers: Vec<ProjectMcpServer>,
+        ) -> crate::acp::mcp_rewrite::RewriteFuture<'a> {
+            Box::pin(std::future::ready(Ok(servers.into())))
+        }
+        fn provider_call<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            params: Value,
+        ) -> futures_util::future::BoxFuture<'a, Result<Value>> {
+            self.params.lock().unwrap().push(params);
+            let reply = self.reply.lock().unwrap().clone();
+            Box::pin(std::future::ready(reply.context("no reply")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::FakeProvider;
+    use super::*;
+    use crate::session::mcp::mcp_model::{resolve_surface, McpSurfaceView};
+    use crate::session::test_support::EnvGuard;
+
+    async fn surface(cwd: &Path) -> McpSurfaceView {
+        let provider = read_mcp(surface_mcp_call("claude", None, Some(cwd))).await;
+        resolve_surface("claude", None, cwd, None, provider.as_ref())
+    }
+
+    fn names(servers: &[crate::session::mcp::mcp_model::ResolvedMcpServer]) -> Vec<&str> {
+        servers.iter().map(|s| s.def.name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn provider_servers_replace_the_native_layer_and_a_failure_pauses_drift() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::unset(&["CLAUDE_CONFIG_DIR"])
+            .and_set("HOME", home.path())
+            .and_set("XDG_CONFIG_HOME", home.path().join(".config"));
+        std::fs::write(
+            home.path().join(".claude.json"),
+            r#"{ "mcpServers": { "decoy": { "command": "d" } } }"#,
+        )
+        .unwrap();
+        let (provider, _slot, _registry) = FakeProvider::install();
+        let (fs, off) = (json!({ "command": "f" }), json!({ "command": "o" }));
+
+        provider.answer(Some(
+            json!({ "servers": { "fs": fs, "off": off }, "disabled": ["off"] }),
+        ));
+        let view = surface(home.path()).await;
+        assert_eq!(names(&view.effective), ["fs"]);
+        assert_eq!(view.effective[0].provenance.label(), "agent-native:claude");
+        assert!(!view.drift_paused);
+
+        // A failed call and an entry aoe cannot convert both leave the snapshot alone.
+        for (reply, effective) in [
+            (None, vec![]),
+            (Some(json!({ "servers": [] })), vec![]),
+            (
+                Some(json!({ "servers": { "fs": fs, "off": { "type": "ws" } } })),
+                vec!["fs"],
+            ),
+        ] {
+            provider.answer(reply);
+            let view = surface(home.path()).await;
+            assert_eq!(names(&view.effective), effective);
+            assert!(view.drift_paused && view.kept_on_removal.is_empty());
+        }
+
+        provider.answer(Some(json!({ "servers": {} })));
+        assert_eq!(
+            names(&surface(home.path()).await.kept_on_removal),
+            ["fs", "off"]
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_provider_is_told_the_store_the_launch_uses() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::unset(&["CLAUDE_CONFIG_DIR"])
+            .and_set("HOME", home.path())
+            .and_set("XDG_CONFIG_HOME", home.path().join(".config"));
+        let _provider = FakeProvider::install();
+        let env = |dir: &str| vec![("CLAUDE_CONFIG_DIR".to_string(), dir.to_string())];
+        let default = home.path().join(".claude");
+        for (session_env, config_override, dir, exported) in [
+            (vec![], None, default.as_path(), false),
+            (env("/env"), None, Path::new("/env"), true),
+            (
+                env("/pin"),
+                Some(Path::new("/pin")),
+                Path::new("/pin"),
+                true,
+            ),
+            // An unexported pin hands over the home.
+            (vec![], Some(home.path()), default.as_path(), false),
+        ] {
+            let input = NativeInput {
+                session_env: &session_env,
+                config_override,
+                provider: None,
+            };
+            let call = mcp_call("claude-code", None, None, &input)
+                .unwrap()
+                .unwrap();
+            let store = json!({ "dir": dir, "exported": exported });
+            assert_eq!(
+                call.params,
+                json!({ "agent": "claude", "cwd": null, "store": store })
+            );
+        }
+    }
+}

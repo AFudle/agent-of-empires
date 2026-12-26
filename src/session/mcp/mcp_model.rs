@@ -178,6 +178,16 @@ fn or_warn<T: Default>(result: Result<T>, source: &str) -> T {
     })
 }
 
+/// Where the agent-native layer is read from.
+#[derive(Clone, Copy, Default)]
+pub struct NativeInput<'a> {
+    /// The environment the agent launches with, and the store directory pinned for it.
+    pub session_env: &'a [(String, String)],
+    pub config_override: Option<&'a Path>,
+    /// The owning plugin's answer, used instead of the built-in reader even when it failed.
+    pub provider: Option<&'a Result<NativeRead>>,
+}
+
 /// The agent's servers for this session context. Launch forwards them, except native ones
 /// the adapter loads itself. Project-local servers are included only when the repo is
 /// trusted at the file's current fingerprint.
@@ -186,8 +196,7 @@ pub fn resolve_effective(
     profile: Option<&str>,
     cwd: &Path,
     repo_config_path: &Path,
-    session_env: &[(String, String)],
-    native_config_override: Option<&Path>,
+    native: &NativeInput,
     toggles: &OwnedToggleLayers,
 ) -> Vec<ResolvedMcpServer> {
     let [global, per_profile] = owned_layers(profile).map(|layer| McpLayer {
@@ -199,13 +208,7 @@ pub fn resolve_effective(
         ..layer
     });
     resolve(vec![
-        native_layer(
-            agent_key,
-            profile,
-            session_env,
-            native_config_override,
-            Some(cwd),
-        ),
+        native_layer(agent_key, profile, native, Some(cwd)),
         global,
         per_profile,
         McpLayer {
@@ -218,23 +221,35 @@ pub fn resolve_effective(
 fn native_layer(
     agent_key: &str,
     profile: Option<&str>,
-    session_env: &[(String, String)],
-    native_config_override: Option<&Path>,
+    input: &NativeInput,
     cwd: Option<&Path>,
 ) -> McpLayer {
-    let native = load_native_mcp_servers_checked_from_home(
-        agent_key,
-        profile,
-        session_env,
-        native_config_override,
-        cwd,
-    )
-    .map(NativeRead::into_enabled);
+    let native = read_native_layer(agent_key, profile, input, cwd).map(NativeRead::into_enabled);
     McpLayer {
         provenance: McpProvenance::AgentNative {
             agent: agent_key.to_string(),
         },
         servers: or_warn(native, &format!("native ({agent_key})")),
+    }
+}
+
+/// The provider's answer or its failure, else the built-in reader's.
+pub fn read_native_layer(
+    agent_key: &str,
+    profile: Option<&str>,
+    input: &NativeInput,
+    cwd: Option<&Path>,
+) -> Result<NativeRead> {
+    match input.provider {
+        Some(Ok(read)) => Ok(read.clone()),
+        Some(Err(e)) => bail!("{e:#}"),
+        None => load_native_mcp_servers_checked_from_home(
+            agent_key,
+            profile,
+            input.session_env,
+            input.config_override,
+            cwd,
+        ),
     }
 }
 
@@ -293,21 +308,22 @@ pub struct McpSurfaceView {
     pub kept_on_removal: Vec<ResolvedMcpServer>,
     pub disabled: Vec<ResolvedMcpServer>,
     pub conflicts: Vec<super::mcp_state::McpConflict>,
-    /// Drift detection paused on a malformed native entry; `kept_on_removal` and `conflicts` are empty.
+    /// Drift detection paused because the native config was not read in full; `kept_on_removal` and `conflicts` are empty.
     pub drift_paused: bool,
 }
 
 /// The management-surface view: the effective set plus drift reconciled
-/// against (and recorded in) the drift store.
+/// against (and recorded in) the drift store. `provider` is the owning plugin's answer.
 pub fn resolve_surface(
     agent: &str,
     profile: Option<&str>,
     cwd: &Path,
     toggle_project: Option<&Path>,
+    provider: Option<&Result<NativeRead>>,
 ) -> McpSurfaceView {
     let toggles =
         super::mcp_toggle::load_toggle_layers(&Default::default(), profile, toggle_project);
-    resolve_surface_with(agent, profile, cwd, &toggles)
+    resolve_surface_with(agent, profile, cwd, &toggles, provider)
 }
 
 pub fn resolve_surface_with(
@@ -315,22 +331,25 @@ pub fn resolve_surface_with(
     profile: Option<&str>,
     cwd: &Path,
     toggles: &OwnedToggleLayers,
+    provider: Option<&Result<NativeRead>>,
 ) -> McpSurfaceView {
     let session_env = session_env_for_discovery(profile);
-    let effective = resolve_effective(agent, profile, cwd, cwd, &session_env, None, toggles);
+    let native = NativeInput {
+        session_env: &session_env,
+        config_override: None,
+        provider,
+    };
+    let effective = resolve_effective(agent, profile, cwd, cwd, &native, toggles);
     let disabled = resolve_disabled(profile, toggles);
-    let reconcile = load_native_mcp_servers_checked_from_home(
-        agent,
-        profile,
-        &session_env,
-        None,
-        None,
-    )
-    .and_then(|read| super::mcp_state::reconcile_agent(agent, &read))
-    .unwrap_or_else(|e| {
-        warn!(target: "acp.mcp", agent = %agent, error = %e, "failed to reconcile MCP drift store");
-        Default::default()
-    });
+    let reconcile = read_native_layer(agent, profile, &native, None)
+        .and_then(|read| super::mcp_state::reconcile_agent(agent, &read))
+        .unwrap_or_else(|e| {
+            warn!(target: "acp.mcp", agent = %agent, error = %e, "failed to reconcile MCP drift store");
+            super::mcp_state::McpReconcile {
+                paused: matches!(provider, Some(Err(_))),
+                ..Default::default()
+            }
+        });
     let kept_on_removal = reconcile
         .removed
         .into_iter()
@@ -437,11 +456,12 @@ pub async fn toggle_rows(scope: ToggleScope) -> ToggleView {
             status: listing.status,
         })
         .collect();
-    let rows = match tokio::task::spawn_blocking(move || rows_for(&scope, &listings)).await {
-        Ok(rows) => rows,
-        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-        Err(_) => Vec::new(),
-    };
+    let rows = provided_rows(scope, listings).await.unwrap_or_else(|e| {
+        if e.is_panic() {
+            std::panic::resume_unwind(e.into_panic());
+        }
+        Vec::new()
+    });
     ToggleView {
         rows,
         plugins,
@@ -449,7 +469,41 @@ pub async fn toggle_rows(scope: ToggleScope) -> ToggleView {
     }
 }
 
-fn rows_for(scope: &ToggleScope, listings: &[PluginListing]) -> Vec<ToggleRow> {
+async fn provided_rows(
+    scope: ToggleScope,
+    listings: Vec<PluginListing>,
+) -> Result<Vec<ToggleRow>, tokio::task::JoinError> {
+    let (scope, switched_off, call) = tokio::task::spawn_blocking(move || {
+        let switched_off = !scope
+            .toggles
+            .enabled(crate::plugin::mcp_serve::AOE_SERVER_KEY)
+            || !resolve_disabled(scope.profile.as_deref(), &scope.toggles).is_empty();
+        let call = switched_off
+            .then(|| {
+                crate::plugin::native_data::surface_mcp_call(
+                    &scope.agent,
+                    scope.profile.as_deref(),
+                    scope.native_cwd(),
+                )
+            })
+            .flatten();
+        (scope, switched_off, call)
+    })
+    .await?;
+    let provider = crate::plugin::native_data::read_mcp(call).await;
+    tokio::task::spawn_blocking(move || {
+        rows_for(&scope, &listings, switched_off, provider.as_ref())
+    })
+    .await
+}
+
+/// `switched_off`: some row is off, so the layers that may still supply its name are read.
+fn rows_for(
+    scope: &ToggleScope,
+    listings: &[PluginListing],
+    switched_off: bool,
+    provider: Option<&Result<NativeRead>>,
+) -> Vec<ToggleRow> {
     let profile = scope.profile.as_deref();
     let layers = scope.toggles.layers();
     let own = scope.own_layer();
@@ -476,10 +530,6 @@ fn rows_for(scope: &ToggleScope, listings: &[PluginListing]) -> Vec<ToggleRow> {
 
     let owned = resolve(owned_layers(profile).into());
     let aoe_key = crate::plugin::mcp_serve::AOE_SERVER_KEY;
-    let switched_off = !scope.toggles.enabled(aoe_key)
-        || owned
-            .iter()
-            .any(|server| !scope.toggles.server_enabled(&server.def.name));
     let suppliers = if switched_off {
         let session_env = session_env_for_discovery(profile);
         let project_local = McpLayer {
@@ -492,8 +542,11 @@ fn rows_for(scope: &ToggleScope, listings: &[PluginListing]) -> Vec<ToggleRow> {
         let native = native_layer(
             &scope.agent,
             profile,
-            &session_env,
-            None,
+            &NativeInput {
+                session_env: &session_env,
+                config_override: None,
+                provider,
+            },
             scope.native_cwd(),
         );
         resolve(vec![native, project_local])
@@ -601,7 +654,7 @@ fn native_config_for(agent_key: &str) -> Option<NativeMcpConfig> {
 
 /// Disabled definitions stay in `servers` so drift sees them as present.
 /// `skipped` names malformed entries, which pause drift detection.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct NativeRead {
     pub servers: Vec<ProjectMcpServer>,
     pub disabled_names: BTreeSet<String>,
@@ -737,6 +790,20 @@ fn convert_tolerant<R>(
         }
     }
     read
+}
+
+/// Converts the standard `.mcp.json` entries a plugin read from the store at `source`.
+pub(crate) fn read_standard_entries(
+    servers: BTreeMap<String, serde_json::Value>,
+    source: &Path,
+) -> NativeRead {
+    convert_tolerant(servers, source, |name, entry| {
+        // The serde error can quote a secret value.
+        let Ok(raw) = serde_json::from_value(entry) else {
+            bail!("not a standard MCP server entry");
+        };
+        convert_standard(name, raw)
+    })
 }
 
 /// Streams the file so a large `~/.claude.json` is parsed without materializing history.
@@ -1104,7 +1171,7 @@ mod tests {
             r#"{ "mcpServers": { "fs": { "command": "c" }, "kept": { "command": "k" }, "dropped": { "command": "d" } } }"#,
         )
         .unwrap();
-        let view = resolve_surface("claude", None, &cwd, None);
+        let view = resolve_surface("claude", None, &cwd, None, None);
         assert_eq!(view.effective.len(), 3);
         assert!(view.kept_on_removal.is_empty() && view.conflicts.is_empty() && !view.drift_paused);
 
@@ -1113,7 +1180,7 @@ mod tests {
             r#"{ "mcpServers": { "fs": { "command": "c" } } }"#,
         )
         .unwrap();
-        let view = resolve_surface("claude", None, &cwd, None);
+        let view = resolve_surface("claude", None, &cwd, None, None);
         assert_eq!(resolved_names(&view.effective), vec!["fs"]);
         assert_eq!(
             resolved_names(&view.kept_on_removal),
@@ -1126,7 +1193,7 @@ mod tests {
 
         assert!(super::super::mcp_state::keep_removed("claude", "kept").unwrap());
         super::super::mcp_state::forget_native("claude", "dropped").unwrap();
-        let view = resolve_surface("claude", None, &cwd, None);
+        let view = resolve_surface("claude", None, &cwd, None, None);
         assert!(view.kept_on_removal.is_empty());
         assert_eq!(resolved_names(&view.effective), vec!["fs", "kept"]);
         assert_eq!(view.effective[1].provenance, McpProvenance::Global);
@@ -1197,7 +1264,7 @@ mod tests {
                 ".codex/config.toml",
                 &format!("[mcp_servers.toggle]\ncommand = \"toggle\"\nenabled = {enabled}\n"),
             );
-            let view = resolve_surface("codex", None, &cwd, None);
+            let view = resolve_surface("codex", None, &cwd, None, None);
             let expected: &[&str] = if enabled { &["toggle"] } else { &[] };
             assert_eq!(resolved_names(&view.effective), expected);
             assert!(view.kept_on_removal.is_empty());
@@ -1235,7 +1302,7 @@ mod tests {
                     }} }}"#
                 ),
             );
-            let view = resolve_surface("claude", None, &cwd, None);
+            let view = resolve_surface("claude", None, &cwd, None, None);
             assert_eq!(resolved_names(&view.effective), expected);
             assert!(view.kept_on_removal.is_empty(), "disabled is not removed");
             assert!(view.conflicts.is_empty());
@@ -1243,7 +1310,7 @@ mod tests {
         }
 
         write(home.path(), ".claude.json", &format!("{{ {servers} }}"));
-        let view = resolve_surface("claude", None, &cwd, None);
+        let view = resolve_surface("claude", None, &cwd, None, None);
         assert_eq!(resolved_names(&view.effective), ["fs", "pagerduty"]);
     }
 
@@ -1442,7 +1509,7 @@ mod tests {
         );
         crate::session::update_config(|c| c.mcp.toggles = toggles(&[("docs", false)])).unwrap();
 
-        let view = resolve_surface("claude", None, &cwd, None);
+        let view = resolve_surface("claude", None, &cwd, None, None);
 
         assert_eq!(resolved_names(&view.effective), ["git"]);
         assert_eq!(resolved_names(&view.disabled), ["docs"]);

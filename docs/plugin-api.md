@@ -956,6 +956,21 @@ The host sends a JSON-RPC request with method `provider.<name>`, the params as s
 
 Failures keep their cause and map to distinct statuses and `AoE-Error-Code` values: plugin not active or call not declared (404), params over `max_bytes` (413), reply over `max_bytes` (502), no running worker (503), worker exited, method not found or request rejected (502), timeout (504), worker launched from a different manifest (409).
 
+### Native sessions and MCP servers
+
+Two names are reserved for the plugin that owns an agent through `[[agent_integrations]]`. AoE calls them itself, and only on that plugin.
+
+| Name | Params | Reply |
+|---|---|---|
+| `sessions.list_native` | `{ agent, store }` | `{ sessions: [{ id, cwd, title?, updated_at? }], truncated? }`. `cwd` is absolute, `updated_at` RFC 3339. Fills the session import list when the agent cannot answer ACP `session/list`. |
+| `mcp.list_native` | `{ agent, cwd, store }`, `cwd` a string or `null` | `{ servers, disabled?, skipped? }`. `servers` maps each name to a standard `.mcp.json` entry. Names in `disabled` stay in `servers`; `skipped` names entries you could not read. |
+
+`store` is `{ dir, exported }`. `exported` is `false` when the agent runs on its default store with the variable unset, in which case Claude reads `~/.claude.json` instead of `<dir>/.claude.json`. AoE resolves the store, so a call for an agent whose store it does not know fails.
+
+Once you declare a call, AoE no longer uses its own reader for that agent. When the call fails, the import list shows the error, a session starts without the agent's own MCP servers and with a notice, and the MCP manager pauses drift detection. Report a failed read as an error, never as an empty list.
+
+The `mcp.list_native` reply holds secrets, so over the HTTP API and from a plugin page only the Daemon's owner on its Unix socket may call it; others get 403 `local_owner_required`.
+
 ## Checking a session's reach
 
 `sessions.reach.check` (`api_version >= 75`, `session.read`) answers whether a session may reach others, so a plugin that acts for a session (for example from `mcp.tools.call`) does not widen what that session can see. It takes `{ session_id, target_session_ids }` with 1 to 50 targets and returns `{ reachable }`: the targets `session_id` may send to and read through the built-in MCP server, in request order and within the host's profile, by its [`mcp.access`](guides/mcp-control.md#how-far-a-sessions-tools-reach) level, parent tree, links and sandbox.

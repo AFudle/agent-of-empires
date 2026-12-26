@@ -23,9 +23,10 @@ use crate::daemon::{
     McpToggleList, McpToggleQuery, McpToggleRow, McpToggleTarget, McpToggleWrite,
 };
 use crate::plugin::mcp_serve::PluginListStatus;
+use crate::plugin::native_data::{self, NativeCall};
 use crate::session::config::profile_config;
 use crate::session::mcp::mcp_model::{
-    self, McpProvenance, ResolvedMcpServer, ToggleRow, ToggleRowKind, ToggleScope,
+    self, McpProvenance, NativeInput, ResolvedMcpServer, ToggleRow, ToggleRowKind, ToggleScope,
 };
 use crate::session::mcp::mcp_overrides::{self, McpServerInput, McpWriteError};
 use crate::session::mcp::mcp_state::{self, ConflictWinner};
@@ -66,15 +67,30 @@ pub async fn get_mcp_servers(
     }
     let refresh = query.refresh.unwrap_or(false);
     let only = query.only.clone();
+    let requested = query.profile.clone();
+    let call = state
+        .blocking_on_served_profile(move |served| {
+            let profile = requested.as_deref().unwrap_or(served);
+            if requested.is_some() {
+                require_listed_profile(profile)?;
+            }
+            Ok(native_call(resolve_agent(profile, query.agent), profile))
+        })
+        .await;
+    let (agent, call) = match call {
+        Ok(Ok(target)) => target,
+        Ok(Err(refused)) => return refused,
+        Err(_) => return resolve_failed(),
+    };
+    let provider = native_data::read_mcp(call).await;
     let result = state.blocking_on_served_profile(move |served| {
         let profile = query.profile.as_deref().unwrap_or(served);
         if query.profile.is_some() {
             require_listed_profile(profile)?;
         }
-        let agent = resolve_agent(profile, query.agent);
-        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let profile_opt = (!profile.is_empty()).then_some(profile);
-        let view = mcp_model::resolve_surface(&agent, profile_opt, &cwd, None);
+        let view =
+            mcp_model::resolve_surface(&agent, profile_opt, &surface_cwd(), None, provider.as_ref());
         let served = crate::session::config::effective_profile(profile);
         let known = crate::session::list_profiles()
             .map(|listed| listed.contains(&served))
@@ -123,12 +139,27 @@ pub async fn get_mcp_servers(
             Json(body).into_response()
         }
         Ok(Err(refused)) => refused,
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "resolve_failed"})),
-        )
-            .into_response(),
+        Err(_) => resolve_failed(),
     }
+}
+
+fn resolve_failed() -> axum::response::Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({"error": "resolve_failed"})),
+    )
+        .into_response()
+}
+
+fn surface_cwd() -> std::path::PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+/// The provider call for `agent`'s own servers, with `agent`. Reads configuration.
+fn native_call(agent: String, profile: &str) -> (String, Option<anyhow::Result<NativeCall>>) {
+    let profile = (!profile.is_empty()).then_some(profile);
+    let call = native_data::surface_mcp_call(&agent, profile, Some(&surface_cwd()));
+    (agent, call)
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,19 +206,27 @@ pub async fn resolve_mcp_conflict(
     };
 
     let (agent, winner_label, server) = (body.agent.clone(), body.winner.clone(), name.clone());
+    let native_agent = body.agent.clone();
+    let call = state
+        .blocking_on_served_profile(move |profile| native_call(native_agent, profile).1)
+        .await
+        .unwrap_or_else(|e| Some(Err(e.into())));
+    let provider = native_data::read_mcp(call).await;
+    if let Some(Err(e)) = &provider {
+        tracing::warn!(target: "acp.mcp", %agent, error = format!("{e:#}"), "reading native MCP servers failed");
+    }
     let result = state
         .blocking_on_served_profile(move |profile| {
             // Re-resolve the current conflicts and find the one for `name`; the
             // fingerprint guard in resolve_conflict rejects a stale resolution.
             let profile_opt = (!profile.is_empty()).then_some(profile);
             let session_env = mcp_model::session_env_for_discovery(profile_opt);
-            let read = mcp_model::load_native_mcp_servers_checked_from_home(
-                &body.agent,
-                profile_opt,
-                &session_env,
-                None,
-                None,
-            )?;
+            let input = NativeInput {
+                session_env: &session_env,
+                config_override: None,
+                provider: provider.as_ref(),
+            };
+            let read = mcp_model::read_native_layer(&body.agent, profile_opt, &input, None)?;
             let reconcile = mcp_state::reconcile_agent(&body.agent, &read)?;
             let Some(conflict) = reconcile
                 .conflicts
@@ -328,17 +367,28 @@ async fn run_write<R: Send + 'static>(
     state: &AppState,
     write: impl FnOnce() -> Result<R, McpWriteError> + Send + 'static,
 ) -> Result<R, McpWriteError> {
-    state
+    let io = |e: tokio::task::JoinError| McpWriteError::Io(e.into());
+    let missing = match state
+        .blocking_on_served_profile(move |_| write())
+        .await
+        .map_err(io)?
+    {
+        Err(e @ McpWriteError::NotFound(_)) => e,
+        result => return result,
+    };
+    let (agent, call) = state
+        .blocking_on_served_profile(|profile| native_call(resolve_agent(profile, None), profile))
+        .await
+        .map_err(io)?;
+    let provider = native_data::read_mcp(call).await;
+    Err(state
         .blocking_on_served_profile(move |profile| {
-            write().map_err(|e| {
-                let agent = resolve_agent(profile, None);
-                let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-                let profile_opt = (!profile.is_empty()).then_some(profile);
-                mcp_overrides::classify_missing(e, &agent, profile_opt, &cwd)
-            })
+            let profile = (!profile.is_empty()).then_some(profile);
+            let provider = provider.as_ref();
+            mcp_overrides::classify_missing(missing, &agent, profile, &surface_cwd(), provider)
         })
         .await
-        .unwrap_or_else(|e| Err(McpWriteError::Io(e.into())))
+        .map_err(io)?)
 }
 
 fn bad_json() -> axum::response::Response {

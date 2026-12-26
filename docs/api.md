@@ -532,6 +532,12 @@ field. Errors, as
 socket, 403 `read_only` and `cityhall_mode`, 404 `plugin_terminal_not_found`, 409 `plugin_inactive` when the
 plugin is off or not approved, and 500 `terminal_failed`.
 
+## Plugin provider calls
+
+`POST /api/plugins/{id}/provider-calls/{name}` calls a [provider call](plugin-api.md#provider-calls-api_version--30)
+the plugin declares; the body is its params and the answer is the worker's reply. `mcp.list_native`
+returns secrets, so any caller but the Daemon's owner on its Unix socket gets 403 `local_owner_required`.
+
 ## Plugin lifecycle
 
 Install uses `POST /api/plugins/install/preview` with `source` and optional

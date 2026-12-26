@@ -521,11 +521,12 @@ pub fn classify_missing(
     agent: &str,
     profile: Option<&str>,
     cwd: &std::path::Path,
+    provider: Option<&Result<super::mcp_model::NativeRead>>,
 ) -> McpWriteError {
     let McpWriteError::NotFound(name) = error else {
         return error;
     };
-    let view = super::mcp_model::resolve_surface(agent, profile, cwd, None);
+    let view = super::mcp_model::resolve_surface(agent, profile, cwd, None, provider);
     let in_other_layer = view
         .effective
         .iter()
@@ -534,6 +535,10 @@ pub fn classify_missing(
     if in_other_layer {
         McpWriteError::ReadOnly(format!(
             "\"{name}\" is not an AoE-owned server; edit it in its own config"
+        ))
+    } else if let Some(Err(e)) = provider {
+        McpWriteError::NotFound(format!(
+            "no AoE-owned MCP server named \"{name}\"; {agent}'s own servers could not be read: {e:#}"
         ))
     } else {
         McpWriteError::NotFound(format!("no MCP server named \"{name}\""))

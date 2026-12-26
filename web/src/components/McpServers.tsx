@@ -432,7 +432,7 @@ export function McpServers({ readOnly = false }: { readOnly?: boolean } = {}) {
 
         {data.driftPaused && (
           <PanelMessage tone="warning" className="px-1 mb-2">
-            Drift detection is paused: the native config for {agent} has a malformed entry.
+            Drift detection is paused: the native config for {agent} could not be read in full.
           </PanelMessage>
         )}
 

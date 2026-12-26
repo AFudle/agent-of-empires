@@ -20,12 +20,13 @@ use crate::daemon::{
     McpLoginSupport, McpLogoutResult, McpRedirectMode, McpRedirectRequest,
 };
 use crate::mcp_oauth::OAuthError;
+use crate::plugin::native_data;
 use crate::server::auth::{CallerAddress, CredentialFreeCaller};
 use crate::server::mcp_auth::{AttemptStatus, CallbackInput, Completed, LoginError, RedirectMode};
 use crate::server::mcp_probe::{Probe, ProbeReason};
 use crate::session::mcp::mcp_auth::{McpAuthKey, McpAuthKeyError, McpAuthKeyId};
 use crate::session::mcp::mcp_auth_store::StoredLoginSummary;
-use crate::session::mcp::mcp_model::{self, McpProvenance, ResolvedMcpServer};
+use crate::session::mcp::mcp_model::{self, McpProvenance, NativeInput, ResolvedMcpServer};
 use crate::session::mcp::mcp_toggle::{self, McpToggles};
 use crate::session::mcp::project_mcp::ProjectMcpTransport;
 
@@ -318,7 +319,7 @@ async fn resolve_key(
         return Err(project_required(&server));
     }
     let explicit_profile = profile.is_some();
-    state
+    let (agent, profile, project_path, cwd, call) = state
         .blocking_on_served_profile(move |served| {
             let profile = non_empty(profile.unwrap_or_else(|| served.to_string()));
             if let Some(name) = profile.as_deref().filter(|_| explicit_profile) {
@@ -333,6 +334,14 @@ async fn resolve_key(
                 None => crate::session::get_app_dir().map_err(|_| internal_error())?,
             };
             let agent = resolve_agent(profile.as_deref().unwrap_or_default(), agent);
+            let call = native_data::surface_mcp_call(&agent, profile.as_deref(), Some(&cwd));
+            Ok((agent, profile, project_path, cwd, call))
+        })
+        .await
+        .map_err(|_| internal_error())??;
+    let provider = native_data::read_mcp(call).await;
+    state
+        .blocking_on_served_profile(move |_| {
             let toggles = mcp_toggle::load_toggle_layers(
                 &McpToggles::new(),
                 profile.as_deref(),
@@ -344,8 +353,11 @@ async fn resolve_key(
                 profile.as_deref(),
                 &cwd,
                 &cwd,
-                &session_env,
-                None,
+                &NativeInput {
+                    session_env: &session_env,
+                    config_override: None,
+                    provider: provider.as_ref(),
+                },
                 &toggles,
             );
             effective.extend(mcp_model::resolve_disabled(profile.as_deref(), &toggles));

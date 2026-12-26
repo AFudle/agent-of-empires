@@ -646,6 +646,18 @@ pub trait McpRewriter: Send + Sync {
         Box::pin(std::future::ready(Vec::new()))
     }
 
+    /// Calls `provider.<name>` on the active plugin `plugin_id`.
+    fn provider_call<'a>(
+        &'a self,
+        _plugin_id: &'a str,
+        _name: &'a str,
+        _params: Value,
+    ) -> BoxFuture<'a, anyhow::Result<Value>> {
+        Box::pin(std::future::ready(Err(anyhow::anyhow!(
+            "plugin host unavailable"
+        ))))
+    }
+
     /// Tells the user a plugin's MCP server replaced one of their configured servers.
     fn report_serve_notice(&self, _plugin_id: &str, _message: &str) {}
 
@@ -684,6 +696,13 @@ pub async fn served_servers(ctx: &McpRewriteContext) -> Vec<ServedServer> {
     match current_rewriter() {
         Some(rewriter) => rewriter.served_servers(ctx).await,
         None => Vec::new(),
+    }
+}
+
+pub async fn provider_call(plugin_id: &str, name: &str, params: Value) -> anyhow::Result<Value> {
+    match current_rewriter() {
+        Some(rewriter) => rewriter.provider_call(plugin_id, name, params).await,
+        None => anyhow::bail!("plugin host unavailable"),
     }
 }
 
