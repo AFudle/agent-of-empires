@@ -180,6 +180,10 @@ mod platform {
 
     pub(super) fn terminate_process_group(_: &std::process::Child) {}
 
+    pub(super) fn free_range(_: &std::fs::File, _: u64, _: u64) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     pub(super) fn try_wait_status_hook(
         child: &mut std::process::Child,
     ) -> std::io::Result<Option<std::process::ExitStatus>> {
@@ -1250,6 +1254,9 @@ const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 /// Bytes kept of one stream for a caller that only needs its end.
 const OUTPUT_TAIL: u64 = 1024 * 1024;
 
+/// A multiple of any filesystem's block size, which a freed range has to line up with.
+const HOLE_ALIGNMENT: u64 = 64 * 1024;
+
 /// Bytes forwarded per stream on one pass while the child runs, so a fast writer can't hold off
 /// the wait loop's deadline and cancel checks.
 const FORWARD_PASS_LIMIT: u64 = 64 * 1024;
@@ -1270,8 +1277,8 @@ struct StreamCapture {
     /// Its own offset, apart from the child's.
     reader: std::fs::File,
     forwarded: u64,
-    /// The end of what [`Self::enforce`] removed from the file.
-    kept: Vec<u8>,
+    /// Where the bytes still on disk start.
+    freed: u64,
 }
 
 impl StreamCapture {
@@ -1281,7 +1288,7 @@ impl StreamCapture {
             reader: file.reopen()?,
             file,
             forwarded: 0,
-            kept: Vec::new(),
+            freed: 0,
         })
     }
 
@@ -1289,8 +1296,13 @@ impl StreamCapture {
         Ok(self.file.as_file().try_clone()?.into())
     }
 
-    /// Best effort: a failed read loses progress, not the captured output.
+    /// Best effort: a failed read loses progress, not the captured output. Stops at the current
+    /// end, because a descendant may still be writing.
     fn forward(&mut self, limit: u64, mut on_output: impl FnMut(&[u8])) {
+        let Ok(metadata) = self.reader.metadata() else {
+            return;
+        };
+        let limit = limit.min(metadata.len().saturating_sub(self.forwarded));
         if self.reader.seek(SeekFrom::Start(self.forwarded)).is_err() {
             return;
         }
@@ -1307,22 +1319,29 @@ impl StreamCapture {
         let len = self.reader.metadata()?.len();
         match retain {
             Retain::All(limit) if len > limit => Err(over_limit(limit)),
-            Retain::Tail if len > OUTPUT_TAIL => {
-                self.kept = self.read_tail()?;
-                self.clear()
+            Retain::Tail => {
+                // A child can truncate its own output, as `> /dev/stdout` does.
+                self.freed = self.freed.min(len);
+                self.forwarded = self.forwarded.min(len);
+                // Never truncated here, so nothing the child writes meanwhile is lost.
+                let end = len.saturating_sub(OUTPUT_TAIL) / HOLE_ALIGNMENT * HOLE_ALIGNMENT;
+                if end > self.freed && platform::free_range(&self.reader, self.freed, end).is_ok() {
+                    self.freed = end;
+                    self.forwarded = self.forwarded.max(end);
+                }
+                // A filesystem that can't free a range gets the other callers' limit.
+                if len - self.freed > OUTPUT_LIMIT {
+                    return Err(over_limit(OUTPUT_LIMIT));
+                }
+                Ok(())
             }
             _ => Ok(()),
         }
     }
 
+    /// Drops the output of a child that is being killed.
     fn clear(&mut self) -> std::io::Result<()> {
-        self.forwarded = 0;
         self.reader.set_len(0)
-    }
-
-    fn read_tail(&mut self) -> std::io::Result<Vec<u8>> {
-        let len = self.reader.metadata()?.len();
-        self.read_from(len.saturating_sub(OUTPUT_TAIL), OUTPUT_TAIL)
     }
 
     /// Bounded, because a descendant may still be writing.
@@ -1343,11 +1362,8 @@ impl StreamCapture {
                 Ok(bytes)
             }
             Retain::Tail => {
-                let last = self.read_tail()?;
-                let mut bytes = std::mem::take(&mut self.kept);
-                bytes.extend(last);
-                bytes.drain(..bytes.len().saturating_sub(OUTPUT_TAIL as usize));
-                Ok(bytes)
+                let len = self.reader.metadata()?.len();
+                self.read_from(len.saturating_sub(OUTPUT_TAIL), OUTPUT_TAIL)
             }
         }
     }
@@ -1423,7 +1439,7 @@ fn run_with_timeout_inner(
         return Ok(None);
     };
     // Only a child that exited drains: a killed one's backlog would hold back its outcome.
-    forward(&mut stdout, &mut stderr, OUTPUT_TAIL);
+    forward(&mut stdout, &mut stderr, u64::MAX);
     // Regular files, rather than pipes drained by background threads, keep
     // output capture bounded when a descendant outlives the direct child. A
     // read reaches the current EOF without waiting for every inherited writer
@@ -4639,7 +4655,7 @@ mod tests {
         noise.extend(b"error: ");
         std::io::Write::write_all(&mut child, &noise).unwrap();
         capture.enforce(Retain::Tail).unwrap();
-        assert_eq!(child.metadata().unwrap().len(), 0, "the disk is freed");
+        assert_eq!(capture.read_from(0, 1).unwrap(), [0], "the disk is freed");
         std::io::Write::write_all(&mut child, b"no space left").unwrap();
         let tail = capture.finish(Retain::Tail).unwrap();
         assert_eq!(tail.len() as u64, OUTPUT_TAIL);
