@@ -1382,9 +1382,11 @@ impl HttpClient {
             .ok_or_else(|| HttpError::SessionNotFound(session_id.to_string()))
     }
 
-    /// Agent id to the name users know it by. An older daemon sends no names.
+    /// Agent id to the name users know it by, as `session_id` spawns it. An older daemon
+    /// sends no names and ignores the session.
     pub async fn agent_display_names(
         &self,
+        session_id: &str,
     ) -> Result<std::collections::HashMap<String, String>, HttpError> {
         #[derive(serde::Deserialize)]
         struct Agent {
@@ -1394,7 +1396,8 @@ impl HttpClient {
             aliases: Vec<String>,
         }
         let url = format!("{}/api/acp/agents", self.endpoint.base_url);
-        let response = self.execute(self.http.get(&url)).await?;
+        let request = self.http.get(&url).query(&[("session_id", session_id)]);
+        let response = self.execute(request).await?;
         let response = check_status(response, "<agents>")?;
         let agents = crate::daemon::decode_json::<Vec<Agent>>(response).await?;
         let mut names: std::collections::HashMap<String, String> = agents

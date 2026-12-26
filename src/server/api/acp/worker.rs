@@ -1236,16 +1236,35 @@ pub struct AcpAgentInfo {
     pub lifecycle: crate::agents::AgentLifecycle,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct AcpAgentsQuery {
+    /// Name agents as this session spawns them, not as the served profile does.
+    pub session_id: Option<String>,
+}
+
 /// Built-in ACP registry entries the operator policy permits.
-pub async fn list_acp_agents(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+pub async fn list_acp_agents(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<AcpAgentsQuery>,
+) -> Response {
+    let session = match query.session_id {
+        Some(id) => {
+            let Some(instance) = find_instance(&state, &id).await else {
+                return session_not_found();
+            };
+            blocking_on_instance_session(&instance, |session| session).await
+        }
+        None => {
+            state
+                .blocking_on_served_profile(|profile| {
+                    crate::session::config::profile_config::resolve_config_or_warn(profile).session
+                })
+                .await
+        }
+    }
+    .unwrap_or_default();
     let registry = state.acp_supervisor.registry_snapshot().await;
     let policy = super::super::agent_policy().await;
-    let session = state
-        .blocking_on_served_profile(|profile| {
-            crate::session::config::profile_config::resolve_config_or_warn(profile).session
-        })
-        .await
-        .unwrap_or_default();
     Json(acp_agent_entries(&registry, &policy, &session)).into_response()
 }
 
@@ -1870,19 +1889,20 @@ pub async fn switch_acp_provider(
 mod tests {
     use super::*;
 
+    const ZETA_MANIFEST: &str = "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
+         api_version = 37\ncapabilities = [\"acp.agent.provide\"]\n\
+         [[agent_integrations]]\ntool = \"zeta\"\n\
+         [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta Agent\"\n\
+         failure_policy = \"refuse\"\n[agent_integrations.acp.proxy]\n\
+         command = \"bin/proxy\"\nprotocol_version = 2\nprimitive_schema_version = 4\n";
+
     #[test]
     fn acp_agent_entries_carry_the_declared_plugin_name() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("bin")).unwrap();
         std::fs::write(dir.path().join("bin/proxy"), "").unwrap();
-        let manifest = "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
-             api_version = 37\ncapabilities = [\"acp.agent.provide\"]\n\
-             [[agent_integrations]]\ntool = \"zeta\"\n\
-             [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta Agent\"\n\
-             failure_policy = \"refuse\"\n[agent_integrations.acp.proxy]\n\
-             command = \"bin/proxy\"\nprotocol_version = 2\nprimitive_schema_version = 4\n";
         let plugin = crate::plugin::LoadedPlugin {
-            manifest: toml::from_str(manifest).unwrap(),
+            manifest: toml::from_str(ZETA_MANIFEST).unwrap(),
             enabled: true,
             trust: aoe_plugin_api::TrustLevel::Community,
             validation: crate::plugin::registry::ValidationState::Local,
@@ -1911,6 +1931,34 @@ mod tests {
             .agent_acp_cmd
             .insert("zeta".into(), "my-zeta acp".into());
         assert!(entry(&session, "zeta-acp").aliases.is_empty());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn list_acp_agents_reads_the_profile_of_the_named_session() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        let proxy = crate::plugin::plugins_dir().unwrap().join("acme.zeta/bin");
+        std::fs::create_dir_all(&proxy).unwrap();
+        std::fs::write(proxy.join("proxy"), "").unwrap();
+        crate::session::test_support::install_agent_plugin("acme.zeta", ZETA_MANIFEST);
+        let work = toml::from_str("[session.agent_acp_cmd]\nzeta = \"my-zeta acp\"").unwrap();
+        crate::session::save_profile_config("work", &work).unwrap();
+        let mut row = crate::session::Instance::new("zeta", "/tmp/aoe-zeta");
+        row.source_profile = "work".into();
+        let id = row.id.clone();
+        let state = crate::server::test_support::build_test_app_state(vec![row]);
+
+        for (session_id, aliases) in [(Some(id), 0), (None, 1)] {
+            let query = axum::extract::Query(AcpAgentsQuery { session_id });
+            let response = list_acp_agents(State(state.clone()), query).await;
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX);
+            let entries: serde_json::Value = serde_json::from_slice(&body.await.unwrap()).unwrap();
+            let mut entries = entries.as_array().unwrap().iter();
+            let zeta = entries.find(|e| e["name"] == "zeta-acp").unwrap();
+            let found = zeta["aliases"].as_array().map_or(0, Vec::len);
+            assert_eq!(found, aliases, "{zeta}");
+        }
     }
 
     async fn durable_stop_state(row: crate::session::Instance) -> Arc<AppState> {

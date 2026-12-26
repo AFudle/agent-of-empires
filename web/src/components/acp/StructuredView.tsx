@@ -281,7 +281,7 @@ function AcpChrome({
   const { sessionId, acpWorkerState, acpAgent } = view;
   const feedOnly = !!view.feedOnly;
   const { state, status } = ctx;
-  const agentName = useAcpAgentNames();
+  const agentName = useAcpAgentNames(sessionId);
   const startingAgent =
     !feedOnly && isNewSessionStarting(state, ctx, acpWorkerState, !!view.startedBefore)
       ? agentName(state.agent ?? acpAgent)
@@ -680,7 +680,7 @@ function ComposerDock({
   const { state, status } = ctx;
   const connecting =
     acpWorkerState === "running" && status !== "open" && !state.workerStopped && !state.workerRestarting;
-  const agentName = useAcpAgentNames();
+  const agentName = useAcpAgentNames(sessionId);
   const signInAgent = state.agent ?? acpAgent ?? view.tool;
   const [voiceOpen, setVoiceOpen] = useState(false);
   const { clear_aliases: clearAliases, compact_aliases: compactAliases } = useAgentProfile();

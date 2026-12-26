@@ -48,6 +48,7 @@ type BannerProps = React.ComponentProps<typeof UsageLimitBanner>;
 
 function mountBanner(overrides: Partial<BannerProps> = {}, profile = CLAUDE_PROFILE) {
   const props: BannerProps = {
+    sessionId: "s-1",
     agent: "claude",
     rateLimit: { status: "limited", resets_at: IN_2H, kind: "usage" },
     autoResume: true,
@@ -284,21 +285,33 @@ describe("UsageLimitSection", () => {
   });
 });
 
-it("names an ACP agent by its ACP name and a tool by its tool name, each filling the other's gaps", async () => {
-  vi.mocked(fetchAcpAgents).mockResolvedValue(
-    [
-      ["codex", "Codex ACP"],
-      ["zeta-acp", "Zeta Agent"],
-    ].map(([name, display_name]) => ({
-      name: name!,
+it("names an ACP agent per Session, and a tool by its tool name, each filling the other's gaps", async () => {
+  const list = (names: [string, string][]) =>
+    names.map(([name, display_name]) => ({
+      name,
       display_name,
       aliases: [`${name}-old`],
       description: "",
       command: "",
-    })),
+    }));
+  vi.mocked(fetchAcpAgents).mockImplementation(async (sessionId) =>
+    list(
+      sessionId === "s-work"
+        ? [["zeta-acp", "My Zeta"]]
+        : [
+            ["codex", "Codex ACP"],
+            ["zeta-acp", "Zeta Agent"],
+          ],
+    ),
   );
-  const { result } = renderHook(() => ({ acp: useAcpAgentNames(), tool: useAgentDisplayNames() }));
+  const { result } = renderHook(() => ({
+    acp: useAcpAgentNames(),
+    work: useAcpAgentNames("s-work"),
+    tool: useAgentDisplayNames(),
+  }));
   await waitFor(() => expect(result.current.acp("zeta-acp")).toBe("Zeta Agent"));
+  await waitFor(() => expect(result.current.work("zeta-acp")).toBe("My Zeta"));
+  expect(result.current.work("codex")).toBe("Codex");
   expect(result.current.tool("zeta-acp")).toBe("Zeta Agent");
   expect(result.current.acp("codex")).toBe("Codex ACP");
   expect(result.current.tool("codex")).toBe("Codex");

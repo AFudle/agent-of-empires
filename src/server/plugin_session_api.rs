@@ -2008,8 +2008,8 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn a_plugin_acp_agent_is_listed_by_its_declared_name() {
-        let _tmp = crate::session::test_support::isolate_app_dir();
         let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _tmp = crate::session::test_support::isolate_app_dir();
         let proxy = crate::plugin::plugins_dir().unwrap().join("acme.zeta/bin");
         std::fs::create_dir_all(&proxy).unwrap();
         std::fs::write(proxy.join("proxy"), "").unwrap();

@@ -233,6 +233,7 @@ const requestCases: RequestCase[] = [
     { respond: json({ is_git_repo: false }), result: false },
   ],
   ["GET /api/sessions/weird%2Fid/acp/context-primer?before_seq=42", () => api.fetchContextPrimer("weird/id", 42)],
+  ["GET /api/acp/agents?session_id=weird%2Fid", () => api.fetchAcpAgents("weird/id")],
   [
     "GET /api/acp/agents",
     () => api.fetchAcpAgents(),

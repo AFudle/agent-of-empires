@@ -381,7 +381,7 @@ export function ModelDefaultItem({
   className?: string;
 }) {
   const { sessionId, agent, open } = target;
-  const agentName = useAcpAgentNames();
+  const agentName = useAcpAgentNames(sessionId);
   const [state, setState] = useState<DefaultState>({ status: "loading" });
   useEffect(() => {
     let alive = true;

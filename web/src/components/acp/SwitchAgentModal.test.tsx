@@ -126,6 +126,16 @@ describe("SwitchAgentModal (rate_limit)", () => {
     getByText("Switch to Claude Code (claude)");
   });
 
+  it("asks for the Session's own list and offers the agent behind an eligible tool", async () => {
+    mockFetchAgents.mockResolvedValue([
+      { name: "claude", description: "", command: "a" },
+      { name: "zeta-acp", aliases: ["zeta"], display_name: "Zeta Agent", description: "", command: "z" },
+    ]);
+    const { findByText } = mount({ eligible: ["zeta"] });
+    await findByText("Continue in Zeta Agent");
+    expect(mockFetchAgents).toHaveBeenCalledWith("s-1");
+  });
+
   it.each([
     ["a rejection", () => mockSwitch.mockRejectedValue(new Error("boom")), /boom/],
     // The api helper returns null on 4xx/5xx without throwing.

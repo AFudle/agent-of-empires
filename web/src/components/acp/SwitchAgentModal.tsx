@@ -37,7 +37,7 @@ export function SwitchAgentModal({
 }: Props) {
   const [agents, setAgents] = useState<AcpAgentInfo[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const agentName = useAcpAgentNames();
+  const agentName = useAcpAgentNames(sessionId);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,13 +61,15 @@ export function SwitchAgentModal({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    fetchAcpAgents()
+    fetchAcpAgents(sessionId)
       .then((list) => {
         if (cancelled) return;
-        setAcpAgentNames(list);
+        setAcpAgentNames(list, sessionId);
         // The current agent stays listed but disabled; picks come from the others.
         const current = entryFor(list, currentAgent);
-        const offered = eligible ? list.filter((a) => a === current || eligible.includes(a.name)) : list;
+        const offered = eligible
+          ? list.filter((a) => a === current || eligible.some((id) => entryFor(list, id) === a))
+          : list;
         setAgents(offered);
         setSelected(offered.find((a) => a !== current)?.name ?? null);
       })
@@ -82,7 +84,7 @@ export function SwitchAgentModal({
     return () => {
       cancelled = true;
     };
-  }, [open, currentAgent, rateLimited, depKey, eligible]);
+  }, [open, sessionId, currentAgent, rateLimited, depKey, eligible]);
 
   // No dismissal mid-switch, so a half-done handoff can finish.
   useLayoutEffect(() => {

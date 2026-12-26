@@ -2282,8 +2282,9 @@ export interface AcpAgentInfo {
  *  Distinct from `/api/agents` (session-tool agents for the wizard);
  *  this is the *acp* registry used by the rate-limit recovery
  *  modal to populate the handoff target list. See #1282. */
-export async function fetchAcpAgents(): Promise<AcpAgentInfo[]> {
-  const agents = await fetchJson<AcpAgentInfo[]>("/api/acp/agents");
+export async function fetchAcpAgents(sessionId?: string): Promise<AcpAgentInfo[]> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const agents = await fetchJson<AcpAgentInfo[]>(`/api/acp/agents${query}`);
   return Array.isArray(agents) ? agents : [];
 }
 

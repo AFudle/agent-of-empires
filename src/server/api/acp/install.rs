@@ -160,13 +160,9 @@ async fn session_adapter(
 /// The name users know `agent` by, under the configuration `instance` spawns with.
 async fn agent_display_name(instance: &crate::session::Instance, agent: String) -> String {
     let fallback = agent.clone();
-    let profile = instance.source_profile.clone();
-    let path = instance.repo_config_path().to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let config =
-            crate::session::config::repo_config::resolve_config_with_repo_or_warn(&profile, &path);
+    blocking_on_instance_session(instance, move |session| {
         crate::acp::AgentRegistry::with_defaults()
-            .display_name(&agent, &config.session)
+            .display_name(&agent, &session)
             .to_string()
     })
     .await

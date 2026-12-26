@@ -234,7 +234,7 @@ async fn setup_view(endpoint: DaemonEndpoint, session_id: &str) -> Result<ViewSe
         tokio::spawn(async move {
             let (session, agent_names) = tokio::join!(
                 http.session_view_info(&session_id),
-                http.agent_display_names()
+                http.agent_display_names(&session_id)
             );
             let session = session.map_err(|e| e.to_string());
             let agent_names = agent_names.unwrap_or_else(|e| {
