@@ -192,12 +192,16 @@ pub fn skill_roots(
             root.primary_agent,
         )
     };
+    let declared_roots = roots.len();
     roots.extend(STATIC_ROOTS.iter().map(from_static));
     // Last, so `opencode-user` stays OpenCode's primary root.
     let compat = from_static(&OPENCODE_CLAUDE);
     let real = |dir: &Path| super::capture::canonicalize_or_raw(dir);
     let compat_real = real(&compat.dir);
-    match roots.iter_mut().find(|root| real(&root.dir) == compat_real) {
+    let merged = roots[..declared_roots]
+        .iter_mut()
+        .find(|root| real(&root.dir) == compat_real);
+    match merged {
         Some(root) => {
             root.consumers.extend(compat.consumers);
             // Reads refuse a symlinked root, so keep whichever path is the directory.
