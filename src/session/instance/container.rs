@@ -878,7 +878,10 @@ impl Instance {
             || hook_runtime_available(&container),
         );
 
-        self.sandbox_image_error = layered.error;
+        // An adopted container was built by another create.
+        if created {
+            self.sandbox_image_error = layered.error;
+        }
         self.sandbox_pin = container.pin(&container_id, None, Some(&config));
         if let Some(ref mut sandbox) = self.sandbox_info {
             sandbox.container_id = Some(container_id);
