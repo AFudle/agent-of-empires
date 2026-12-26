@@ -441,8 +441,13 @@ find_resource() {
 case "$1" in
     image)
         [ "$2" = inspect ]
-        case "$3" in aoe-sandbox:*) [ -e "$root/layers-built" ] || exit 1 ;; esac
+        case "$3" in
+            --format) echo sha256:0123456789abcdef ;;
+            aoe-sandbox:*) [ -e "$root/layers-built" ] || exit 1 ;;
+        esac
         exit 0 ;;
+    info) exit 0 ;;
+    build) exit 1 ;;
     volume) [ "$2" = ls ]; exit 0 ;;
     exec) exit 1 ;;
     run)
