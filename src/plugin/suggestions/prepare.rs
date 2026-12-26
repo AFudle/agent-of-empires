@@ -227,34 +227,32 @@ pub fn attach_presets(
             source["preset"] = json!(own.unwrap_or(&base));
         }
     }
-    let mut by_project: HashMap<String, Preset> = HashMap::new();
+    let mut by_project = HashMap::new();
     for item in snapshot["items"].as_array_mut().into_iter().flatten() {
         let project = item["resolved_project"].clone();
         let own = stored_for(
             item["provider_id"].as_str().unwrap_or_default(),
             item["criterion"].as_str().unwrap_or_default(),
         );
-        let effective = match (own, project["path"].as_str()) {
-            (Some(own), _) => own.clone(),
-            (None, Some(path)) => by_project
-                .entry(path.to_string())
-                .or_insert_with(|| {
-                    let project = registered.iter().find(|p| p.path == path);
-                    default_preset(&project_config(profile, project))
-                })
-                .clone(),
-            (None, None) => base.clone(),
+        // The config of the session Start creates: its project's, else the profile's.
+        let item_config = match project["path"].as_str() {
+            Some(path) => &*by_project.entry(path.to_string()).or_insert_with(|| {
+                let project = registered.iter().find(|p| p.path == path);
+                project_config(profile, project)
+            }),
+            None => &config,
         };
+        let effective = own.cloned().unwrap_or_else(|| default_preset(item_config));
         let mut start = json!({
             "agent": effective.agent,
             "agent_display_name": match effective.view {
                 // As the row of the session it starts is named.
                 PresetView::Structured => acp_registry
                     .get_or_init(crate::acp::AgentRegistry::with_defaults)
-                    .display_name(&effective.agent, &config.session)
+                    .display_name(&effective.agent, &item_config.session)
                     .to_string(),
                 PresetView::Terminal => {
-                    crate::acp::agent_registry::tool_label(&config.session, &effective.agent)
+                    crate::acp::agent_registry::tool_label(&item_config.session, &effective.agent)
                         .unwrap_or_else(|| effective.agent.clone())
                 }
             },
