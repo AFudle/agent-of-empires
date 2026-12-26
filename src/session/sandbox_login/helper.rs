@@ -482,7 +482,12 @@ impl LoginHelper {
                 .map_err(|e| anyhow::anyhow!("pulling the sandbox image: {e}"))?;
             runtime
                 .ensure_layered_image(&base, &layers, &pull_cancel)
-                .map(|layered| layered.image)
+                .map(|layered| {
+                    if let Some(error) = layered.error {
+                        tracing::warn!(target: "containers.image", "sandbox login: {}", error.user_text());
+                    }
+                    layered.image
+                })
                 .map_err(|e| anyhow::anyhow!("building the sandbox image: {e}"))
         })
         .await
