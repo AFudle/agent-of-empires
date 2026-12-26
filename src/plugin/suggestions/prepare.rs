@@ -215,10 +215,15 @@ pub fn attach_presets(
     };
     let config = resolve_config_or_warn(profile);
     let base = default_preset(&config);
-    // A user's custom agent shadows a plugin tool of the same name.
-    let display_name = |agent: &str| match config.session.custom_agents.get(agent) {
-        Some(command) if !command.trim().is_empty() => agent.to_string(),
-        _ => crate::agents::labels_for(agent).map_or_else(|| agent.to_string(), |(name, _)| name),
+    // As `/api/agents` names it: a built-in keeps its name, and a user's custom agent shadows a
+    // plugin tool.
+    let display_name = |agent: &str| {
+        let custom = config.session.custom_agents.get(agent);
+        let shadowed = crate::agents::get_agent(agent).is_none()
+            && custom.is_some_and(|command| !command.trim().is_empty());
+        crate::agents::labels_for(agent)
+            .filter(|_| !shadowed)
+            .map_or_else(|| agent.to_string(), |(name, _)| name)
     };
     for provider in snapshot["providers"].as_array_mut().into_iter().flatten() {
         let provider_id = provider["id"].as_str().unwrap_or_default().to_string();

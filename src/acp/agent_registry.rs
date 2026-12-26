@@ -528,8 +528,8 @@ impl AgentRegistry {
         self.paired_agent(tool).or_else(|| self.resolved(tool))
     }
 
-    /// The name to show users for `name`: the declared name of the row a spawn of it runs, or
-    /// `name` itself for the user's own command or a wrapper that inherits its base.
+    /// The name to show users for `name`: the declared name of the registry row a spawn of it
+    /// runs. The user's own command or wrapper never takes a plugin's name, only a native one.
     pub fn display_name<'a>(
         &'a self,
         name: &'a str,
@@ -544,7 +544,7 @@ impl AgentRegistry {
                 .is_some();
         match self.resolved(name) {
             Some(row) if !own => &row.display_name,
-            _ => name,
+            _ => display_name_for(name).unwrap_or(name),
         }
     }
 
@@ -1193,6 +1193,7 @@ mod tests {
         ]);
         let session = crate::session::config::SessionConfig {
             agent_acp_cmd: [
+                ("cursor".to_string(), "my-cursor acp".to_string()),
                 ("zeta-cli".to_string(), "my-zeta acp".to_string()),
                 ("zzzeta".to_string(), "my-zzzeta".to_string()),
             ]
@@ -1250,6 +1251,7 @@ mod tests {
             ("zeta-acp", "Acp"),
             ("zzmine", "Acp"),
             ("zeta-cli", "zeta-cli"),
+            ("cursor", "Cursor"),
             ("wrapper", "wrapper"),
             ("nope", "nope"),
         ] {
