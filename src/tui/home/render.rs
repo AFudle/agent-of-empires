@@ -2816,9 +2816,9 @@ impl HomeView {
         };
         let Some(info_height) = self.get_instance(&id).map(|inst| {
             if terminal_focused {
-                preview::agent_info_height(inst)
+                preview::agent_info_height(inst, rect.width)
             } else {
-                preview::terminal_info_height(inst)
+                preview::terminal_info_height(inst, rect.width)
             }
         }) else {
             return;
@@ -3267,7 +3267,7 @@ impl HomeView {
                 inner,
                 compact,
                 show_info,
-                preview::agent_info_height(inst),
+                preview::agent_info_height(inst, inner.width),
             )
             .output;
             if output.width == 0 || output.height == 0 {
@@ -3620,14 +3620,10 @@ impl HomeView {
         let Some(id) = self.hover_preview_session() else {
             return false;
         };
-        let Some((title, body, info_height)) = self.get_instance(&id).map(|inst| {
+        let Some((title, body)) = self.get_instance(&id).map(|inst| {
             (
                 self.preview_title(inst, theme.title, theme),
                 self.hover_preview_body(inst),
-                match self.view_mode {
-                    ViewMode::Structured => preview::agent_info_height(inst),
-                    ViewMode::Terminal | ViewMode::Tool(_) => preview::terminal_info_height(inst),
-                },
             )
         }) else {
             return false;
@@ -3666,6 +3662,14 @@ impl HomeView {
             }
         };
         let show_info = self.show_preview_info;
+        let info_height = self
+            .get_instance(&id)
+            .map_or(0, |inst| match self.view_mode {
+                ViewMode::Structured => preview::agent_info_height(inst, inner.width),
+                ViewMode::Terminal | ViewMode::Tool(_) => {
+                    preview::terminal_info_height(inst, inner.width)
+                }
+            });
         let output = preview::PreviewLayout::compute(inner, compact, show_info, info_height).output;
         self.refresh_hover_capture(&id, &pane, output);
         let Some(inst) = self.get_instance(&id) else {
@@ -3976,7 +3980,7 @@ impl HomeView {
                     inner,
                     compact,
                     show_info,
-                    inst.map(preview::agent_info_height).unwrap_or(0),
+                    inst.map_or(0, |inst| preview::agent_info_height(inst, inner.width)),
                 );
                 if let (Some(info_area), Some(inst)) = (layout.info, inst) {
                     preview::Preview::render_info(
@@ -4056,7 +4060,7 @@ impl HomeView {
                                 inner,
                                 compact,
                                 show_info,
-                                preview::agent_info_height(inst),
+                                preview::agent_info_height(inst, inner.width),
                             )
                             .output
                         })
@@ -4123,7 +4127,7 @@ impl HomeView {
                                 inner,
                                 compact,
                                 show_info,
-                                preview::terminal_info_height(inst),
+                                preview::terminal_info_height(inst, inner.width),
                             )
                             .output
                         })
@@ -4221,7 +4225,7 @@ impl HomeView {
                                 inner,
                                 compact,
                                 show_info,
-                                preview::terminal_info_height(inst),
+                                preview::terminal_info_height(inst, inner.width),
                             )
                             .output
                         })
