@@ -1889,6 +1889,7 @@ mod tests {
             (ApiErrorCode::ReadOnly, true),
             (ApiErrorCode::CityhallMode, true),
             (ApiErrorCode::LocalOwnerRequired, false),
+            (ApiErrorCode::ProviderWorkerGone, false),
         ];
         let app = Router::new().route(
             "/api/plugins/acme.gate/provider-calls/{name}",

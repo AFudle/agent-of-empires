@@ -348,11 +348,15 @@ mod tests {
         crate::session::create_profile("default").unwrap();
         crate::session::create_profile("test").unwrap();
         let state = crate::server::test_support::build_test_app_state(Vec::new());
-        let variable = format!("CLAUDE_CONFIG_DIR={}", moved.display());
+        let exported = guard.path().join("exported");
+        let variable = format!("CLAUDE_CONFIG_DIR={}", exported.display());
 
-        for toml in [
-            format!("[session.agent_config_dir]\nclaude = {moved:?}\n"),
-            format!("environment = [{variable:?}]\n"),
+        for (toml, store) in [
+            (
+                format!("[session.agent_config_dir]\nclaude = {moved:?}\n"),
+                &moved,
+            ),
+            (format!("environment = [{variable:?}]\n"), &exported),
         ] {
             crate::session::config::profile_config::save_profile_config(
                 "test",
@@ -363,7 +367,7 @@ mod tests {
             let roots = host_roots(&state).await.unwrap();
 
             let claude = skills_model::skill_root(&roots, "claude-user").unwrap();
-            assert_eq!(claude.dir, moved.join("skills"), "{toml}");
+            assert_eq!(claude.dir, store.join("skills"), "{toml}");
         }
     }
 }
