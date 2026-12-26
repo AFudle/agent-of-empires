@@ -289,7 +289,13 @@ it("names an ACP agent by its ACP name and a tool by its tool name, each filling
     [
       ["codex", "Codex ACP"],
       ["zeta-acp", "Zeta Agent"],
-    ].map(([name, display_name]) => ({ name: name!, display_name, description: "", command: "" })),
+    ].map(([name, display_name]) => ({
+      name: name!,
+      display_name,
+      aliases: [`${name}-old`],
+      description: "",
+      command: "",
+    })),
   );
   const { result } = renderHook(() => ({ acp: useAcpAgentNames(), tool: useAgentDisplayNames() }));
   await waitFor(() => expect(result.current.acp("zeta-acp")).toBe("Zeta Agent"));
@@ -297,4 +303,5 @@ it("names an ACP agent by its ACP name and a tool by its tool name, each filling
   expect(result.current.acp("codex")).toBe("Codex ACP");
   expect(result.current.tool("codex")).toBe("Codex");
   expect(result.current.acp("claude")).toBe("Claude Code");
+  expect(result.current.acp("zeta-acp-old")).toBe("Zeta Agent");
 });

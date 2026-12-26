@@ -27,6 +27,7 @@ const fetchProjects = vi.fn();
 const fetchProfileAgents = vi.fn();
 
 vi.mock("../../../lib/api", () => ({
+  fetchAcpAgents: vi.fn().mockResolvedValue([]),
   CREATE_OUTCOME_UNKNOWN: "create_outcome_unknown",
   fetchCreateProgress: vi.fn().mockResolvedValue(null),
   fetchCreateOrigin: vi.fn().mockResolvedValue({ bootId: "boot-1" }),

@@ -9,7 +9,7 @@ import type {
   GroupInfo,
   ProjectOverrides,
 } from "../../lib/types";
-import { setAgentNames } from "../../lib/agentDisplayName";
+import { reloadAcpAgentNames, setAgentNames } from "../../lib/agentDisplayName";
 import {
   fetchProfileAgents,
   fetchGroups,
@@ -740,7 +740,10 @@ export function SessionWizard({
         if (!alive) return;
         if (Array.isArray(list)) {
           // The app-wide names describe the served profile; the project doesn't change them.
-          if (agentsProfile === servedProfile) setAgentNames(list);
+          if (agentsProfile === servedProfile) {
+            setAgentNames(list);
+            reloadAcpAgentNames();
+          }
           // A held agent cannot run, so a default naming it falls back as if it were not listed.
           const agents = list.filter((a) => !a.held_by_remote);
           return dispatch({

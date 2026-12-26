@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchAcpAgents, fetchContextPrimer, switchAcpAgent, type AcpAgentInfo } from "../../lib/api";
-import { useAcpAgentNames } from "../../lib/agentDisplayName";
+import { setAcpAgentNames, useAcpAgentNames } from "../../lib/agentDisplayName";
 import { CancelButton, ConfirmButton, Dialog } from "../Dialog";
 import { CHOICE, CHOICE_SELECTED } from "../../lib/surfaces";
 
@@ -8,6 +8,12 @@ import { CHOICE, CHOICE_SELECTED } from "../../lib/surfaces";
  *  message with a recap from before the switch and any prompt the old agent never
  *  processed. The rate-limit trigger frames the recap as a handoff. */
 type SwitchTrigger = "rate_limit" | "manual";
+
+/** The entry that runs `agent`; an entry's own id wins over another's alias. */
+function entryFor(agents: AcpAgentInfo[], agent: string | null) {
+  if (!agent) return undefined;
+  return agents.find((a) => a.name === agent) ?? agents.find((a) => a.aliases?.includes(agent));
+}
 
 interface Props {
   open: boolean;
@@ -58,10 +64,12 @@ export function SwitchAgentModal({
     fetchAcpAgents()
       .then((list) => {
         if (cancelled) return;
+        setAcpAgentNames(list);
         // The current agent stays listed but disabled; picks come from the others.
-        const offered = eligible ? list.filter((a) => a.name === currentAgent || eligible.includes(a.name)) : list;
+        const current = entryFor(list, currentAgent);
+        const offered = eligible ? list.filter((a) => a === current || eligible.includes(a.name)) : list;
         setAgents(offered);
-        setSelected(offered.find((a) => a.name !== currentAgent)?.name ?? null);
+        setSelected(offered.find((a) => a !== current)?.name ?? null);
       })
       .catch((e) => {
         if (cancelled) return;
@@ -98,11 +106,13 @@ export function SwitchAgentModal({
 
   if (!open) return null;
 
-  const nameOf = (id: string) => agents.find((a) => a.name === id)?.display_name ?? agentName(id);
+  const currentEntry = entryFor(agents, currentAgent);
+  const nameOf = (id: string) => entryFor(agents, id)?.display_name ?? agentName(id);
   // Aliases share a name, so their ids tell the choices apart.
   const labelOf = (id: string) => {
+    const entry = entryFor(agents, id);
     const name = nameOf(id);
-    return agents.some((a) => a.name !== id && nameOf(a.name) === name) ? `${name} (${id})` : name;
+    return agents.some((a) => a !== entry && nameOf(a.name) === name) ? `${name} (${entry?.name ?? id})` : name;
   };
 
   const handleConfirm = async () => {
@@ -139,7 +149,7 @@ export function SwitchAgentModal({
 
   const currentName = currentAgent ? nameOf(currentAgent) : agentName(currentAgent);
   const title = rateLimited ? "Continue in another Agent" : "Switch agent?";
-  const hasAlternatives = agents.some((a) => a.name !== currentAgent);
+  const hasAlternatives = agents.some((a) => a !== currentEntry);
 
   return (
     <Dialog
@@ -189,7 +199,7 @@ export function SwitchAgentModal({
         <>
           <ul className="mt-4 max-h-64 space-y-1.5 overflow-y-auto">
             {agents.map((a) => {
-              const isCurrent = a.name === currentAgent;
+              const isCurrent = a === currentEntry;
               return (
                 <li key={a.name}>
                   <label

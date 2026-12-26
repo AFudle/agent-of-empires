@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { fetchAcpAgents, fetchAgents } from "./api";
+import { fetchAcpAgents, fetchAgents, type AcpAgentInfo } from "./api";
 import type { AgentInfo } from "./types";
 
 const NONE: ReadonlyMap<string, string> = new Map();
@@ -26,17 +26,30 @@ export function setAgentNames(agents: AgentInfo[]) {
   publish();
 }
 
+/** Replaces the ACP names, by id and alias; a list naming nothing is ignored, as an older Daemon sends. */
+export function setAcpAgentNames(agents: AcpAgentInfo[]) {
+  const named = agents.flatMap((a) => (a.display_name ? [{ ...a, display_name: a.display_name }] : []));
+  if (named.length === 0) return;
+  // Later pairs win, so an entry's own id beats another's alias.
+  acpNames = new Map([
+    ...named.flatMap((a) => (a.aliases ?? []).map((id) => [id, a.display_name] as const)),
+    ...named.map((a) => [a.name, a.display_name] as const),
+  ]);
+  publish();
+}
+
 function loadAcp() {
   if (requestedAcp) return;
   requestedAcp = true;
   fetchAcpAgents().then((agents) => {
     requestedAcp = agents.length > 0;
-    // An older Daemon sends no `display_name`.
-    const named = agents.flatMap((a) => (a.display_name ? [[a.name, a.display_name] as const] : []));
-    if (named.length === 0) return;
-    acpNames = new Map(named);
-    publish();
+    setAcpAgentNames(agents);
   });
+}
+
+export function reloadAcpAgentNames() {
+  requestedAcp = false;
+  loadAcp();
 }
 
 function load() {

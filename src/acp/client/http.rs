@@ -1390,15 +1390,30 @@ impl HttpClient {
         struct Agent {
             name: String,
             display_name: Option<String>,
+            #[serde(default)]
+            aliases: Vec<String>,
         }
         let url = format!("{}/api/acp/agents", self.endpoint.base_url);
         let response = self.execute(self.http.get(&url)).await?;
         let response = check_status(response, "<agents>")?;
         let agents = crate::daemon::decode_json::<Vec<Agent>>(response).await?;
-        Ok(agents
-            .into_iter()
-            .filter_map(|agent| Some((agent.name, agent.display_name?)))
-            .collect())
+        let mut names: std::collections::HashMap<String, String> = agents
+            .iter()
+            .filter_map(|agent| Some((agent, agent.display_name.as_ref()?)))
+            .flat_map(|(agent, shown)| {
+                agent
+                    .aliases
+                    .iter()
+                    .map(move |alias| (alias.clone(), shown.clone()))
+            })
+            .collect();
+        // Inserted last: a row id wins over another row's alias.
+        names.extend(
+            agents
+                .into_iter()
+                .filter_map(|agent| Some((agent.name, agent.display_name?))),
+        );
+        Ok(names)
     }
 
     /// Context-window percentage at which the daemon wants the structured

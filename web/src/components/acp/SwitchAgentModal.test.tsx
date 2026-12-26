@@ -117,11 +117,12 @@ describe("SwitchAgentModal (rate_limit)", () => {
     mockFetchAgents.mockResolvedValue([
       { name: "claude", display_name: "Claude Code", description: "", command: "a" },
       { name: "claude-code", display_name: "Claude Code", description: "", command: "a" },
-      { name: "zeta-acp", display_name: "Zeta Agent", description: "", command: "z" },
+      { name: "zeta-acp", aliases: ["zeta"], display_name: "Zeta Agent", description: "", command: "z" },
     ]);
-    const { findByText, getByText } = mount({ currentAgent: "zeta-acp", trigger: "manual" });
+    const { findByText, getByText, getByDisplayValue } = mount({ currentAgent: "zeta", trigger: "manual" });
     await findByText("Claude Code (claude-code)");
     getByText(/Hand this session off from Zeta Agent to/);
+    expect((getByDisplayValue("zeta-acp") as HTMLInputElement).disabled).toBe(true);
     getByText("Switch to Claude Code (claude)");
   });
 

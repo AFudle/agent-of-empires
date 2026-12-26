@@ -2268,6 +2268,8 @@ export interface AcpAgentInfo {
   name: string;
   /** Plain name, which entries may share. Absent from an older Daemon. */
   display_name?: string;
+  /** Other ids that run this agent. Omitted when empty, or by an older Daemon. */
+  aliases?: string[];
   description: string;
   command: string;
   /** Registry lifecycle state, same contract as `/api/agents`: omitted

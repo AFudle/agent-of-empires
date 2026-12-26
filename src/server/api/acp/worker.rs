@@ -1227,6 +1227,9 @@ async fn stop_acp_worker_inner(
 pub struct AcpAgentInfo {
     pub name: String,
     pub display_name: String,
+    /// Other ids a session may carry that run this agent, such as its tool.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     pub description: String,
     pub command: String,
     #[serde(skip_serializing_if = "crate::agents::AgentLifecycle::is_active")]
@@ -1258,6 +1261,7 @@ fn acp_agent_entries(
         .map(|(name, spec)| AcpAgentInfo {
             name: name.clone(),
             display_name: registry.display_name(name, session).to_string(),
+            aliases: session_aliases(registry, session, name),
             description: spec.description.clone(),
             command: spec.command.clone(),
             lifecycle: crate::agents::registry_lifecycle(name),
@@ -1265,6 +1269,35 @@ fn acp_agent_entries(
         .collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     entries
+}
+
+/// The other ids of row `id` whose sessions spawn it under the user's config.
+fn session_aliases(
+    registry: &crate::acp::AgentRegistry,
+    session: &crate::session::config::SessionConfig,
+    id: &str,
+) -> Vec<String> {
+    use crate::acp::agent_registry::pick_own_acp_agent_name;
+    let Some(row) = registry.agents.get(id) else {
+        return Vec::new();
+    };
+    let tool = row.paired_tool.as_deref();
+    let legacy = (tool == Some("claude")).then_some("claude-code");
+    let mut aliases: Vec<String> = row
+        .aliases
+        .iter()
+        .map(String::as_str)
+        .chain(tool)
+        .chain(legacy)
+        .filter(|name| *name != id)
+        .filter(|name| {
+            pick_own_acp_agent_name(registry, session, name, None).as_deref() == Some(id)
+        })
+        .map(str::to_string)
+        .collect();
+    aliases.sort();
+    aliases.dedup();
+    aliases
 }
 
 /// `GET /api/acp/option-catalog`: config options each agent last advertised.
@@ -1861,13 +1894,23 @@ mod tests {
         let registry = crate::acp::AgentRegistry::with_snapshot(
             &crate::plugin::PluginRegistry::from_test_plugins(vec![plugin]),
         );
-        let entries = acp_agent_entries(
-            &registry,
-            &crate::acp::agent_policy::AgentPolicy::for_test(false, &[]),
-            &Default::default(),
-        );
-        let entry = entries.iter().find(|e| e.name == "zeta-acp").unwrap();
-        assert_eq!(entry.display_name, "Zeta Agent");
+        let policy = crate::acp::agent_policy::AgentPolicy::for_test(false, &[]);
+        let mut session = crate::session::config::SessionConfig::default();
+        let entry = |session: &_, id: &str| {
+            let entries = acp_agent_entries(&registry, &policy, session);
+            entries.into_iter().find(|e| e.name == id).unwrap()
+        };
+        let zeta = entry(&session, "zeta-acp");
+        assert_eq!(zeta.display_name, "Zeta Agent");
+        assert_eq!(zeta.aliases, ["zeta"]);
+        for (id, other) in [("claude", "claude-code"), ("claude-code", "claude")] {
+            assert!(!entry(&session, id).aliases.iter().any(|a| a == other));
+        }
+
+        session
+            .agent_acp_cmd
+            .insert("zeta".into(), "my-zeta acp".into());
+        assert!(entry(&session, "zeta-acp").aliases.is_empty());
     }
 
     async fn durable_stop_state(row: crate::session::Instance) -> Arc<AppState> {

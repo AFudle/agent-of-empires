@@ -23,6 +23,7 @@ const fetchProfiles = vi.fn();
 const fetchRecentProjects = vi.fn();
 
 vi.mock("../../../lib/api", () => ({
+  fetchAcpAgents: vi.fn().mockResolvedValue([]),
   fetchCreateProgress: vi.fn().mockResolvedValue(null),
   fetchCreateOrigin: vi.fn().mockResolvedValue({ bootId: "boot-1" }),
   fetchSettings: (...args: unknown[]) => fetchSettings(...args),
