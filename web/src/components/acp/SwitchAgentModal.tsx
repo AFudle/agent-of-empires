@@ -134,8 +134,8 @@ export function SwitchAgentModal({
       const recap = primer?.primer?.trim() ?? "";
       const unprocessed = primer?.unprocessed_prompt?.trim() ?? "";
       const prefill = buildHandoffPrefill({
-        from: currentAgent ? labelOf(currentAgent) : "previous agent",
-        to: labelOf(selected),
+        from: currentAgent ?? "previous agent",
+        to: selected,
         recap,
         unprocessed,
         rateLimited,

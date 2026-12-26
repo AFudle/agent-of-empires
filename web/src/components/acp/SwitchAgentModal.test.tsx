@@ -106,7 +106,7 @@ describe("SwitchAgentModal (rate_limit)", () => {
     await waitFor(() => expect(onPrefill).toHaveBeenCalledTimes(1));
     const prefilled = onPrefill.mock.calls[0]?.[0] as string;
     expect(prefilled).toContain("CONTEXT HANDOFF");
-    expect(prefilled).toContain("Claude Code was rate-limited; continuing with Codex.");
+    expect(prefilled).toContain("claude was rate-limited; continuing with codex.");
     expect(prefilled).toContain("user: hi");
     expect(prefilled).toContain("deploy the thing");
     expect(prefilled.indexOf("user: hi")).toBeLessThan(prefilled.indexOf("deploy the thing"));
