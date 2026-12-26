@@ -166,6 +166,10 @@ A session keeps the container it was created with, so pulling a newer image only
 
 Restarting a sandboxed session stops the old Agent in the container and every process its launch started there, backgrounded ones (dev servers, watchers) included, before the new Agent starts. A process that clears its environment (`env -i`, some daemonizers) isn't found and keeps running, as does anything an earlier launch left behind. If the stop fails, the restart goes ahead and the daemon log names the container; stop what is left with `<runtime> stop <container>`.
 
+### Images with plugin layers
+
+An agent plugin can declare [build steps for the sandbox image](../plugin-api.md#sandbox-image-layers-api-75). The first sandbox of that agent then takes longer to start, because AoE builds an image on top of yours. If the build fails, the sandbox starts on your image without the plugin's additions, and the Session says so. `aoe sandbox doctor` lists the build steps and whether each image is built. AoE does not delete old `aoe-sandbox:<base>-<layers>` images; remove them with your container runtime.
+
 ## Custom Docker Images
 
 Extend either image for project dependencies:

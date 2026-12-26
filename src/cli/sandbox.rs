@@ -7,7 +7,9 @@ use clap::{Args, Subcommand};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 use crate::migrations::progress::format_bytes;
-use crate::session::config::container_config::{sandbox_login_status, SandboxLoginStatus};
+use crate::session::config::container_config::{
+    declared_sandbox_layers, sandbox_login_status, SandboxLoginStatus,
+};
 use crate::session::config::SharedCredentialMode;
 use crate::session::sandbox_login::code::LoginCode;
 use crate::session::sandbox_login::helper::{LoginError, LoginHelper};
@@ -28,6 +30,9 @@ pub enum SandboxCommands {
     /// launches (`agent_command_override`, else `custom_agents`, else the built-in).
     /// Only agents that declare a sandbox login have one; today that is Claude.
     Login(LoginArgs),
+    /// Show what plugins add to the sandbox image: the plugin, the build steps, the
+    /// image tag and whether it is built. Pulls and builds nothing.
+    Doctor,
 }
 
 #[derive(Args)]
@@ -65,6 +70,56 @@ pub async fn run(profile: &str, command: SandboxCommands) -> Result<()> {
     match command {
         SandboxCommands::Reclaim(args) => run_reclaim(args),
         SandboxCommands::Login(args) => run_sandbox_login(profile, args).await,
+        SandboxCommands::Doctor => {
+            run_doctor(profile);
+            Ok(())
+        }
+    }
+}
+
+fn run_doctor(profile: &str) {
+    use crate::containers::{error::DockerError, RuntimeKind};
+
+    let config = crate::session::config::profile_config::resolve_config_or_warn(profile);
+    let runtime = crate::containers::get_container_runtime();
+    let base = config.sandbox.effective_image();
+    println!("Base image: {base}");
+    let registry = crate::plugin::registry();
+    let mut declared = false;
+    for plugin in registry.active() {
+        for entry in &plugin.manifest.agent_integrations {
+            let layers = &entry.sandbox_layers;
+            if layers.is_empty() {
+                continue;
+            }
+            declared = true;
+            println!("\n{} (plugin {})", entry.tool, plugin.id());
+            for line in layers
+                .iter()
+                .flat_map(crate::plugin::agent_integration::sandbox_layer_lines)
+            {
+                println!("{line}");
+            }
+            let used = declared_sandbox_layers(&entry.tool, None, &config.session) == *layers;
+            let status = if !used {
+                "not used: another agent or command provides this tool".to_string()
+            } else if runtime.kind == RuntimeKind::AppleContainer {
+                "not built: Apple Container can't build it, sandboxes use the base image".into()
+            } else {
+                match runtime.layered_image_status(&base, layers) {
+                    Ok((tag, true)) => format!("{tag} (built)"),
+                    Ok((tag, false)) => format!("{tag} (built on the next sandbox start)"),
+                    Err(DockerError::ImageNotFound(_)) => {
+                        "not built: the base image is not on this host yet".into()
+                    }
+                    Err(error) => format!("unknown: {error}"),
+                }
+            };
+            println!("  image: {status}");
+        }
+    }
+    if !declared {
+        println!("No active plugin adds to the sandbox image.");
     }
 }
 

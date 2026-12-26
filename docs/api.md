@@ -1064,6 +1064,11 @@ A failed creation is cached under its key, so resend with a new
 `idempotency_key` to retry or to skip. Plugin and CityHall creations ignore
 `skip_on_create`.
 
+A sandboxed session whose [plugin image layers](plugin-api.md#sandbox-image-layers-api-75)
+could not be built runs on its base image, and its row carries
+`sandbox_image_error`: `build_failed`, `build_timed_out` or `unsupported_runtime`
+(Apple Container). The next container that is created with the layers clears it.
+
 `POST /api/sessions/creation-trust` reviews `{path, profile?, scratch?}` without
 granting trust or provisioning a session. It returns merged and repository-only
 hooks, MCP summaries with environment/header names but not their values,
