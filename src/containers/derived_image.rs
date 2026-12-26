@@ -151,6 +151,23 @@ impl ImageBuilder for RuntimeBuilder<'_> {
 }
 
 impl RuntimeBuilder<'_> {
+    /// Docker's builder that sees this host's images, named after the current context. Another
+    /// one the user selected may keep its own image store, without the pinned base.
+    fn context_builder(&self) -> Option<String> {
+        if self.runtime.kind != RuntimeKind::Docker {
+            return None;
+        }
+        let base = self.runtime.base;
+        let mut cmd = base.command();
+        cmd.args(["context", "show"]);
+        let output = base
+            .probe_output_until_cancelled(&mut cmd, self.cancel)
+            .ok()
+            .filter(|output| output.status.success())?;
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        (!name.is_empty()).then_some(name)
+    }
+
     fn run_build(
         &self,
         tag: &str,
@@ -178,6 +195,9 @@ impl RuntimeBuilder<'_> {
         };
         let mut cmd = base.command();
         cmd.args(["build", "-t", tag, "-"]).stdin(stdin);
+        if let Some(builder) = self.context_builder() {
+            cmd.env("BUILDX_BUILDER", builder);
+        }
         tracing::info!(target: "containers.image", runtime = %base.name, %tag, "building sandbox image layers");
         let output = match crate::process::run_until_cancelled_process_group_keeping_tail(
             &mut cmd,

@@ -625,6 +625,8 @@ fn declared_image_layers_build_on_each_runtime() {
     let mut podman_conf = tempfile::NamedTempFile::new().unwrap();
     writeln!(podman_conf, "[engine]\ncgroup_manager = \"cgroupfs\"").unwrap();
     let _podman = EnvOverride::set("CONTAINERS_CONF_OVERRIDE", podman_conf.path());
+    // The user's selected builder may not see this host's images, so the build must not use it.
+    let _docker = EnvOverride::set("BUILDX_BUILDER", "aoe-no-such-builder");
     let cancel = tokio_util::sync::CancellationToken::new();
     for name in [ContainerRuntimeName::Docker, ContainerRuntimeName::Podman] {
         let runtime = ContainerRuntime::from(name);
