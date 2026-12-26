@@ -85,20 +85,6 @@ pub fn scan_sessions_in_checked(config_dir: &Path) -> std::io::Result<Vec<Claude
     Ok(out)
 }
 
-/// Retain sessions whose recorded `cwd` is at or under one of `roots`.
-pub fn sessions_under_paths(
-    sessions: Vec<ClaudeSessionSummary>,
-    roots: &[PathBuf],
-) -> Vec<ClaudeSessionSummary> {
-    sessions
-        .into_iter()
-        .filter(|s| {
-            let cwd = Path::new(&s.cwd);
-            roots.iter().any(|r| cwd.starts_with(r))
-        })
-        .collect()
-}
-
 impl From<ClaudeSessionSummary> for crate::session::import::ImportableSession {
     fn from(s: ClaudeSessionSummary) -> Self {
         let updated_at = (s.last_modified_ms > 0)

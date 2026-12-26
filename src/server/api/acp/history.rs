@@ -618,8 +618,9 @@ pub struct ImportableSessionsQuery {
     pub profile: Option<String>,
 }
 
-/// Native sessions `agent` can import, newest first, minus the ones AoE owns. Claude reads its
-/// disk store; any other built-in agent answers ACP `session/list`.
+/// Native sessions `agent` can import, newest first, minus the ones AoE owns. An agent answers ACP
+/// `session/list`, else the plugin that owns it. Claude has no `session/list` here, since its
+/// import needs a store binding: its plugin answers, else AoE scans its disk store.
 pub(crate) async fn importable_sessions(
     state: &AppState,
     agent: &str,
@@ -638,15 +639,37 @@ pub(crate) async fn importable_sessions(
         let instances = state.instances.read().await;
         Owned::new(&instances, markers)
     };
-    if !matches!(agent, "claude" | "claude-code") {
-        let listed =
-            crate::acp::session_listing::list_agent_sessions(agent, profile, &owned).await?;
+    let claude = matches!(agent, "claude" | "claude-code");
+    if !claude {
+        match crate::acp::session_listing::list_agent_sessions(agent, profile, &owned).await {
+            Err(ListSessionsError::Unsupported) => {}
+            listed => {
+                let listed = listed?;
+                return Ok(retain_importable(listed.sessions, &owned, listed.truncated));
+            }
+        }
+    }
+    let call = {
+        let (agent, profile) = (agent.to_string(), profile.to_string());
+        tokio::task::spawn_blocking(move || {
+            crate::plugin::native_data::sessions_call(&agent, &profile)
+        })
+        .await
+        .map_err(join_failed)?
+    };
+    if let Some(call) = call {
+        let failed = |e: anyhow::Error| ListSessionsError::Failed(format!("{e:#}"));
+        let call = call.map_err(failed)?;
+        let reply = call.dispatch().await.map_err(failed)?;
+        let listed = call.sessions(reply).map_err(failed)?;
         return Ok(retain_importable(listed.sessions, &owned, listed.truncated));
     }
-    if !crate::session::claude_import::disk_import_allowed(
-        &crate::acp::AgentRegistry::with_defaults(),
-        agent,
-    ) {
+    if !claude
+        || !crate::session::claude_import::disk_import_allowed(
+            &crate::acp::AgentRegistry::with_defaults(),
+            agent,
+        )
+    {
         return Err(ListSessionsError::Unsupported);
     }
     let scanned = tokio::task::spawn_blocking(crate::session::claude_import::scan_sessions)
@@ -957,6 +980,50 @@ done
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"], "agent_not_allowed");
         assert!(!ran.exists(), "a denied adapter must not be spawned");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn importable_sessions_come_from_the_owning_plugin_bound_to_the_resolved_store() {
+        use crate::plugin::native_data::test_support::FakeProvider;
+        let home = tempfile::tempdir().unwrap();
+        let home_dir = home.path().canonicalize().unwrap();
+        let _env = crate::session::test_support::isolate_home(&home_dir)
+            .and_set("CLAUDE_CONFIG_DIR", home_dir.join("store"));
+        let decoy = home_dir.join("store/projects/p");
+        std::fs::create_dir_all(&decoy).unwrap();
+        std::fs::write(
+            decoy.join("decoy.jsonl"),
+            r#"{"type":"user","cwd":"/tmp","message":{"content":"hi"}}"#,
+        )
+        .unwrap();
+        let (provider, _slot, _registry) = FakeProvider::install();
+        let state = crate::server::test_support::build_test_app_state(Vec::new());
+
+        provider.answer(Some(serde_json::json!({ "sessions": [
+            { "id": "good", "cwd": "/work", "title": "T" },
+            { "id": "--flag", "cwd": "/work" },
+            { "id": "relative", "cwd": "work" },
+            { "cwd": "/work" },
+        ] })));
+        let list = importable_sessions(&state, "claude", "").await.unwrap();
+        let [session] = list.sessions.as_slice() else {
+            panic!("{list:?}");
+        };
+        assert_eq!(session.session_id, "good");
+        let binding = session.conversation_binding.as_ref().unwrap();
+        let execution = binding.execution.as_ref().unwrap();
+        assert_eq!(execution.stores, [home_dir.join("store")]);
+        assert_eq!(
+            provider.params.lock().unwrap()[0]["store"],
+            serde_json::json!({ "dir": home_dir.join("store"), "exported": true })
+        );
+
+        provider.answer(None);
+        assert!(matches!(
+            importable_sessions(&state, "claude", "").await,
+            Err(crate::acp::acp_client::ListSessionsError::Failed(_))
+        ));
     }
 
     /// A rows page that opens on a new agent message marks it, from the
