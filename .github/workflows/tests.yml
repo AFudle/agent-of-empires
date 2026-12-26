@@ -77,8 +77,7 @@ jobs:
       # A missing required tool (tmux, node, jq, python3, curl, perl, ACP shim)
       # fails its test instead of skipping it. Every leg installs or provides
       # the first four below; the ACP shim deps are only probed by the
-      # integration tests that core-rest runs. Docker and podman come with the
-      # runner image and are probed by web-e2e.
+      # integration tests that core-rest runs.
       AOE_REQUIRE_TOOLS: '1'
     strategy:
       fail-fast: false
