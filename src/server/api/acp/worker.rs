@@ -1227,7 +1227,7 @@ async fn stop_acp_worker_inner(
 pub struct AcpAgentInfo {
     pub name: String,
     pub display_name: String,
-    /// Other ids, such as its tool, that the Daemon's agent picker resolves to this one.
+    /// Other ids, such as its tool, whose launch runs this agent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
     pub description: String,
@@ -1296,8 +1296,13 @@ fn session_aliases(
     session: &crate::session::config::SessionConfig,
     id: &str,
 ) -> Vec<String> {
-    use crate::acp::agent_registry::pick_own_acp_agent_name;
-    let Some(row) = registry.agents.get(id) else {
+    let runs_this = |name: &str| {
+        registry
+            .launched_row(name, session)
+            .is_some_and(|row| row.id == id)
+    };
+    // The user's own command for the id takes the row's place.
+    let Some(row) = registry.agents.get(id).filter(|_| runs_this(id)) else {
         return Vec::new();
     };
     let tool = row.paired_tool.as_deref();
@@ -1308,10 +1313,7 @@ fn session_aliases(
         .map(String::as_str)
         .chain(tool)
         .chain(legacy)
-        .filter(|name| *name != id)
-        .filter(|name| {
-            pick_own_acp_agent_name(registry, session, name, None).as_deref() == Some(id)
-        })
+        .filter(|name| *name != id && runs_this(name))
         .map(str::to_string)
         .collect();
     aliases.sort();
@@ -1927,10 +1929,10 @@ mod tests {
             assert!(!entry(&session, id).aliases.iter().any(|a| a == other));
         }
 
-        session
-            .agent_acp_cmd
-            .insert("zeta".into(), "my-zeta acp".into());
-        assert!(entry(&session, "zeta-acp").aliases.is_empty());
+        for name in ["zeta", "zeta-acp"] {
+            session.agent_acp_cmd = [(name.to_string(), "my-zeta acp".to_string())].into();
+            assert!(entry(&session, "zeta-acp").aliases.is_empty(), "{name}");
+        }
     }
 
     #[tokio::test]
