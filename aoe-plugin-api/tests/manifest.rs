@@ -2548,3 +2548,33 @@ fn sandbox_mounts_are_plain_paths_and_named_seeds_from_api_54() {
         );
     }
 }
+
+#[test]
+fn sandbox_layers_cannot_inject_build_instructions_and_need_api_75() {
+    let body = |layer: &str| {
+        format!(
+            "[[agent_integrations]]\ntool = \"session-agent\"\ncommand = \"session-agent\"\n\
+             [[agent_integrations.sandbox_layers]]\n{layer}\n"
+        )
+    };
+    let valid = body("run = [[\"sh\", \"-c\", \"a | b\"]]\nenv = { PATH = \"/opt/bin:${PATH}\" }");
+    assert_eq!(
+        parse(75, &valid).agent_integrations[0].sandbox_layers.len(),
+        1
+    );
+    let gated = "sandbox_layers requires api_version >= 75";
+    assert!(invalid(74, &valid).iter().any(|m| m.contains(gated)));
+
+    for (bad, want) in [
+        ("", "must hold run or env"),
+        ("run = [[]]", "run[0] must be"),
+        ("run = [[\"sh\", \"a\\nUSER x\"]]", "run[0] must be"),
+        ("env = { \"A B\" = \"x\" }", "env[\"A B\"]"),
+        ("env = { A = \"x\\nRUN y\" }", "env[\"A\"]"),
+        ("env = { A = 'x\" B=\"y' }", "env[\"A\"]"),
+        ("env = { A = 'x\\' }", "env[\"A\"]"),
+    ] {
+        let errors = invalid(75, &body(bad));
+        assert!(errors.iter().any(|m| m.contains(want)), "{bad}: {errors:?}");
+    }
+}

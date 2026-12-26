@@ -1191,6 +1191,11 @@ export interface PluginAgentSandboxMount {
   home_seed_files?: { name: string; seed: string }[];
 }
 
+export interface PluginAgentSandboxLayer {
+  run?: string[][];
+  env?: Record<string, string>;
+}
+
 export interface PluginAgentIntegration {
   tool: string;
   acp?: PluginAcpDeclaration;
@@ -1202,6 +1207,7 @@ export interface PluginAgentIntegration {
   profile?: PluginAgentProfile;
   reply_fallback?: { allow: PluginAgentKey[]; deny: PluginAgentKey[]; allow_always?: PluginAgentKey[] };
   sandbox_mounts?: PluginAgentSandboxMount[];
+  sandbox_layers?: PluginAgentSandboxLayer[];
 }
 
 /** Structured disclosure for a capability-expanding plugin update, mirroring the
