@@ -425,6 +425,8 @@ env = { PATH = "/root/.local/bin:${PATH}" }
 
 AoE builds the image with the user's Docker or Podman when a sandbox of that tool is created, and tags it `aoe-sandbox:<base image ID>-<layers hash>`. Later sandboxes reuse it until the base image or the layers change. Existing containers are not rebuilt.
 
+Layers follow the same rule as `sandbox_mounts`: with a `session.agent_command_override` for the tool, or a session command other than the declared one, the sandbox gets no layers and the Session shows no error. `aoe sandbox doctor` reports the override as not used, but does not check the commands of single sessions.
+
 If a build fails or takes longer than 10 minutes, the sandbox starts on the base image, and the Session shows why in the TUI and the web dashboard. The build output is in the AoE log. Apple Container builds no layers, so it always uses the base image. Stopping or cancelling ends the build only during session creation, a structured view start, restart or automatic resume, or a sandbox login. Other starts, such as a view, agent or provider switch or the container terminal, leave it running.
 
 The install and update consent prompt lists every command line and variable. `aoe sandbox doctor` shows them with the image tag and whether it is built.
