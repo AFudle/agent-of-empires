@@ -213,7 +213,7 @@ pub async fn resolve_mcp_conflict(
         .unwrap_or_else(|e| Some(Err(e.into())));
     let provider = native_data::read_mcp(call).await;
     if let Some(Err(e)) = &provider {
-        tracing::warn!(target: "acp.mcp", %agent, error = format!("{e:#}"), "reading native MCP servers failed");
+        tracing::warn!(target: "acp.mcp", %agent, error = %format_args!("{e:#}"), "reading native MCP servers failed");
     }
     let result = state
         .blocking_on_served_profile(move |profile| {

@@ -2260,7 +2260,6 @@ mod tests {
         assert!(raw.contains("hunter2"));
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     #[serial_test::serial]
     async fn native_mcp_provider_call_is_for_the_local_owner_only() {
@@ -2285,6 +2284,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     #[serial_test::serial]
     async fn provider_call_endpoint_serves_only_active_declared_calls() {

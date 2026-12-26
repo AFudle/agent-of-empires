@@ -976,7 +976,7 @@ Two names are reserved for the plugin that owns an agent through `[[agent_integr
 | `sessions.list_native` | `{ agent, store }` | `{ sessions: [{ id, cwd, title?, updated_at? }], truncated? }`. `cwd` is absolute, `updated_at` RFC 3339. Fills the session import list when the agent cannot answer ACP `session/list`. |
 | `mcp.list_native` | `{ agent, cwd, store }`, `cwd` a string or `null` | `{ servers, disabled?, skipped? }`. `servers` maps each name to a standard `.mcp.json` entry. Names in `disabled` stay in `servers`; `skipped` names entries you could not read. |
 
-`store` is `{ dir, exported }`. `exported` is `false` when the agent runs on its default store with the variable unset, in which case Claude reads `~/.claude.json` instead of `<dir>/.claude.json`. AoE resolves the store, so a call for an agent whose store it does not know fails.
+`store` is `{ dir, exported }`. `exported` is `false` when the agent runs on its default store with the variable unset, in which case Claude reads `.claude.json` in the parent of `dir` instead of `<dir>/.claude.json`; do not assume `~`, since a session can override `HOME`. AoE resolves the store, so a call for an agent whose store it does not know fails. `servers` must not vary with `cwd`, only `disabled` may, because drift detection keeps one snapshot per agent.
 
 Once you declare a call, AoE no longer uses its own reader for that agent. When the call fails, the import list shows the error, a session starts without the agent's own MCP servers and with a notice, and the MCP manager pauses drift detection. Report a failed read as an error, never as an empty list.
 
