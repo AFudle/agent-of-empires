@@ -535,11 +535,41 @@ impl AgentRegistry {
         name: &'a str,
         session: &crate::session::config::SessionConfig,
     ) -> &'a str {
-        self.launched_row(name, session)
-            .filter(|row| row.answers_to(name) || row.paired_tool.as_deref() == Some(name))
-            .map(|row| row.display_name.as_str())
-            .or_else(|| display_name_for(name))
-            .unwrap_or(name)
+        if let Some(row) = self.builtin_row(name) {
+            return &row.display_name;
+        }
+        let own = session.agent_acp_cmd.contains_key(name)
+            || self
+                .inherited_base(name, &session.agent_detect_as)
+                .is_some();
+        match self.resolved(name) {
+            Some(row) if !own => &row.display_name,
+            _ => name,
+        }
+    }
+
+    /// [`Self::display_name`] of each of `names`, with the id added where two share one, as
+    /// `claude` and its legacy alias `claude-code` do.
+    pub fn distinct_display_names(
+        &self,
+        names: &[&str],
+        session: &crate::session::config::SessionConfig,
+    ) -> Vec<String> {
+        let shown: Vec<&str> = names
+            .iter()
+            .map(|name| self.display_name(name, session))
+            .collect();
+        names
+            .iter()
+            .zip(&shown)
+            .map(|(name, label)| {
+                if shown.iter().filter(|other| *other == label).count() > 1 {
+                    format!("{label} ({name})")
+                } else {
+                    (*label).to_string()
+                }
+            })
+            .collect()
     }
 
     /// Entries sorted by name.
@@ -1226,6 +1256,10 @@ mod tests {
             assert_eq!(registry.display_name(name, &session), shown, "{name}");
         }
         assert_eq!(registry.display_name("zeta-cli", &bare), "Acp");
+        assert_eq!(
+            registry.distinct_display_names(&["claude", "claude-code", "codex"], &bare),
+            ["Claude Code (claude)", "Claude Code (claude-code)", "Codex"]
+        );
         assert!(registry.resolve_spec("nope", &session).unwrap().is_none());
     }
 
@@ -1257,6 +1291,7 @@ mod tests {
                 assert_eq!(registry.for_tool(name).unwrap().id, "claude", "{name}");
                 let got = registry.resolve_spec(name, &session).unwrap().unwrap();
                 assert!(got.from_registry && got.proxy.is_some(), "{name}");
+                assert_eq!(registry.display_name(name, &session), "Acp", "{name}");
             }
         }
     }

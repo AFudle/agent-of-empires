@@ -213,7 +213,13 @@ pub fn attach_presets(
             .find(|(p, c, _)| p == provider_id && c == criterion)
             .map(|(_, _, preset)| preset)
     };
-    let base = default_preset(&resolve_config_or_warn(profile));
+    let config = resolve_config_or_warn(profile);
+    let base = default_preset(&config);
+    // A user's custom agent shadows a plugin tool of the same name.
+    let display_name = |agent: &str| match config.session.custom_agents.get(agent) {
+        Some(command) if !command.trim().is_empty() => agent.to_string(),
+        _ => crate::agents::labels_for(agent).map_or_else(|| agent.to_string(), |(name, _)| name),
+    };
     for provider in snapshot["providers"].as_array_mut().into_iter().flatten() {
         let provider_id = provider["id"].as_str().unwrap_or_default().to_string();
         for source in provider["sources"].as_array_mut().into_iter().flatten() {
@@ -245,6 +251,7 @@ pub fn attach_presets(
         };
         let mut start = json!({
             "agent": effective.agent,
+            "agent_display_name": display_name(&effective.agent),
             "view": effective.view,
             "worktree": effective.worktree,
             "sandbox": effective.sandbox,
@@ -466,6 +473,7 @@ mod tests {
 
         let start = &snapshot["items"][0]["start"];
         assert_eq!(start["agent"], json!("codex"));
+        assert_eq!(start["agent_display_name"], json!("Codex"));
         assert_eq!(
             prepare("default", &published, None, None).unwrap()["tool"],
             start["agent"]

@@ -248,10 +248,13 @@ async fn capabilities_get(profile: &str) -> Result<Value, DispatchError> {
         }
     }
     ids.sort();
+    let names: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let names = registry.distinct_display_names(&names, session);
 
     let agents = ids
         .into_iter()
-        .map(|id| {
+        .zip(names)
+        .map(|(id, display_name)| {
             let entry = catalog.agents.get(&id);
             let (catalog_status, catalog_updated_at) = match entry {
                 Some(e) => (CatalogStatus::Discovered, Some(e.updated_at.clone())),
@@ -304,7 +307,7 @@ async fn capabilities_get(profile: &str) -> Result<Value, DispatchError> {
                 .unwrap_or_default();
             thinking.sort_by(|a, b| a.id.cmp(&b.id));
             AcpAgentCapability {
-                display_name: registry.display_name(&id, session).to_string(),
+                display_name,
                 id,
                 catalog_status,
                 catalog_updated_at,

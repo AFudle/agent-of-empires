@@ -160,24 +160,12 @@ async fn acp_agent_options(state: &AppState) -> Vec<SelectOption> {
 
     opts.sort_by(|a, b| a.value.cmp(&b.value));
     opts.dedup_by(|a, b| a.value == b.value);
-    label_agent_options(&mut opts, |id| {
-        registry.display_name(id, &session).to_string()
-    });
-    opts
-}
-
-/// Label each option by its Agent's name, adding the id where two share one (`claude` and its
-/// legacy alias `claude-code`).
-fn label_agent_options(opts: &mut [SelectOption], name: impl Fn(&str) -> String) {
-    let names: Vec<String> = opts.iter().map(|opt| name(&opt.value)).collect();
-    for (opt, name) in opts.iter_mut().zip(&names) {
-        let shared = names.iter().filter(|other| *other == name).count() > 1;
-        opt.label = if shared {
-            format!("{name} ({})", opt.value)
-        } else {
-            name.clone()
-        };
+    let ids: Vec<&str> = opts.iter().map(|opt| opt.value.as_str()).collect();
+    let labels = registry.distinct_display_names(&ids, &session);
+    for (opt, label) in opts.iter_mut().zip(labels) {
+        opt.label = label;
     }
+    opts
 }
 
 #[derive(Clone, Copy)]
@@ -286,23 +274,6 @@ mod tests {
     use super::*;
     use crate::session::Instance;
 
-    #[test]
-    fn agents_sharing_a_name_are_told_apart_by_id() {
-        let mut opts = ["claude", "claude-code", "codex"].map(|id| SelectOption::new(id, id));
-        label_agent_options(&mut opts, |id| {
-            if id == "codex" {
-                "Codex"
-            } else {
-                "Claude Code"
-            }
-            .to_string()
-        });
-        assert_eq!(
-            opts.map(|opt| opt.label),
-            ["Claude Code (claude)", "Claude Code (claude-code)", "Codex"]
-        );
-    }
-
     #[tokio::test]
     #[serial_test::serial]
     async fn resolves_agents_models_and_groups() {
@@ -319,6 +290,10 @@ mod tests {
             .expect("agents");
         let registry = crate::acp::AgentRegistry::with_defaults();
         assert!(agents.iter().all(|o| registry.get(&o.value).is_some()));
+        let session = crate::session::config::SessionConfig::default();
+        assert!(agents.iter().all(|o| o
+            .label
+            .starts_with(registry.display_name(&o.value, &session))));
 
         // Models with no selected agent: empty (nothing to resolve yet).
         let models = resolve_option_source(&state, OptionSource::AcpModels, &[])

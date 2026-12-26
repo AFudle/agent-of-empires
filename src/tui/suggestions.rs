@@ -2353,10 +2353,9 @@ impl SuggestionsFeed {
     /// "Starts with Claude Code · Structured · worktree", from what Start will create.
     fn preset_line(&self, item: &Item) -> Option<String> {
         let start = item.start.as_ref()?;
-        let agent = crate::agents::labels_for(&start.agent)
-            .map_or_else(|| start.agent.clone(), |(name, _)| name);
+        let agent = start.agent_display_name.as_ref().unwrap_or(&start.agent);
         let mut parts = vec![
-            plain_line(&agent),
+            plain_line(agent),
             if start.view == "structured" {
                 "Structured"
             } else {
@@ -3517,6 +3516,7 @@ mod tests {
         let mut resolved = item("a", Some("repo"), false);
         resolved.start = Some(crate::daemon::suggestions::ItemStart {
             agent: "claude".into(),
+            agent_display_name: None,
             view: "terminal".into(),
             worktree: false,
             sandbox: false,
