@@ -1454,6 +1454,12 @@ async fn list(profile: &str, profile_explicit: bool, args: McpListArgs) -> Resul
         .await
         .map_err(|e| format!("{e:#}"));
     let provider = provided_servers(&agent, Some(&profile), &cwd).await;
+    if let Some(Err(e)) = &provider {
+        eprintln!(
+            "warning: {agent}'s own MCP servers are not listed: {}",
+            printable(&format!("{e:#}"))
+        );
+    }
     let provider = provider.as_ref();
     let view = match &toggles {
         Ok(list) => {
