@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::error::{sanitize_stderr, DockerError, Result};
 use super::runtime::{ContainerRuntime, RuntimeKind};
+use super::runtime_base::RuntimeBase;
 
 const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How much build output reaches the log.
@@ -135,8 +136,17 @@ impl ImageBuilder for RuntimeBuilder<'_> {
         if output.status.success() && self.exists_locally(tag) {
             return Ok(None);
         }
+        // The build's stderr carries the RUN steps' output, so only a probe can blame the runtime.
+        let mut probe = base.command();
+        probe.args(base.daemon_check_args);
+        let probe_failure = match base.probe_output_until_cancelled(&mut probe, self.cancel) {
+            Ok(probe) if probe.status.success() => None,
+            Ok(probe) => Some(String::from_utf8_lossy(&probe.stderr).into_owned()),
+            Err(error @ DockerError::Cancelled(_)) => return Err(error),
+            Err(_) => Some(String::new()),
+        };
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if let Some(error) = build_abort(base.pull_socket_error(&stderr), &stderr) {
+        if let Some(error) = build_abort(&base, probe_failure.as_deref(), &stderr) {
             return Err(error);
         }
         tracing::warn!(
@@ -153,18 +163,27 @@ impl ImageBuilder for RuntimeBuilder<'_> {
 }
 
 /// A failure of the host rather than of the layers: the base image would hit it too.
-fn build_abort(socket: Option<DockerError>, stderr: &str) -> Option<DockerError> {
-    socket.or_else(|| {
-        stderr
-            .to_lowercase()
-            .contains("no space left on device")
-            .then(|| {
-                DockerError::IoError(std::io::Error::new(
-                    std::io::ErrorKind::StorageFull,
-                    "no space left on device while building the sandbox image",
-                ))
-            })
-    })
+/// `probe_failure` is the stderr of a failed daemon check.
+fn build_abort(
+    base: &RuntimeBase,
+    probe_failure: Option<&str>,
+    build_stderr: &str,
+) -> Option<DockerError> {
+    if let Some(probe) = probe_failure {
+        return Some(
+            base.pull_socket_error(probe)
+                .unwrap_or(DockerError::DaemonNotRunning),
+        );
+    }
+    build_stderr
+        .to_lowercase()
+        .contains("no space left on device")
+        .then(|| {
+            DockerError::IoError(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "no space left on device while building the sandbox image",
+            ))
+        })
 }
 
 fn tail(output: &[u8]) -> String {
@@ -280,8 +299,19 @@ mod tests {
         );
         let cancelled = fake(|| Err(DockerError::Cancelled("build".into())));
         assert!(ensure_layered(&cancelled, "base", &layers()).is_err());
-        assert!(build_abort(None, "write /x: No space left on device").is_some());
-        assert!(build_abort(None, "curl: (6) could not resolve host").is_none());
+        let docker = RuntimeBase::DOCKER;
+        let abort = |probe, build| build_abort(&docker, probe, build);
+        assert!(abort(None, "write /x: No space left on device").is_some());
+        assert!(abort(None, "permission denied: /run/app.sock socket").is_none());
+        assert!(matches!(
+            abort(Some(""), "curl: (6) could not resolve host"),
+            Some(DockerError::DaemonNotRunning)
+        ));
+        let denied = "permission denied while trying to connect to the Docker daemon socket";
+        assert!(matches!(
+            abort(Some(denied), ""),
+            Some(DockerError::PermissionDenied)
+        ));
     }
 
     #[test]
