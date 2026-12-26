@@ -197,9 +197,14 @@ struct ViewSetup {
 /// One-shot daemon reads the view wants at open but must not block on. A failed
 /// fetch degrades to the fallback header or a disabled reminder, never to a
 /// startup error.
-pub(crate) struct ViewSideInfo {
+pub(crate) enum ViewSideInfo {
+    /// Sent on its own, so a slow agent list holds nothing else back.
+    AgentNames(std::collections::HashMap<String, String>),
+    View(ViewReads),
+}
+
+pub(crate) struct ViewReads {
     session: Result<crate::acp::session_paths::SessionViewInfo, String>,
-    agent_names: std::collections::HashMap<String, String>,
     compaction_reminder: Option<u8>,
     notice_policy: crate::session::config::NoticePolicy,
     show_message_times: bool,
@@ -227,20 +232,30 @@ async fn setup_view(endpoint: DaemonEndpoint, session_id: &str) -> Result<ViewSe
     // is scroll, not a focus switch.
     state.focus = Focus::Composer;
 
-    let (session_info_tx, session_info_rx) = tokio::sync::mpsc::channel(1);
+    let (session_info_tx, session_info_rx) = tokio::sync::mpsc::channel(2);
+    {
+        let http = state.http.clone();
+        let session_id = state.session_id.clone();
+        let session_info_tx = session_info_tx.clone();
+        tokio::spawn(async move {
+            match http.agent_display_names(&session_id).await {
+                Ok(names) => {
+                    let _ = session_info_tx.send(ViewSideInfo::AgentNames(names)).await;
+                }
+                Err(e) => {
+                    tracing::warn!(target: "acp.tui", "agent name fetch failed; showing built-in names and ids: {e}");
+                }
+            }
+        });
+    }
     {
         let http = state.http.clone();
         let session_id = state.session_id.clone();
         tokio::spawn(async move {
-            let (session, agent_names) = tokio::join!(
-                http.session_view_info(&session_id),
-                http.agent_display_names(&session_id)
-            );
-            let session = session.map_err(|e| e.to_string());
-            let agent_names = agent_names.unwrap_or_else(|e| {
-                tracing::warn!(target: "acp.tui", "agent name fetch failed; showing built-in names and ids: {e}");
-                Default::default()
-            });
+            let session = http
+                .session_view_info(&session_id)
+                .await
+                .map_err(|e| e.to_string());
             let compaction_reminder = match http.compaction_reminder().await {
                 Ok(pct) => pct,
                 Err(e) => {
@@ -270,14 +285,13 @@ async fn setup_view(endpoint: DaemonEndpoint, session_id: &str) -> Result<ViewSe
                 }
             };
             let _ = session_info_tx
-                .send(ViewSideInfo {
+                .send(ViewSideInfo::View(ViewReads {
                     session,
-                    agent_names,
                     compaction_reminder,
                     notice_policy,
                     show_message_times,
                     queued,
-                })
+                }))
                 .await;
         });
     }
@@ -495,7 +509,16 @@ fn apply_session_info(
 /// Fold the one-shot side-channel payload into the view. Shared by the
 /// full-screen loop and the embedded preview.
 pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInfo) {
-    state.agent_names = side.agent_names;
+    let side = match side {
+        ViewSideInfo::AgentNames(names) => {
+            // The session's own name wins, whichever arrives first.
+            for (id, name) in names {
+                state.agent_names.entry(id).or_insert(name);
+            }
+            return;
+        }
+        ViewSideInfo::View(reads) => reads,
+    };
     state.compaction_reminder_percent = side.compaction_reminder;
     state.notice_policy = side.notice_policy;
     state.set_message_times(side.show_message_times);
