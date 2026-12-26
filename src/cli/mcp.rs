@@ -1538,7 +1538,25 @@ pub(super) fn running_local_daemon(why: &str) -> Result<Option<crate::acp::clien
     }
 }
 
-/// The MCP servers the plugin that owns `agent` lists, or `None` when no plugin does.
+/// The plugin's reply, or `None` when the daemon's mode refuses provider calls and the
+/// caller must use aoe's own reader. A declared provider stays authoritative otherwise.
+pub(super) async fn ask_provider(
+    client: &crate::acp::client::HttpClient,
+    plugin_id: &str,
+    name: &str,
+    params: &serde_json::Value,
+) -> Result<Option<serde_json::Value>, HttpError> {
+    match client.call_plugin_provider(plugin_id, name, params).await {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error @ (HttpError::ReadOnly | HttpError::CityhallMode)) => {
+            eprintln!("note: {error}; reading without plugin {plugin_id}");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The MCP servers the plugin that owns `agent` lists, or `None` to use aoe's own reader.
 async fn provided_servers(
     agent: &str,
     profile: Option<&str>,
@@ -1547,13 +1565,13 @@ async fn provided_servers(
     let call = crate::plugin::native_data::surface_mcp_call(agent, profile, Some(cwd))?;
     let read = async {
         let call = call?;
-        let reply = local_daemon("this command reads this host's files")
-            .await?
-            .call_plugin_provider(&call.plugin_id, call.name, &call.params)
-            .await?;
-        call.servers(reply)
+        let client = local_daemon("this command reads this host's files").await?;
+        match ask_provider(&client, &call.plugin_id, call.name, &call.params).await? {
+            Some(reply) => call.servers(reply).map(Some),
+            None => Ok(None),
+        }
     };
-    Some(read.await)
+    read.await.transpose()
 }
 
 async fn toggle_rows(
@@ -1860,6 +1878,41 @@ mod tests {
         )
         .unwrap()
         .edit
+    }
+
+    #[tokio::test]
+    async fn only_a_daemon_mode_refusal_falls_back_from_a_provider() {
+        use crate::daemon::{ApiErrorCode, DaemonEndpoint, Source};
+        use axum::{extract::Path, routing::post, Router};
+
+        let codes = [
+            (ApiErrorCode::ReadOnly, true),
+            (ApiErrorCode::CityhallMode, true),
+            (ApiErrorCode::LocalOwnerRequired, false),
+        ];
+        let app = Router::new().route(
+            "/api/plugins/acme.gate/provider-calls/{name}",
+            post(move |Path(name): Path<String>| async move {
+                let (code, _) = codes[name.parse::<usize>().unwrap()];
+                (code.status(), code.header())
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let endpoint = DaemonEndpoint::new(url, None, Source::Env);
+        let client = crate::acp::client::HttpClient::new(endpoint).unwrap();
+
+        for (name, (code, falls_back)) in codes.iter().enumerate() {
+            let asked =
+                ask_provider(&client, "acme.gate", &name.to_string(), &Default::default()).await;
+            assert_eq!(
+                matches!(asked, Ok(None)),
+                *falls_back,
+                "{code:?}: {asked:?}"
+            );
+        }
+        server.abort();
     }
 
     fn stdio_args(input: McpServerInput) -> Vec<String> {

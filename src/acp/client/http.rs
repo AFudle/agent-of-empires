@@ -155,6 +155,9 @@ pub enum HttpError {
     ApprovalGone,
     #[error("daemon is read-only (started with --read-only); request refused")]
     ReadOnly,
+    /// Only [`HttpClient::call_plugin_provider`] answers this; other calls keep `Server`.
+    #[error("daemon is in CityHall client mode; request refused")]
+    CityhallMode,
     #[error("local plugin directories and --dev require a verified local Daemon Unix socket peer; remote endpoints cannot read Client paths")]
     LocalPluginSourceRequired,
     #[error("plugin preview failed; check the source, manifest, host compatibility and GitHub access on the Daemon host{}", cause_suffix(.0))]
@@ -793,6 +796,11 @@ impl HttpClient {
             .execute(self.http.post(&url).json(params).timeout(transport))
             .await?;
         if !res.status().is_success() {
+            if crate::daemon::ApiErrorCode::from_headers(res.status(), res.headers(), false)
+                == Some(crate::daemon::ApiErrorCode::CityhallMode)
+            {
+                return Err(HttpError::CityhallMode);
+            }
             let error = status_error(&res, None, false);
             let code = match &error {
                 HttpError::Server { body, .. } if !body.is_empty() => Some(body.clone()),
