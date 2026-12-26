@@ -101,8 +101,8 @@ impl ImageBuilder for RuntimeBuilder<'_> {
         cmd.args(["image", "inspect", "--format", "{{.Id}}", image]);
         let output = base.probe_output_until_cancelled(&mut cmd, self.cancel)?;
         if !output.status.success() {
-            base.classify_probe_failure(&String::from_utf8_lossy(&output.stderr))?;
-            return Err(DockerError::ImageNotFound(image.to_owned()));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(image_probe_error(&base, image, &stderr));
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
@@ -159,6 +159,21 @@ impl ImageBuilder for RuntimeBuilder<'_> {
             "sandbox image build failed"
         );
         Ok(Some(SandboxImageError::BuildFailed))
+    }
+}
+
+fn image_probe_error(base: &RuntimeBase, image: &str, stderr: &str) -> DockerError {
+    let lower = stderr.to_lowercase();
+    // Docker's wording, then Podman's.
+    let absent = ["no such image", "image not known"]
+        .iter()
+        .any(|marker| lower.contains(marker));
+    match base.classify_probe_failure(stderr) {
+        Err(DockerError::InspectFailed(_)) if absent => {
+            DockerError::ImageNotFound(image.to_owned())
+        }
+        Err(error) => error,
+        Ok(_) => DockerError::ImageNotFound(image.to_owned()),
     }
 }
 
@@ -312,6 +327,22 @@ mod tests {
             abort(Some(denied), ""),
             Some(DockerError::PermissionDenied)
         ));
+    }
+
+    #[test]
+    fn a_missing_image_is_told_apart_from_a_failed_inspect() {
+        for (base, stderr) in [
+            (RuntimeBase::DOCKER, "Error: No such image: base"),
+            (RuntimeBase::PODMAN, "Error: base: image not known"),
+        ] {
+            assert!(
+                matches!(
+                    image_probe_error(&base, "base", stderr),
+                    DockerError::ImageNotFound(_)
+                ),
+                "{stderr}"
+            );
+        }
     }
 
     #[test]
