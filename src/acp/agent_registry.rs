@@ -659,8 +659,8 @@ pub(crate) fn pick_acp_agent_name_with_default(
     default_agent.to_string()
 }
 
-/// [`pick_acp_agent_name_with_default`] without the default agent: `None` when nothing
-/// configured or registered serves `tool`.
+/// [`pick_acp_agent_name`] without the default agent: `None` when nothing configured or
+/// registered serves `tool`.
 pub fn pick_own_acp_agent_name(
     registry: &AgentRegistry,
     session: &crate::session::config::SessionConfig,
