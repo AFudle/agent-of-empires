@@ -219,7 +219,7 @@ pub(super) fn run_tailscale_funnel_off(
     https_port: u16,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<(), String> {
-    let output = crate::process::run_until_cancelled_process_group(
+    let output = crate::process::run_owned_process_group(
         Command::new("tailscale")
             .args(crate::server::tunnel::funnel_off_args(https_port))
             .stdin(Stdio::null()),

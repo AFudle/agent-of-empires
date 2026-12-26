@@ -2152,7 +2152,7 @@ fn tailscale_funnel_cap_sync_with(
     if cancel.is_cancelled() {
         return FunnelCapability::TimedOut;
     }
-    let out = crate::process::run_until_cancelled_process_group(
+    let out = crate::process::run_owned_process_group(
         std::process::Command::new(program)
             .args(["status", "--json"])
             .stdin(std::process::Stdio::null()),

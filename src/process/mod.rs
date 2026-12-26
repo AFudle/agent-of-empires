@@ -1098,7 +1098,15 @@ fn wait_with_timeout_inner_with_clock(
 /// The caller keeps control of stdin; pipe it to null when the child might
 /// prompt (SSH passphrases, credential helpers).
 pub fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> std::io::Result<Option<Output>> {
-    run_with_timeout_inner(cmd, timeout, false, None, Retain::All(OUTPUT_LIMIT), None)
+    run_with_timeout_inner(
+        cmd,
+        timeout,
+        false,
+        false,
+        None,
+        Retain::All(OUTPUT_LIMIT),
+        None,
+    )
 }
 
 /// [`run_with_timeout`] for output that is only shown or logged: any amount is fine, and the
@@ -1107,7 +1115,7 @@ pub(crate) fn run_with_timeout_keeping_tail(
     cmd: &mut Command,
     timeout: Duration,
 ) -> std::io::Result<Option<Output>> {
-    run_with_timeout_inner(cmd, timeout, false, None, Retain::Tail, None)
+    run_with_timeout_inner(cmd, timeout, false, false, None, Retain::Tail, None)
 }
 
 /// [`run_with_timeout`] that also kills the child once `cancel` fires, returning `Ok(None)`.
@@ -1119,6 +1127,7 @@ pub fn run_until_cancelled(
     run_with_timeout_inner(
         cmd,
         timeout,
+        false,
         false,
         Some(cancel),
         Retain::All(OUTPUT_LIMIT),
@@ -1140,6 +1149,7 @@ pub fn run_with_timeout_process_group(
         cmd,
         timeout,
         cfg!(any(target_os = "linux", target_os = "macos")),
+        false,
         None,
         Retain::All(OUTPUT_LIMIT),
         None,
@@ -1168,8 +1178,9 @@ pub fn run_status_with_timeout_process_group(
     )
 }
 
-/// [`run_with_timeout_process_group`] that also kills the group once `cancel` fires.
-pub fn run_until_cancelled_process_group(
+/// [`run_with_timeout_process_group`] that also kills the group once `cancel` fires, and kills
+/// the members the leader left behind when it exits.
+pub fn run_owned_process_group(
     cmd: &mut Command,
     timeout: Duration,
     cancel: &CancellationToken,
@@ -1179,6 +1190,25 @@ pub fn run_until_cancelled_process_group(
         cmd,
         timeout,
         cfg!(any(target_os = "linux", target_os = "macos")),
+        true,
+        Some(cancel),
+        Retain::All(OUTPUT_LIMIT),
+        None,
+    )
+}
+
+/// [`run_with_timeout_process_group`] that also kills the group once `cancel` fires.
+pub(crate) fn run_until_cancelled_process_group(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> std::io::Result<Option<Output>> {
+    platform::configure_process_group(cmd);
+    run_with_timeout_inner(
+        cmd,
+        timeout,
+        cfg!(any(target_os = "linux", target_os = "macos")),
+        false,
         Some(cancel),
         Retain::All(OUTPUT_LIMIT),
         None,
@@ -1201,6 +1231,7 @@ pub(crate) fn run_until_cancelled_process_group_keeping_tail(
         cmd,
         timeout,
         cfg!(any(target_os = "linux", target_os = "macos")),
+        false,
         Some(cancel),
         Retain::Tail,
         on_output,
@@ -1333,6 +1364,7 @@ fn run_with_timeout_inner(
     cmd: &mut Command,
     timeout: Duration,
     kill_process_group: bool,
+    cleanup_on_exit: bool,
     cancel: Option<&CancellationToken>,
     retain: Retain,
     mut on_output: Option<&mut dyn FnMut(OutputStream, &[u8])>,
@@ -1364,7 +1396,7 @@ fn run_with_timeout_inner(
         &mut child,
         timeout,
         kill_process_group,
-        false,
+        cleanup_on_exit,
         Some(&kill),
         Instant::now,
         |pause| {
@@ -4592,6 +4624,7 @@ mod tests {
         let error = run_with_timeout_inner(
             &mut Command::new("yes"),
             Duration::from_secs(5),
+            false,
             false,
             None,
             Retain::All(4096),
