@@ -36,7 +36,8 @@ pub enum SkillCommands {
 
 impl SkillCommands {
     /// Writes go through the Daemon. List and view ask a local Daemon that
-    /// already runs, else read local files.
+    /// already runs, else read local files. With `-p` they always read local
+    /// files.
     pub fn writes(&self) -> bool {
         !matches!(self, Self::List(_) | Self::View(_))
     }
@@ -114,11 +115,13 @@ pub struct SkillSyncArgs {
     json: bool,
 }
 
-/// `profile` applies to a list or view that reads local files.
-pub async fn run(profile: &str, command: SkillCommands) -> Result<()> {
+/// `profile` applies to a list or view that reads local files. A `-p` one
+/// (`profile_explicit`) always does, since the Daemon answers for its own profile.
+pub async fn run(profile: &str, profile_explicit: bool, command: SkillCommands) -> Result<()> {
+    let local = profile_explicit && !profile.is_empty();
     match command {
-        SkillCommands::List(args) => list(profile, args).await,
-        SkillCommands::View(args) => view(profile, args).await,
+        SkillCommands::List(args) => list(profile, local, args).await,
+        SkillCommands::View(args) => view(profile, local, args).await,
         SkillCommands::Add(args) => add(args).await,
         SkillCommands::Edit(args) => edit(args).await,
         SkillCommands::Adopt(args) => adopt(args).await,
@@ -128,12 +131,15 @@ pub async fn run(profile: &str, command: SkillCommands) -> Result<()> {
 }
 
 /// The daemon whose answer matches what `adopt` would copy.
-fn reader() -> Result<Option<HttpClient>> {
+fn reader(local: bool) -> Result<Option<HttpClient>> {
+    if local {
+        return Ok(None);
+    }
     super::mcp::running_local_daemon("this command reads this host's files")
 }
 
-async fn list(profile: &str, args: SkillListArgs) -> Result<()> {
-    let (skills, roots): (Vec<DiscoveredSkill>, Value) = match reader()? {
+async fn list(profile: &str, local: bool, args: SkillListArgs) -> Result<()> {
+    let (skills, roots): (Vec<DiscoveredSkill>, Value) = match reader(local)? {
         Some(client) => {
             let mut reply = client.mutate(Method::GET, "/api/skills", None).await?;
             // Typed, so the endpoint's extra fields stay out of `--json`.
@@ -172,8 +178,8 @@ async fn list(profile: &str, args: SkillListArgs) -> Result<()> {
     Ok(())
 }
 
-async fn view(profile: &str, args: SkillViewArgs) -> Result<()> {
-    let skill: ReadSkill = match reader()? {
+async fn view(profile: &str, local: bool, args: SkillViewArgs) -> Result<()> {
+    let skill: ReadSkill = match reader(local)? {
         Some(client) => {
             let path = format!(
                 "/api/skills/{}/{}",

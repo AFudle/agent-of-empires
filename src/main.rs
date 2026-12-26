@@ -411,7 +411,8 @@ async fn run(
         // Reads need no migrations; writes go through the Daemon, which needs migrated data.
         Some(Commands::Skill { command }) if !command.writes() => {
             let profile = cli.profile.as_deref().unwrap_or_default();
-            return exit_zero(cli::skill::run(profile, command).await);
+            let explicit = read_source.explicit_profile.is_some();
+            return exit_zero(cli::skill::run(profile, explicit, command).await);
         }
         Some(Commands::Uninstall(args)) => return exit_zero(cli::uninstall::run(args).await),
         Some(Commands::Update(args)) => return exit_zero(cli::update::run(args).await),
@@ -537,7 +538,7 @@ async fn run(
             cli::project::run(&profile, profile_explicit, command).await
         }
         Some(Commands::Worktree { command }) => cli::worktree::run(&profile, command).await,
-        Some(Commands::Skill { command }) => cli::skill::run(&profile, command).await,
+        Some(Commands::Skill { command }) => cli::skill::run(&profile, false, command).await,
         Some(Commands::Cityhall { command }) => cli::cityhall::run(command).await,
         Some(Commands::Telemetry { command }) => {
             return exit_zero(cli::telemetry::run(command).await)
