@@ -145,9 +145,8 @@ impl ImageBuilder for RuntimeBuilder<'_> {
             Err(error @ DockerError::Cancelled(_)) => return Err(error),
             Err(_) => Some(String::new()),
         };
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if let Some(error) = build_abort(&base, probe_failure.as_deref(), &stderr) {
-            return Err(error);
+        if let Some(probe) = probe_failure {
+            return Err(build_abort(&base, &probe));
         }
         tracing::warn!(
             target: "containers.image",
@@ -177,28 +176,10 @@ fn image_probe_error(base: &RuntimeBase, image: &str, stderr: &str) -> DockerErr
     }
 }
 
-/// A failure of the host rather than of the layers: the base image would hit it too.
-/// `probe_failure` is the stderr of a failed daemon check.
-fn build_abort(
-    base: &RuntimeBase,
-    probe_failure: Option<&str>,
-    build_stderr: &str,
-) -> Option<DockerError> {
-    if let Some(probe) = probe_failure {
-        return Some(
-            base.pull_socket_error(probe)
-                .unwrap_or(DockerError::DaemonNotRunning),
-        );
-    }
-    build_stderr
-        .to_lowercase()
-        .contains("no space left on device")
-        .then(|| {
-            DockerError::IoError(std::io::Error::new(
-                std::io::ErrorKind::StorageFull,
-                "no space left on device while building the sandbox image",
-            ))
-        })
+/// The error of a build whose runtime no longer answers, from the failed daemon check.
+fn build_abort(base: &RuntimeBase, probe_stderr: &str) -> DockerError {
+    base.pull_socket_error(probe_stderr)
+        .unwrap_or(DockerError::DaemonNotRunning)
 }
 
 fn tail(output: &[u8]) -> String {
@@ -315,17 +296,14 @@ mod tests {
         let cancelled = fake(|| Err(DockerError::Cancelled("build".into())));
         assert!(ensure_layered(&cancelled, "base", &layers()).is_err());
         let docker = RuntimeBase::DOCKER;
-        let abort = |probe, build| build_abort(&docker, probe, build);
-        assert!(abort(None, "write /x: No space left on device").is_some());
-        assert!(abort(None, "permission denied: /run/app.sock socket").is_none());
         assert!(matches!(
-            abort(Some(""), "curl: (6) could not resolve host"),
-            Some(DockerError::DaemonNotRunning)
+            build_abort(&docker, ""),
+            DockerError::DaemonNotRunning
         ));
         let denied = "permission denied while trying to connect to the Docker daemon socket";
         assert!(matches!(
-            abort(Some(denied), ""),
-            Some(DockerError::PermissionDenied)
+            build_abort(&docker, denied),
+            DockerError::PermissionDenied
         ));
     }
 
