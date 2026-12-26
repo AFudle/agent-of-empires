@@ -41,7 +41,7 @@ fn native_name(agent: &str) -> &str {
         .unwrap_or(agent)
 }
 
-/// The active plugin that owns `agent`, when it declares `call`.
+/// The active plugin that owns `agent`, when it declares `call` and aoe knows the agent's store.
 fn declaring_owner(agent: &str, call: &str, session: &SessionConfig) -> Option<String> {
     let native = native_name(agent);
     if session.custom_agents.contains_key(native) {
@@ -67,6 +67,10 @@ fn declaring_owner(agent: &str, call: &str, session: &SessionConfig) -> Option<S
                 .iter()
                 .any(|c| c.name == call)
     });
+    if declares && store::declared_store(native).is_none() {
+        tracing::debug!(target: "plugin.host", plugin = %owner, call, "no known store; call ignored");
+        return None;
+    }
     declares.then_some(owner)
 }
 
@@ -310,8 +314,14 @@ pub mod test_support {
     impl FakeProvider {
         /// Installs a takeover of Claude that declares both calls.
         pub fn install() -> (Arc<Self>, SlotGuard, crate::plugin::TestRegistryGuard) {
+            Self::install_for("claude")
+        }
+
+        pub(super) fn install_for(
+            tool: &str,
+        ) -> (Arc<Self>, SlotGuard, crate::plugin::TestRegistryGuard) {
             let manifest = toml::from_str(
-                r#"
+                &r#"
 id = "aoe.takeover"
 name = "Takeover"
 version = "1.0.0"
@@ -325,7 +335,8 @@ command = "claude"
 name = "sessions.list_native"
 [[provider_calls]]
 name = "mcp.list_native"
-"#,
+"#
+                .replace("claude", tool),
             )
             .unwrap();
             let registry =
@@ -429,6 +440,18 @@ mod tests {
             names(&surface(home.path()).await.kept_on_removal),
             ["fs", "off"]
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_declaration_for_an_agent_with_no_known_store_is_ignored() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::unset(&[])
+            .and_set("HOME", home.path())
+            .and_set("XDG_CONFIG_HOME", home.path().join(".config"));
+        let _provider = FakeProvider::install_for("codex");
+        assert!(sessions_call("codex", "default").is_none());
+        assert!(mcp_call("codex", None, None, &NativeInput::default()).is_none());
     }
 
     #[test]
