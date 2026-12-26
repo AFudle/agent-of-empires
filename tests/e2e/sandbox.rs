@@ -564,3 +564,59 @@ async fn native_purge_never_starts_the_managed_container() {
         "purge retained its managed container"
     );
 }
+
+/// Builds a declared layer for real on each runtime this host has. Linux CI must have both.
+#[test]
+#[parallel]
+fn declared_image_layers_build_on_each_runtime() {
+    use agent_of_empires::containers::ContainerRuntime;
+    use agent_of_empires::session::ContainerRuntimeName;
+    use aoe_plugin_api::agent_integration::AgentSandboxLayer;
+
+    const BASE: &str = "ghcr.io/containerd/busybox:1.36";
+    let cancel = tokio_util::sync::CancellationToken::new();
+    for name in [ContainerRuntimeName::Docker, ContainerRuntimeName::Podman] {
+        let runtime = ContainerRuntime::from(name);
+        let binary = name.binary();
+        if !runtime.is_available() || !runtime.is_daemon_running() {
+            let reason = format!("{binary} unavailable");
+            if cfg!(target_os = "linux") {
+                agent_of_empires::test_require::skip_or_fail(&reason);
+            } else {
+                eprintln!("Skipping {reason}");
+            }
+            continue;
+        }
+        // Unique, so the first call has to build.
+        let id = uuid::Uuid::new_v4().to_string();
+        let layers = [AgentSandboxLayer {
+            run: vec![["sh", "-c", "echo \"built $LAYER\" > /layer"]
+                .map(String::from)
+                .to_vec()],
+            env: [("LAYER".to_string(), id.clone())].into(),
+        }];
+        let base = runtime.ensure_image(BASE, false, &cancel).unwrap();
+        let built = runtime
+            .ensure_layered_image(&base, &layers, &cancel)
+            .unwrap();
+        assert_eq!(built.error, None, "{binary}");
+        assert_eq!(
+            runtime.layered_image_status(&base, &layers).unwrap(),
+            (built.image.clone(), true),
+            "{binary}"
+        );
+        let output = Command::new(binary)
+            .args(["run", "--rm", &built.image, "cat", "/layer"])
+            .output()
+            .unwrap();
+        let _ = Command::new(binary)
+            .args(["rmi", "-f", &built.image])
+            .output();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("built {id}"),
+            "{binary}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
