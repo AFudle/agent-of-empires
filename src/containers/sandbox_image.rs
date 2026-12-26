@@ -109,15 +109,15 @@ fn fallback_tag(image: &str, automatic: bool) -> Option<&'static str> {
 
 /// [`ensure_sandbox_image`] without pulling: the fallback when only it is on the host.
 pub(crate) fn local_sandbox_image(
-    source: &impl ImageSource,
     image: &str,
     automatic: bool,
-) -> String {
-    match fallback_tag(image, automatic) {
-        Some(minor) if !source.exists_locally(image) && source.exists_locally(minor) => minor,
+    exists: impl Fn(&str) -> Result<bool, DockerError>,
+) -> Result<String, DockerError> {
+    Ok(match fallback_tag(image, automatic) {
+        Some(minor) if !exists(image)? && exists(minor)? => minor,
         _ => image,
     }
-    .to_string()
+    .to_string())
 }
 
 /// Neither automatic tag could be pulled. The tags are derived from the AoE version, so

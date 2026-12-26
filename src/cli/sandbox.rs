@@ -83,8 +83,17 @@ fn run_doctor(profile: &str) {
     let config = crate::session::config::profile_config::resolve_config_or_warn(profile);
     let runtime = crate::containers::get_container_runtime();
     let image = config.sandbox.effective_image();
-    let base = runtime.local_image(&image, config.sandbox.picks_automatic_image(&image));
-    println!("Base image: {base}");
+    let automatic = config.sandbox.picks_automatic_image(&image);
+    let base = match runtime.local_image(&image, automatic) {
+        Ok(base) => {
+            println!("Base image: {base}");
+            base
+        }
+        Err(error) => {
+            println!("Base image: {image} (unknown whether it is on this host: {error})");
+            image
+        }
+    };
     let registry = crate::plugin::registry();
     let mut declared = false;
     for plugin in registry.active() {

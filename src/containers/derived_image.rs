@@ -26,7 +26,8 @@ pub struct LayeredImage {
 /// Where images are found and built; the container runtime in production.
 trait ImageBuilder {
     fn image_id(&self, image: &str) -> Result<String>;
-    fn exists_locally(&self, image: &str) -> bool;
+    /// `Err` when the runtime gave no clear answer, which is not absence.
+    fn exists_locally(&self, image: &str) -> Result<bool>;
     /// `Ok(Some(_))` is a failure the base image stands in for; `Err` ends the start.
     fn build(&self, tag: &str, dockerfile: &str) -> Result<Option<SandboxImageError>>;
 }
@@ -37,7 +38,7 @@ fn ensure_layered(
     layers: &[AgentSandboxLayer],
 ) -> Result<LayeredImage> {
     let tag = layered_tag(&builder.image_id(base)?, layers);
-    let error = if builder.exists_locally(&tag) {
+    let error = if builder.exists_locally(&tag)? {
         None
     } else {
         builder.build(&tag, &dockerfile(base, layers))?
@@ -96,19 +97,16 @@ struct RuntimeBuilder<'a> {
 
 impl ImageBuilder for RuntimeBuilder<'_> {
     fn image_id(&self, image: &str) -> Result<String> {
-        let base = self.runtime.base;
-        let mut cmd = base.command();
-        cmd.args(["image", "inspect", "--format", "{{.Id}}", image]);
-        let output = base.probe_output_until_cancelled(&mut cmd, self.cancel)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(image_probe_error(&base, image, &stderr));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        inspect_image(
+            &self.runtime.base,
+            &["--format", "{{.Id}}"],
+            image,
+            self.cancel,
+        )
     }
 
-    fn exists_locally(&self, image: &str) -> bool {
-        self.runtime.base.image_exists_locally(image)
+    fn exists_locally(&self, image: &str) -> Result<bool> {
+        image_exists(&self.runtime.base, image, self.cancel)
     }
 
     fn build(&self, tag: &str, dockerfile: &str) -> Result<Option<SandboxImageError>> {
@@ -133,7 +131,7 @@ impl ImageBuilder for RuntimeBuilder<'_> {
             return Ok(Some(SandboxImageError::BuildTimedOut));
         };
         // A build can succeed without loading its image, with a non-default buildx builder.
-        if output.status.success() && self.exists_locally(tag) {
+        if output.status.success() && self.exists_locally(tag)? {
             return Ok(None);
         }
         // The build's stderr carries the RUN steps' output, so only a probe can blame the runtime.
@@ -158,6 +156,32 @@ impl ImageBuilder for RuntimeBuilder<'_> {
             "sandbox image build failed"
         );
         Ok(Some(SandboxImageError::BuildFailed))
+    }
+}
+
+/// `image inspect` with `args`; its stdout, or the reason there is none.
+fn inspect_image(
+    base: &RuntimeBase,
+    args: &[&str],
+    image: &str,
+    cancel: &CancellationToken,
+) -> Result<String> {
+    let mut cmd = base.command();
+    cmd.args(["image", "inspect"]).args(args).arg(image);
+    let output = base.probe_output_until_cancelled(&mut cmd, cancel)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(image_probe_error(base, image, &stderr));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// `Ok(false)` only when the runtime says it has no such image.
+fn image_exists(base: &RuntimeBase, image: &str, cancel: &CancellationToken) -> Result<bool> {
+    match inspect_image(base, &[], image, cancel) {
+        Ok(_) => Ok(true),
+        Err(DockerError::ImageNotFound(_)) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -218,6 +242,14 @@ impl ContainerRuntime {
         )
     }
 
+    /// The image [`Self::ensure_image`] would use from this host alone. Pulls nothing.
+    pub fn local_image(&self, image: &str, automatic: bool) -> Result<String> {
+        let cancel = CancellationToken::new();
+        super::sandbox_image::local_sandbox_image(image, automatic, |image| {
+            image_exists(&self.base, image, &cancel)
+        })
+    }
+
     /// The tag `base` with `layers` has on this host, and whether it is built. Builds nothing.
     pub fn layered_image_status(
         &self,
@@ -229,7 +261,7 @@ impl ContainerRuntime {
             cancel: &CancellationToken::new(),
         };
         let tag = layered_tag(&builder.image_id(base)?, layers);
-        let built = builder.exists_locally(&tag);
+        let built = builder.exists_locally(&tag)?;
         Ok((tag, built))
     }
 }
@@ -248,11 +280,11 @@ mod tests {
         fn image_id(&self, _: &str) -> Result<String> {
             Ok("sha256:0123456789abcdef".into())
         }
-        fn exists_locally(&self, image: &str) -> bool {
-            self.built.borrow().iter().any(|tag| tag == image)
+        fn exists_locally(&self, image: &str) -> Result<bool> {
+            Ok(self.built.borrow().iter().any(|tag| tag == image))
         }
         fn build(&self, tag: &str, _: &str) -> Result<Option<SandboxImageError>> {
-            assert!(!self.exists_locally(tag), "built twice");
+            assert!(!self.exists_locally(tag)?, "built twice");
             let outcome = (self.outcome)()?;
             if outcome.is_none() {
                 self.built.borrow_mut().push(tag.to_owned());
@@ -321,6 +353,10 @@ mod tests {
                 "{stderr}"
             );
         }
+        assert!(matches!(
+            image_probe_error(&RuntimeBase::DOCKER, "base", "Error: i/o timeout"),
+            DockerError::InspectFailed(_)
+        ));
     }
 
     #[test]

@@ -239,18 +239,6 @@ impl ContainerRuntime {
         )
     }
 
-    /// The image [`Self::ensure_image`] would use from this host alone. Pulls nothing.
-    pub fn local_image(&self, image: &str, automatic: bool) -> String {
-        super::sandbox_image::local_sandbox_image(
-            &RuntimeImages {
-                runtime: self,
-                cancel: &tokio_util::sync::CancellationToken::new(),
-            },
-            image,
-            automatic,
-        )
-    }
-
     pub fn does_container_exist(&self, name: &str) -> Result<bool> {
         self.does_container_exist_with_command(name, &mut self.base.command())
     }
