@@ -9,8 +9,10 @@ use clap::{Args, Subcommand};
 use reqwest::Method;
 use serde_json::Value;
 
-use crate::acp::client::HttpClient;
+use crate::acp::client::discovery::DiscoveryError;
+use crate::acp::client::{CodedError, HttpClient, HttpError};
 use crate::daemon::transport::path_segment;
+use crate::daemon::{ApiErrorCode, DaemonClientError};
 
 use crate::session::skills_model::{
     self, DiscoveredSkill, ReadSkill, SkillError, SkillProvenance, SkillRoot,
@@ -36,8 +38,8 @@ pub enum SkillCommands {
 
 impl SkillCommands {
     /// Writes go through the Daemon. List and view ask a local Daemon that
-    /// already runs, else read local files. With `-p` they always read local
-    /// files.
+    /// already runs, else read local files, as they do when it cannot be reached
+    /// or is in CityHall mode. With `-p` they always read local files.
     pub fn writes(&self) -> bool {
         !matches!(self, Self::List(_) | Self::View(_))
     }
@@ -135,13 +137,49 @@ fn reader(local: bool) -> Result<Option<HttpClient>> {
     if local {
         return Ok(None);
     }
-    super::mcp::running_local_daemon("this command reads this host's files")
+    match super::mcp::running_local_daemon("this command reads this host's files") {
+        Err(error) if error.is::<DiscoveryError>() => {
+            eprintln!("note: {error}; reading local files");
+            Ok(None)
+        }
+        client => client,
+    }
+}
+
+/// Whether `list` and `view` read local files after this failure to ask the daemon.
+/// Any other answer from a daemon stands.
+fn reads_local_instead(error: &CodedError) -> bool {
+    match error {
+        CodedError::Api { code, .. } => *code == Some(ApiErrorCode::CityhallMode),
+        CodedError::Http(HttpError::Daemon(error)) => matches!(
+            error,
+            DaemonClientError::UnixTransport
+                | DaemonClientError::Transport
+                | DaemonClientError::Timeout
+        ),
+        CodedError::Http(_) => false,
+    }
+}
+
+/// The daemon's answer to a read, or `None` to read local files.
+async fn ask(client: &HttpClient, path: &str) -> Result<Option<Value>> {
+    match client.mutate_coded(Method::GET, path, None).await {
+        Ok(reply) => Ok(Some(reply)),
+        Err(error) if reads_local_instead(&error) => {
+            eprintln!("note: {}; reading local files", error.into_http());
+            Ok(None)
+        }
+        Err(error) => Err(error.into_http().into()),
+    }
 }
 
 async fn list(profile: &str, local: bool, args: SkillListArgs) -> Result<()> {
-    let (skills, roots): (Vec<DiscoveredSkill>, Value) = match reader(local)? {
-        Some(client) => {
-            let mut reply = client.mutate(Method::GET, "/api/skills", None).await?;
+    let reply = match reader(local)? {
+        Some(client) => ask(&client, "/api/skills").await?,
+        None => None,
+    };
+    let (skills, roots): (Vec<DiscoveredSkill>, Value) = match reply {
+        Some(mut reply) => {
             // Typed, so the endpoint's extra fields stay out of `--json`.
             let skills = serde_json::from_value(reply["skills"].take())?;
             (skills, reply["roots"].take())
@@ -179,15 +217,19 @@ async fn list(profile: &str, local: bool, args: SkillListArgs) -> Result<()> {
 }
 
 async fn view(profile: &str, local: bool, args: SkillViewArgs) -> Result<()> {
-    let skill: ReadSkill = match reader(local)? {
+    let reply = match reader(local)? {
         Some(client) => {
             let path = format!(
                 "/api/skills/{}/{}",
                 path_segment(&args.source)?,
                 path_segment(&args.directory)?
             );
-            serde_json::from_value(client.mutate(Method::GET, &path, None).await?)?
+            ask(&client, &path).await?
         }
+        None => None,
+    };
+    let skill: ReadSkill = match reply {
+        Some(reply) => serde_json::from_value(reply)?,
         None => {
             let roots = skills_model::host_skill_roots(profile)?;
             let provenance = parse_source(&roots, &args.source)?;
@@ -375,5 +417,34 @@ fn skill_error(error: SkillError) -> anyhow::Error {
         | SkillError::Collision(message)
         | SkillError::ReadOnly(message) => anyhow::anyhow!("{message}"),
         SkillError::Io(error) => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cityhall_or_an_unreached_daemon_reads_local_files() {
+        let api = |status, code| CodedError::Api {
+            status,
+            code: Some(code),
+            text: String::new(),
+        };
+        let http = |error| CodedError::Http(HttpError::Daemon(error));
+        let cityhall = ApiErrorCode::CityhallMode;
+        let denied = ApiErrorCode::AccessPolicyDenied;
+
+        for (error, expected) in [
+            (api(cityhall.status(), cityhall), true),
+            (http(DaemonClientError::UnixTransport), true),
+            (http(DaemonClientError::Transport), true),
+            (http(DaemonClientError::Timeout), true),
+            (api(denied.status(), denied), false),
+            (http(DaemonClientError::PeerIdentity), false),
+            (CodedError::Http(HttpError::Unauthorized), false),
+        ] {
+            assert_eq!(reads_local_instead(&error), expected, "{error:?}");
+        }
     }
 }
