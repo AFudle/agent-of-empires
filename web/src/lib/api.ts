@@ -1647,6 +1647,8 @@ export interface AgentModelDefault {
   profile: string;
   /** The `acp_defaults` key it reads from: `claude` for a legacy `claude-code` Session. */
   agent_key: string;
+  /** `agent_key`'s name. Absent from an older Daemon. */
+  agent_display_name?: string;
   /** Null when the Agent picks its own. */
   model: string | null;
   pinned: boolean;

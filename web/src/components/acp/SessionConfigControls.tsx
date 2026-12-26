@@ -394,7 +394,8 @@ export function ModelDefaultItem({
     };
   }, [sessionId, agent]);
   // The Agent whose default changes, such as Cursor for an Agent detected as Cursor.
-  const agentLabel = agentName(state.status === "ready" ? state.value.agent_key : agent);
+  const agentLabel =
+    state.status === "ready" ? (state.value.agent_display_name ?? agentName(state.value.agent_key)) : agentName(agent);
 
   if (state.status === "failed") return null;
 
