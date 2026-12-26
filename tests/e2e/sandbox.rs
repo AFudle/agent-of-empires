@@ -2,7 +2,7 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serial_test::parallel;
+use serial_test::{parallel, serial};
 
 use crate::harness::{agent_session_id_of, require_tmux, TuiTestHarness};
 
@@ -579,9 +579,36 @@ impl Drop for ImageCleanup {
     }
 }
 
+/// Sets a variable of this process and restores it on drop. Callers must be `#[serial]`.
+struct EnvOverride {
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl EnvOverride {
+    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let previous = std::env::var_os(key);
+        // SAFETY: the caller is `#[serial]`, so no other test reads the environment.
+        unsafe { std::env::set_var(key, value) };
+        Self { key, previous }
+    }
+}
+
+impl Drop for EnvOverride {
+    fn drop(&mut self) {
+        // SAFETY: as in `set`.
+        unsafe {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}
+
 /// Builds a declared layer for real on each runtime this host has. Linux CI must have both.
 #[test]
-#[parallel]
+#[serial]
 fn declared_image_layers_build_on_each_runtime() {
     use agent_of_empires::containers::ContainerRuntime;
     use agent_of_empires::session::ContainerRuntimeName;
@@ -594,6 +621,10 @@ fn declared_image_layers_build_on_each_runtime() {
         .with_ansi(false)
         .with_test_writer()
         .try_init();
+    // A CI runner has no systemd user session, which rootless Podman's default manager needs.
+    let mut podman_conf = tempfile::NamedTempFile::new().unwrap();
+    writeln!(podman_conf, "[engine]\ncgroup_manager = \"cgroupfs\"").unwrap();
+    let _podman = EnvOverride::set("CONTAINERS_CONF_OVERRIDE", podman_conf.path());
     let cancel = tokio_util::sync::CancellationToken::new();
     for name in [ContainerRuntimeName::Docker, ContainerRuntimeName::Podman] {
         let runtime = ContainerRuntime::from(name);
