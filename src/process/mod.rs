@@ -1094,7 +1094,7 @@ fn wait_with_timeout_inner_with_clock(
 ///
 /// Regular temporary files prevent a full pipe buffer from wedging the child
 /// before the deadline and keep capture independent of inherited writers.
-/// A stream over [`OUTPUT_LIMIT`] kills the child and is an `Err`, never a cut result.
+/// A stream over 64 MiB kills the child and is an `Err`, never a cut result.
 /// The caller keeps control of stdin; pipe it to null when the child might
 /// prompt (SSH passphrases, credential helpers).
 pub fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> std::io::Result<Option<Output>> {
