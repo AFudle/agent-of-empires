@@ -556,8 +556,8 @@ impl AgentRegistry {
     }
 
     /// The name to show users for `name`: the declared name of the registry row a spawn of it
-    /// runs, else the name of the tool `name`. The user's own command, wrapper or custom agent
-    /// never takes a plugin's ACP or tool name.
+    /// runs, else the name of the tool `name`. A wrapper or custom agent takes no plugin name,
+    /// and the user's own command takes no tool name where it replaces an ACP row.
     pub fn display_name<'a>(
         &'a self,
         name: &'a str,
@@ -603,6 +603,7 @@ impl AgentRegistry {
         row: Option<&'a ResolvedAcpAgent>,
         own_command: bool,
     ) -> Cow<'a, str> {
+        let replaced = own_command && self.for_tool(name).is_some();
         let wrapper = self.builtin_row(name).is_none()
             && self
                 .inherited_base(name, &session.agent_detect_as)
@@ -613,7 +614,7 @@ impl AgentRegistry {
             .map(Cow::Borrowed)
             .or_else(|| {
                 tool_label(session, name)
-                    .filter(|_| !wrapper && !own_command)
+                    .filter(|_| !wrapper && !replaced)
                     .map(Cow::Owned)
             })
             .unwrap_or(Cow::Borrowed(name))
@@ -1404,7 +1405,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn a_tool_without_an_acp_row_shows_its_declared_name_unless_the_user_replaces_it() {
+    fn a_tool_without_an_acp_row_shows_its_declared_name_unless_the_user_shadows_it() {
         use crate::acp::agent_profiles::Launched;
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let _home = crate::session::test_support::isolate_app_dir();
@@ -1414,26 +1415,42 @@ mod tests {
              [[agent_integrations]]\ntool = \"zzrunner\"\ndisplay_name = \"Zz Runner\"\n\
              command = \"zzrunner\"\n",
         );
-        let registry = AgentRegistry::with_defaults();
+        // The same kind of tool, but with an ACP row for the user's command to replace.
+        let id = "acme.zzacp";
+        plugin_dir(&crate::plugin::plugins_dir().unwrap(), id);
+        let manifest = acp_manifest(id, "zzacp", "zzacp-acp", &[])
+            .replace(", \"LD_PRELOAD\"", "")
+            .replace(
+                "tool = \"zzacp\"\n",
+                "tool = \"zzacp\"\ndisplay_name = \"Zz Acp\"\ncommand = \"zzacp\"\n",
+            );
+        crate::session::test_support::install_agent_plugin(id, &manifest);
+        let registry = AgentRegistry::with_snapshot(&crate::plugin::registry());
+        assert!(registry.for_tool("zzacp").is_some());
+        let label = tool_label(&Default::default(), "zzacp");
+        assert_eq!(label.as_deref(), Some("Zz Acp"));
         let plain = crate::session::config::SessionConfig::default();
         let mut own = plain.clone();
         own.agent_acp_cmd
             .insert("zzrunner".into(), "zzrunner acp".into());
+        own.agent_acp_cmd.insert("zzacp".into(), "zzacp acp".into());
         let mut custom = plain.clone();
         custom
             .custom_agents
             .insert("zzrunner".into(), "my-runner".into());
-        for (session, launched, shown) in [
-            (&plain, None, "Zz Runner"),
-            (&custom, None, "zzrunner"),
-            (&own, None, "zzrunner"),
+        for (tool, session, launched, shown) in [
+            ("zzrunner", &plain, None, "Zz Runner"),
+            ("zzrunner", &custom, None, "zzrunner"),
+            ("zzrunner", &own, None, "Zz Runner"),
+            ("zzrunner", &plain, Some(Launched::OwnCommand), "Zz Runner"),
+            ("zzacp", &own, None, "zzacp"),
             // The override is gone from config; the worker still runs it.
-            (&plain, Some(Launched::OwnCommand), "zzrunner"),
+            ("zzacp", &plain, Some(Launched::OwnCommand), "zzacp"),
         ] {
-            let running = registry.running_display_name("zzrunner", session, launched.as_ref());
-            assert_eq!(running, shown, "{launched:?} {session:?}");
+            let running = registry.running_display_name(tool, session, launched.as_ref());
+            assert_eq!(running, shown, "{tool} {launched:?} {session:?}");
             if launched.is_none() {
-                assert_eq!(registry.display_name("zzrunner", session), shown);
+                assert_eq!(registry.display_name(tool, session), shown, "{tool}");
             }
         }
     }
