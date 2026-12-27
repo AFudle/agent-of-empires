@@ -1157,8 +1157,8 @@ returns `400`. CityHall mode refuses canonical forks with `403`. An idempotent
 replay still succeeds when the parent row has since been removed. A Structured
 view fork through `fork_from` or `fork_session_id` returns `400 fork_unsupported`
 when its source or the new session is sandboxed. It also refuses a new session
-whose profile or project would use a different agent or settings folder than the source's, with
-`400` through `fork_from` and `409` through `fork_session_id`. For a Structured `fork_from`,
+whose profile or project would start a different agent than the source's, or,
+for an agent a plugin takes over, use another settings folder, with `400` through `fork_from` and `409` through `fork_session_id`. For a Structured `fork_from`,
 the source counts as sandboxed when every session that records the conversation
 is. An ID no session records does not count as sandboxed, so forking it on the
 host is accepted, and fails when the agent starts if the host does not have that

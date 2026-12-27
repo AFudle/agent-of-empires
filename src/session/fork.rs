@@ -320,8 +320,15 @@ pub fn structured_fork_profile_compatible(
             .launched_row(&name, &config.session)
             .map(|row| row.id.clone());
         let command = config.session.agent_acp_cmd.get(&name).cloned();
-        // The settings folder a launch under this name exports.
-        let mut store = Vec::new();
+        // The settings folder a launch under this name gets.
+        let mut store: Vec<(String, String)> =
+            crate::session::environment::resolve_host_environment_value(
+                &config.environment,
+                "CLAUDE_CONFIG_DIR",
+            )
+            .map(|dir| ("CLAUDE_CONFIG_DIR".to_string(), dir))
+            .into_iter()
+            .collect();
         crate::acp::supervisor::apply_declared_config_dir(&mut store, &config, tool, &name, &name);
         (row, command, store)
     };
@@ -810,18 +817,25 @@ mod tests {
                 .insert("claude-alias".into(), "claude".into());
         })
         .unwrap();
-        let override_dir = "[session.agent_config_dir]\nclaude-alias = \"/accounts/b\"\n";
-        crate::session::config::profile_config::save_profile_config(
-            "other",
-            &toml::from_str(override_dir).unwrap(),
-        )
-        .unwrap();
-        assert!(!structured_fork_profile_compatible(
-            "claude",
-            alias,
-            ("default", path),
-            ("other", path)
-        ));
+        for other in [
+            "[session.agent_config_dir]\nclaude-alias = \"/accounts/b\"\n",
+            "environment = [\"CLAUDE_CONFIG_DIR=/accounts/b\"]\n",
+        ] {
+            crate::session::config::profile_config::save_profile_config(
+                "other",
+                &toml::from_str(other).unwrap(),
+            )
+            .unwrap();
+            assert!(
+                !structured_fork_profile_compatible(
+                    "claude",
+                    alias,
+                    ("default", path),
+                    ("other", path)
+                ),
+                "{other}"
+            );
+        }
         crate::session::config::profile_config::save_profile_config("other", &Default::default())
             .unwrap();
         crate::session::config::update_config(|config| {
