@@ -111,10 +111,15 @@ export function SwitchAgentModal({
   const currentEntry = entryFor(agents, currentAgent);
   const nameOf = (id: string) => ownName(id) ?? entryFor(agents, id)?.display_name ?? agentName(id);
   // Aliases share a name, so their ids tell the choices apart.
-  const labelOf = (id: string) => {
+  const withId = (id: string, label: string, labelFor: (id: string) => string) => {
     const entry = entryFor(agents, id);
-    const name = nameOf(id);
-    return agents.some((a) => a !== entry && nameOf(a.name) === name) ? `${name} (${entry?.name ?? id})` : name;
+    return agents.some((a) => a !== entry && labelFor(a.name) === label) ? `${label} (${entry?.name ?? id})` : label;
+  };
+  const sharedLabelOf = (id: string) => withId(id, nameOf(id), nameOf);
+  // A declared name can spell another agent's suffixed label.
+  const labelOf = (id: string) => {
+    const label = sharedLabelOf(id);
+    return label === nameOf(id) ? withId(id, label, sharedLabelOf) : label;
   };
 
   const handleConfirm = async () => {

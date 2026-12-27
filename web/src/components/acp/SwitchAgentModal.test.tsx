@@ -118,12 +118,14 @@ describe("SwitchAgentModal (rate_limit)", () => {
       { name: "claude", display_name: "Claude Code", description: "", command: "a" },
       { name: "claude-code", display_name: "Claude Code", description: "", command: "a" },
       { name: "zeta-acp", aliases: ["zeta"], display_name: "Zeta Agent", description: "", command: "z" },
+      { name: "copy", display_name: "Claude Code (claude)", description: "", command: "c" },
     ]);
     const { findByText, getByText, getByDisplayValue } = mount({ currentAgent: "zeta", trigger: "manual" });
     await findByText("Claude Code (claude-code)");
     getByText(/Hand this session off from Zeta Agent to/);
     expect((getByDisplayValue("zeta-acp") as HTMLInputElement).disabled).toBe(true);
     getByText("Switch to Claude Code (claude)");
+    getByText("Claude Code (claude) (copy)");
   });
 
   it("asks for the Session's own list and offers the agent behind an eligible tool", async () => {

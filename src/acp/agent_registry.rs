@@ -565,17 +565,25 @@ impl AgentRegistry {
             .iter()
             .map(|name| self.display_name(name, session))
             .collect();
-        names
-            .iter()
-            .zip(&shown)
-            .map(|(name, label)| {
-                if shown.iter().filter(|other| *other == label).count() > 1 {
-                    format!("{label} ({name})")
-                } else {
-                    label.to_string()
-                }
-            })
-            .collect()
+        let with_id = |shared: &[&str]| -> Vec<String> {
+            names
+                .iter()
+                .zip(&shown)
+                .zip(shared)
+                .map(|((name, label), current)| {
+                    if current == label
+                        && shared.iter().filter(|other| *other == current).count() > 1
+                    {
+                        format!("{label} ({name})")
+                    } else {
+                        current.to_string()
+                    }
+                })
+                .collect()
+        };
+        let once = with_id(&shown.iter().map(|label| &**label).collect::<Vec<_>>());
+        // A declared name can spell another agent's suffixed label.
+        with_id(&once.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     /// Entries sorted by name.
@@ -1280,6 +1288,12 @@ mod tests {
         assert_eq!(
             registry.distinct_display_names(&["claude", "claude-code", "codex"], &bare),
             ["Claude Code (claude)", "Claude Code (claude-code)", "Codex"]
+        );
+        let mut copy = registry.clone();
+        copy.agents.get_mut("zeta-acp").unwrap().display_name = "Claude Code (claude)".into();
+        assert_eq!(
+            copy.distinct_display_names(&["claude", "claude-code", "zeta-acp"], &bare)[2],
+            "Claude Code (claude) (zeta-acp)"
         );
         assert!(registry.resolve_spec("nope", &session).unwrap().is_none());
     }
