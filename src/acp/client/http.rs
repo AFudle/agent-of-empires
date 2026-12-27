@@ -1204,7 +1204,10 @@ impl HttpClient {
             reason: reason.map(str::to_string),
         };
         let res = self.execute(self.http.post(&url).json(&body)).await?;
-        let res = check_status(res, session_id)?;
+        if !res.status().is_success() {
+            let error = status_error(&res, Some(session_id), false);
+            return Err(brief_server_error(error, res).await);
+        }
         Ok(crate::daemon::decode_json::<SwitchAgentResponse>(res).await?)
     }
 
