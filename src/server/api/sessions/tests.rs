@@ -15262,6 +15262,49 @@ async fn restart_with(
     (status, body)
 }
 
+/// The id file of the tool a restart leaves says nothing about the conversation it returns to.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_tool_switch_ignores_the_id_file_of_the_tool_it_leaves() {
+    crate::tmux::test_helpers::require_tmux!();
+    let home = crate::session::test_support::isolate_app_dir();
+    let _agent = crate::session::test_support::install_login_shell_path_command(
+        home.path(),
+        "claude",
+        "#!/bin/sh\nexec sleep 60\n",
+    );
+    crate::session::config::update_app_state(|state| {
+        state.has_acknowledged_agent_hooks = true;
+    })
+    .unwrap();
+    let parked = "11111111-2222-3333-4444-555555555555";
+    let mut row = Instance::new("switch-back", home.path().to_str().unwrap());
+    row.source_profile = "default".into();
+    row.tool = "claude".into();
+    row.agent_session_id = Some(parked.into());
+    row.swap_tool("codex");
+    row.status = Status::Stopped;
+    let _pane =
+        crate::tmux::test_helpers::TmuxTestSession::from_name(row.tmux_session().unwrap().name());
+    crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+    let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
+    crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+    let codex_id = "99999999-2222-3333-4444-555555555555";
+    crate::hooks::write_session_id_via_guard(&row.id, codex_id, None).unwrap();
+
+    let body = crate::daemon::RestartSessionBody {
+        tool: Some("claude".into()),
+        ..Default::default()
+    };
+    let (status, response) = restart_with(&state, &row.id, body).await;
+
+    crate::hooks::cleanup_hook_status_dir(&row.id);
+    assert!(status.is_success(), "{status}: {response}");
+    let stored = crate::session::Storage::open_unwatched("default").unwrap();
+    let stored = stored.load().unwrap().remove(0);
+    assert_eq!(stored.agent_session_id.as_deref(), Some(parked));
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn a_restart_moves_a_pooled_session_to_the_first_free_account_if_any() {
