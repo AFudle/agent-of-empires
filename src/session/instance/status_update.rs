@@ -834,6 +834,7 @@ impl Instance {
                 self,
                 &self.source_profile,
                 &pane_content,
+                &tmux::Observation::new("", hook).without_title(),
                 &pane_tool,
             )
             .unwrap_or(self.status)
@@ -902,6 +903,11 @@ impl Instance {
     }
 
     pub(crate) const HOOK_RULE: &str = "hook";
+
+    /// The session's hook file as it stands now.
+    pub(crate) fn hook_observation(&self) -> Option<tmux::detect::HookObservation> {
+        HookRead::load(&self.id).map(HookRead::observation)
+    }
 
     fn apply_hook_status(
         &mut self,

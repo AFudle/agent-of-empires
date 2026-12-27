@@ -3511,8 +3511,13 @@ provider_versions = [">=1.0.0"]
                 instance.tool = tool.into();
                 instance.launch_declaration = recorded;
                 let screen = "plugin-says-busy";
-                let status =
-                    crate::tmux::detect_status_from_content_for(&instance, "", screen, tool);
+                let status = crate::tmux::detect_status_from_content_for(
+                    &instance,
+                    "",
+                    screen,
+                    &crate::tmux::Observation::new("", None),
+                    tool,
+                );
                 let expected = if tool == "omp" {
                     enabled && pane_rules
                 } else {

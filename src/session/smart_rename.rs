@@ -1263,19 +1263,25 @@ fn prepare_terminal_rename(
         crate::tmux::status_rules::detection_tool(profile, &instance.tool, &instance.detect_as);
     // A read without a status, such as a `keep_status` match, does not say the turn is over.
     let may_run = |status| matches!(status, None | Some(crate::session::Status::Running));
-    let pane_running = |content: String| {
+    let pane_may_run = || {
+        let Ok(Some((pane, content))) = tmux.capture_pane_with_id(50) else {
+            return true;
+        };
+        let title = crate::tmux::utils::pane_title_at(&pane);
         may_run(crate::tmux::detect_status_from_content_for(
             &instance,
             profile,
             &content,
+            &crate::tmux::Observation::with_title_read(
+                title.as_deref(),
+                instance.hook_observation(),
+            ),
             &detect_tool,
         ))
     };
     let running = match instance.detect_pane_now(profile, &tmux, None, None) {
         Some((status, _)) if may_run(status) => true,
-        None | Some((_, crate::session::Instance::HOOK_RULE)) => {
-            tmux.try_capture_pane(50).map_or(true, pane_running)
-        }
+        None | Some((_, crate::session::Instance::HOOK_RULE)) => pane_may_run(),
         Some(_) => false,
     };
     if running {
@@ -2210,6 +2216,7 @@ claude = "repo-wrapper"
         for (verdict, idle_hook) in [
             ("status = \"running\"", true),
             ("keep_status = true", true),
+            ("keep_status = true\nhook = { status = \"idle\" }", true),
             ("keep_status = true", false),
         ] {
             if !idle_hook {

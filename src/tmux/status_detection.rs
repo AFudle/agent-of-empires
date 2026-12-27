@@ -91,19 +91,22 @@ impl HookObservation {
 /// prove a plugin launched the pane, so a declaration never outranks core here; see
 /// [`detect_status_from_content_for`].
 pub fn detect_status_from_content_in(profile: &str, content: &str, tool: &str) -> Status {
-    detect_status_owned(profile, content, tool, None).unwrap_or(Status::Idle)
+    let unread = Observation::new("", None).without_title();
+    detect_status_owned(profile, content, &unread, tool, None).unwrap_or(Status::Idle)
 }
 
 /// As [`detect_status_from_content_in`] for `instance`'s pane: the pane rules of the plugin
 /// that launched it outrank core's detector while that declaration stands (ADR 0008). `None`
-/// when a rule keeps the last status.
+/// when a rule keeps the last status. `observation` is the title and hook declared rules read.
 pub fn detect_status_from_content_for(
     instance: &Instance,
     profile: &str,
     content: &str,
+    observation: &Observation<'_>,
     tool: &str,
 ) -> Option<Status> {
-    detect_status_owned(profile, content, tool, declared_owner(instance, tool))
+    let owner = declared_owner(instance, tool);
+    detect_status_owned(profile, content, observation, tool, owner)
 }
 
 /// The plugin whose declared rules read `instance`'s pane as `agent`, if any.
@@ -120,6 +123,7 @@ fn declared_owner<'i>(instance: &'i Instance, agent: &str) -> Option<&'i str> {
 fn detect_status_owned(
     profile: &str,
     content: &str,
+    observation: &Observation<'_>,
     tool: &str,
     owner: Option<&str>,
 ) -> Option<Status> {
@@ -129,7 +133,9 @@ fn detect_status_owned(
         return Some(status);
     }
     if let Some(plugin) = owner {
-        if let Some(detection) = super::detect::declared_detection(tool, Some(plugin), &clean) {
+        if let Some(detection) =
+            super::detect::declared_detection(tool, Some(plugin), &clean, observation)
+        {
             return detection.status;
         }
     }
@@ -142,7 +148,7 @@ fn detect_status_owned(
     // reads through its declared rules while no custom command of that name replaces
     // the program they describe.
     if detector_applies(profile, tool) {
-        return super::detect::declared_detection(tool, None, &clean)
+        return super::detect::declared_detection(tool, None, &clean, observation)
             .map_or(Some(Status::Idle), |detection| detection.status);
     }
     Some(native.map_or(Status::Idle, |agent| (agent.detect_status)(&clean)))
@@ -4137,7 +4143,13 @@ esc to cancel                    Gemini 3.1 Pro \u{b7} low";
             ("processing request\nesc to interrupt", Status::Running),
         ] {
             assert_eq!(
-                detect_status_from_content_for(&instance, "", pane, "antigravity"),
+                detect_status_from_content_for(
+                    &instance,
+                    "",
+                    pane,
+                    &Observation::new("", None),
+                    "antigravity"
+                ),
                 Some(expected),
                 "{pane}"
             );

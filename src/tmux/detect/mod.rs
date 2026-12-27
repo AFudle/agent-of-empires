@@ -258,18 +258,18 @@ pub fn declared_pane_rules() -> Vec<(String, String, AgentDetectionDeclaration)>
 
 /// Detection from an agent's declared pane rules alone, `None` when it declares
 /// none, so a caller can keep its own detector for every other agent. With `owner`, only
-/// the rules that plugin declared count.
+/// the rules that plugin declared count. A rule on evidence that `observation` lacks cannot match.
 pub fn declared_detection<'a>(
     agent: &str,
     owner: Option<&str>,
     screen: &'a str,
+    observation: &Observation<'a>,
 ) -> Option<Detection<'a>> {
     let detector = match owner {
         Some(plugin) => declared::detector_of(agent, plugin)?,
         None => declared::detector(agent)?,
     };
-    let observation = Observation::new("", None).without_title();
-    Some(detector.detect(screen, &observation))
+    Some(detector.detect(screen, observation))
 }
 
 pub(super) fn plain_capture_policy() -> CapturePolicy {
