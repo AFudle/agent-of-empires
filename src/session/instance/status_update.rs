@@ -38,8 +38,9 @@ fn visible_rows(capture: &str, height: usize) -> &str {
 }
 
 /// Core's input checks for an owned Session over the visible rows of the frame `plan` read: a
-/// dialog it reads as waiting refuses input whatever the declared `status`, and its prompt box
-/// counts, as `observation` reads it, when the declared read is idle. `height` is the pane height the caller read once, so
+/// dialog it reads as waiting refuses input whatever the declared `status`, a waiting hook refuses
+/// it when the declared rule kept the status, and its prompt box counts, as `observation` reads it,
+/// when the declared read is idle. `height` is the pane height the caller read once, so
 /// every check of one read agrees on the rows.
 fn owned_input_status(
     plan: &tmux::DetectionPlan,
@@ -66,8 +67,8 @@ fn owned_input_status(
             status
         };
     };
-    let idle = matches!(status, Some((Some(Status::Idle), _)));
-    plan.owned_input_read(&tmux::utils::strip_ansi(rows), idle, observation)
+    let declared = status.and_then(|(status, _)| status);
+    plan.owned_input_read(&tmux::utils::strip_ansi(rows), declared, observation)
         .map_or(status, |(read, rule)| Some((Some(read), rule)))
 }
 
@@ -1992,21 +1993,26 @@ contains = "task failed"
         let busy_dialog = format!("plugin-says-busy\n{dialog}");
         // An idle title is core's positive read only under the captured observation.
         let idle_title = "\u{2733} Claude";
-        for (screen, idle, title, expected) in [
-            (dialog, true, "", Some(Status::Waiting)),
-            (dialog, false, "", Some(Status::Waiting)),
-            (dialog, true, idle_title, Some(Status::Waiting)),
-            (busy_dialog.as_str(), false, "", Some(Status::Waiting)),
-            ("quiet", true, "", None),
-            ("quiet", true, idle_title, Some(Status::Idle)),
-            ("quiet", false, idle_title, None),
+        let (idle, busy) = (Some(Status::Idle), Some(Status::Running));
+        let waiting = hook(Status::Waiting, Duration::ZERO);
+        for (screen, declared, title, observed, expected) in [
+            (dialog, idle, "", None, Some(Status::Waiting)),
+            (dialog, busy, "", None, Some(Status::Waiting)),
+            (dialog, idle, idle_title, None, Some(Status::Waiting)),
+            (busy_dialog.as_str(), busy, "", None, Some(Status::Waiting)),
+            ("quiet", idle, "", None, None),
+            ("quiet", idle, idle_title, None, Some(Status::Idle)),
+            ("quiet", busy, idle_title, None, None),
+            // A `keep_status` match publishes nothing, so the hook still refuses input.
+            ("quiet", None, "", waiting, Some(Status::Waiting)),
+            ("quiet", busy, "", waiting, None),
         ] {
-            let observation = tmux::Observation::new(title, None);
+            let observation = tmux::Observation::new(title, observed);
             assert_eq!(
-                plan.owned_input_read(screen, idle, &observation)
+                plan.owned_input_read(screen, declared, &observation)
                     .map(|read| read.0),
                 expected,
-                "{screen} {title}"
+                "{screen} {title} {declared:?}"
             );
         }
         crate::hooks::cleanup_hook_status_dir(&inst.id);
@@ -2069,12 +2075,12 @@ contains = "plugin-says-busy"
         // idle by default, so the legacy fallback refuses input.
         let dialog = "┌────────────────────┐\n│  submit ... cancel  │\n└────────────────────┘";
         let observation = crate::tmux::Observation::new("", None);
-        for idle in [true, false] {
+        for declared in [Status::Idle, Status::Running] {
             assert_eq!(
-                plan.owned_input_read(dialog, idle, &observation)
+                plan.owned_input_read(dialog, Some(declared), &observation)
                     .map(|read| read.0),
                 Some(Status::Waiting),
-                "idle={idle}"
+                "{declared:?}"
             );
         }
         crate::hooks::cleanup_hook_status_dir(&inst.id);
