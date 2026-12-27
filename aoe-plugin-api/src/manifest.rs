@@ -2099,6 +2099,14 @@ fn validate_agent_store(
         ),
     );
     check(
+        !integration.launch.as_ref().is_some_and(|launch| {
+            matches!(&launch.yolo, Some(crate::agent_integration::AgentYoloDeclaration::Env { key, .. }) if key == var)
+        }),
+        format!(
+            "agent_integrations[{i}].store.config_dir_env must not also be the launch.yolo variable"
+        ),
+    );
+    check(
         declaration_rel_path_ok(&store.default_dir),
         format!(
             "agent_integrations[{i}].store.default_dir must be a relative directory inside the home directory"

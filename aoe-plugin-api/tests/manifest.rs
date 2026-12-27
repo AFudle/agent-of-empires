@@ -172,6 +172,15 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
             ),
             "acp.env.defaults key",
         ),
+        (
+            68,
+            ok.replace(
+                "[agent_integrations.store]",
+                "[agent_integrations.launch.yolo]\nkind = \"env\"\nkey = \"EXAMPLE_HOME\"\n\
+                 value = \"1\"\n[agent_integrations.store]",
+            ),
+            "launch.yolo variable",
+        ),
         (68, body("EXAMPLE_HOME", "/abs", true), "store.default_dir"),
         (
             68,
