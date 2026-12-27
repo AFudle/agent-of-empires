@@ -1305,14 +1305,11 @@ fn session_aliases(
     let Some(row) = registry.agents.get(id).filter(|_| runs_this(id)) else {
         return Vec::new();
     };
-    let tool = row.paired_tool.as_deref();
-    let legacy = (tool == Some("claude")).then_some("claude-code");
     let mut aliases: Vec<String> = row
         .aliases
         .iter()
         .map(String::as_str)
-        .chain(tool)
-        .chain(legacy)
+        .chain(row.paired_tool.as_deref())
         .filter(|name| *name != id && runs_this(name))
         .map(str::to_string)
         .collect();
