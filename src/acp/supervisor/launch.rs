@@ -6496,6 +6496,23 @@ time.sleep(60)
         assert!(record(&config));
         config.degraded = None;
         assert!(!record(&config));
+
+        // A plugin updated since that launch no longer owns its failure.
+        let mut row = crate::acp::AgentRegistry::with_defaults()
+            .launched_row("opencode", &Default::default())
+            .unwrap()
+            .clone();
+        config.admitted = Some(Box::new(row.clone()));
+        config.degraded = Some("Acme".into());
+        record(&config);
+        let applies = |row: &_| {
+            let failed = failed.lock().unwrap();
+            failed["s"].fallback_for("opencode", Some(row)).is_some()
+        };
+        assert!(applies(&row));
+        row.failure_policy = ProxyFailurePolicy::Refuse;
+        row.spec.command = "acme-acp-next".into();
+        assert!(!applies(&row));
     }
 
     /// A cold install checks the agent CLI without writing it into the launch env, so a

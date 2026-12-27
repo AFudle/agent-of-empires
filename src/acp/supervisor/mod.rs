@@ -13,7 +13,7 @@ mod teardown;
 pub mod test_support;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -332,6 +332,8 @@ struct IncompatibleAdapter {
     spec: AgentSpec,
     /// A neutral boot ran it in place of the plugin's.
     fallback: bool,
+    /// The plugin row the launch ran under, so an update since ends the fallback.
+    row: Option<Box<crate::acp::resolved_agent::ResolvedAcpAgent>>,
 }
 
 impl IncompatibleAdapter {
@@ -340,7 +342,16 @@ impl IncompatibleAdapter {
             agent: config.agent_key.clone(),
             spec: config.spec.clone(),
             fallback: config.degraded.is_some() && config.spec.plugin_adapter.is_none(),
+            row: config.admitted.clone(),
         }
+    }
+
+    fn fallback_for(
+        &self,
+        agent: &str,
+        row: Option<&crate::acp::resolved_agent::ResolvedAcpAgent>,
+    ) -> Option<&AgentSpec> {
+        (self.fallback && self.agent == agent && self.row.as_deref() == row).then_some(&self.spec)
     }
 
     /// Record what a failed launch ran: an adapter `blamed` for its version, or a neutral boot's,
@@ -791,11 +802,19 @@ impl<S: BroadcastSink> Supervisor<S> {
     }
 
     /// The bundled adapter `agent`'s last launch failed on, after its plugin's proxy failed.
-    pub fn failed_fallback(&self, session_id: &str, agent: &str) -> Option<AgentSpec> {
+    /// `None` once the plugin row differs from the one that launch ran under.
+    pub async fn failed_fallback(
+        &self,
+        session_id: &str,
+        agent: &str,
+        profile: &str,
+        project_path: &Path,
+    ) -> Option<AgentSpec> {
+        let row = self.launched_row(agent, profile, project_path).await;
         lock_recover(&self.incompatible_adapters)
             .get(session_id)
-            .filter(|adapter| adapter.fallback && adapter.agent == agent)
-            .map(|adapter| adapter.spec.clone())
+            .and_then(|adapter| adapter.fallback_for(agent, row.as_ref()))
+            .cloned()
     }
 
     pub fn request_respawn(&self, session_id: &str) {

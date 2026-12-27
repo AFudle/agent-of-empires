@@ -43,6 +43,22 @@ impl<S: BroadcastSink> Supervisor<S> {
         Ok(launch.spec)
     }
 
+    /// The registry row a spawn of `name` would run now.
+    pub(super) async fn launched_row(
+        &self,
+        name: &str,
+        profile: &str,
+        project_path: &Path,
+    ) -> Option<crate::acp::resolved_agent::ResolvedAcpAgent> {
+        let registry = self.registry_snapshot().await;
+        let agent = name.to_string();
+        with_resolved_config(profile, project_path, move |cfg| {
+            registry.launched_row(&agent, &cfg.session).cloned()
+        })
+        .await
+        .flatten()
+    }
+
     /// Pick the agent name to spawn for an instance's tool.
     pub async fn pick_agent_for_tool(
         &self,

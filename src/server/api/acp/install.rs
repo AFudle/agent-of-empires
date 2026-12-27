@@ -468,10 +468,16 @@ async fn session_adapter(
             (spec.command, owner)
         });
     // After a neutral boot, the copy to update is the image's, not the plugin's.
-    let adapter = match (
-        adapter,
-        state.acp_supervisor.failed_fallback(&instance.id, &agent),
-    ) {
+    let failed = state
+        .acp_supervisor
+        .failed_fallback(
+            &instance.id,
+            &agent,
+            &instance.source_profile,
+            instance.repo_config_path(),
+        )
+        .await;
+    let adapter = match (adapter, failed) {
         (Ok((_, Some(AdapterRef::Plugin(_)))), Some(spec)) if instance.is_sandboxed() => {
             let owner = spec.adapter_ref();
             Ok((spec.command, owner))
@@ -1397,8 +1403,10 @@ allowlist = ["ZZ_KEY"]
     #[test]
     fn a_reinstall_keeps_the_version_a_connector_runs_from() {
         use std::io::{BufRead, Write};
-        let root = tempfile::tempdir().unwrap();
-        let versions = root.path().join("lib/aoe-plugin-adapters/acme.zeta/zeta");
+        let tmp = tempfile::tempdir().unwrap();
+        // An npm prefix may itself sit inside a `node_modules`.
+        let root = tmp.path().join("node_modules/prefix");
+        let versions = root.join("lib/aoe-plugin-adapters/acme.zeta/zeta");
         let bin = "node_modules/pkg/cli.js";
         let plugin = NpmInstall {
             binary: "own-zeta".to_string(),
@@ -1417,11 +1425,11 @@ allowlist = ["ZZ_KEY"]
             std::fs::write(path, script).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let npm = format!("#!/bin/sh\necho '{}'\n", root.path().display());
-        write(&root.path().join("bin/npm"), npm);
+        let npm = format!("#!/bin/sh\necho '{}'\n", root.display());
+        write(&root.join("bin/npm"), npm);
         let sh = |args: &[&str]| {
             let mut command = std::process::Command::new("/bin/sh");
-            let path = format!("{}:/usr/bin:/bin", root.path().join("bin").display());
+            let path = format!("{}:/usr/bin:/bin", root.join("bin").display());
             command.args(args).env("PATH", path);
             command
         };

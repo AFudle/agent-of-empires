@@ -338,7 +338,7 @@ fn plugin_install_digest(inputs_digest: &str, omit_optional: bool) -> String {
 pub const CONTAINER_LAUNCH_SCRIPT: &str = concat!(
     r#"b=$1; shift; if l=$(command -v "$0"); then b=$l; while t=$(readlink "$l"); do "#,
     r#"case $t in */aoe-plugin-adapters/*) b=$t;; *) break;; esac; "#,
-    r#"r=${t%%/node_modules/*}/.run.$$; { echo > "$r"; } 2>/dev/null; "#,
+    r#"v=${t##*/aoe-plugin-adapters/}; r=${t%/"${v#*/*/*/}"}/.run.$$; { echo > "$r"; } 2>/dev/null; "#,
     r#"[ "$(readlink "$l")" = "$t" ] && break; rm -f "$r"; done; fi; exec "$b" "$@""#,
 );
 
