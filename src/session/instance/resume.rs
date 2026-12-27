@@ -1057,26 +1057,32 @@ impl Instance {
         let prepared =
             self.prepare_launch_command_in(CaptureStorage::Scoped(storage), expected.clone());
         self.unwritten_retry_sid = None;
-        match prepared {
+        let error = match prepared {
             Ok(prepared)
                 if !prepared.is_existing
                     && self.agent_session_id.as_deref() == Some(sid)
                     && mint.allows(&prepared) =>
             {
-                tracing::info!(target: "session.store", session = %self.id, sid,
-                    "starting the unconfirmed conversation again under the same id");
-                Some(self.spawn_prepared_launch(size, storage, prepared))
+                // From here the retry may leave a live pane that nothing can prove, and a marker
+                // would make the next restart abandon its conversation.
+                match self.clear_resume_probe_failure(storage, &expected) {
+                    Ok(()) => {
+                        tracing::info!(target: "session.store", session = %self.id, sid,
+                            "starting the unconfirmed conversation again under the same id");
+                        return Some(self.spawn_prepared_launch(size, storage, prepared));
+                    }
+                    Err(error) => Some(error),
+                }
             }
-            Ok(_) => {
-                self.adopt_conversation_state(expected);
-                None
-            }
-            Err(error) => {
-                tracing::warn!(target: "session.store", session = %self.id, sid,
-                    error = %format_args!("{error:#}"), "could not prepare the same id again");
-                None
-            }
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        if let Some(error) = error {
+            tracing::warn!(target: "session.store", session = %self.id, sid,
+                error = %format_args!("{error:#}"), "could not prepare the same id again");
         }
+        self.adopt_conversation_state(expected);
+        None
     }
 
     /// Drops a spent fork parent, and returns a pending one whose child is absent.

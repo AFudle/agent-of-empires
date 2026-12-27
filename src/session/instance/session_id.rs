@@ -1197,6 +1197,30 @@ impl Instance {
         self.resume_probe_failed_sid = disk.resume_probe_failed_sid;
         Ok(())
     }
+
+    /// Drop the failure marker of the conversation this launch is about to start again.
+    pub(super) fn clear_resume_probe_failure(
+        &mut self,
+        storage: &dyn crate::session::SessionStore,
+        expected: &ConversationState,
+    ) -> Result<()> {
+        let generation = self.lifecycle_generation;
+        storage.update(|rows, _| {
+            let row = rows
+                .iter_mut()
+                .find(|row| row.id == self.id)
+                .ok_or(LifecycleReservationError::Superseded)?;
+            anyhow::ensure!(
+                row.lifecycle_reservation_is_owned(LifecycleOperation::Launch, generation)
+                    && expected.matches_launch_observation(row),
+                LifecycleReservationError::Superseded
+            );
+            row.resume_probe_failed_sid = None;
+            Ok(())
+        })?;
+        self.resume_probe_failed_sid = None;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

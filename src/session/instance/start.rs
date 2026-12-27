@@ -2460,13 +2460,14 @@ mod tests {
     #[serial_test::serial]
     fn an_indeterminate_retry_leaves_no_failure_marker() {
         crate::tmux::test_helpers::require_tmux!();
-        // The stored row changes under the retry alone, so its probe can prove nothing.
+        // The stored row changes under the retry alone, before the launch publishes: its
+        // publication is skipped and its probe can prove nothing.
         let observer = std::cell::RefCell::new(None);
         let (outcome, [row, stored], launches) = relaunch_unwritten(RELAUNCH, |row| {
             use super::test_support::{FinalizeObserver, FinalizePhase};
             let change = |row: &Instance, phase| {
                 let minted = row.minted_launch.as_ref().map(|minted| &*minted.launch_id);
-                if !matches!(phase, FinalizePhase::After)
+                if !matches!(phase, FinalizePhase::Before)
                     || minted != crate::plugin::agent_integration::active_launch(row)
                 {
                     return;
