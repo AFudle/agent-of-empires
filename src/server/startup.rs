@@ -280,15 +280,15 @@ where
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Keeps the signed featured list current, and applies one that any aoe process stored, so
-/// a withdrawn plugin's worker stops.
+/// a withdrawn plugin's worker stops and, with automatic updates on, its replacement starts.
 async fn follow_featured_list(
     host: Option<Arc<crate::plugin::host::PluginHost>>,
     read_only: bool,
     shutdown: CancellationToken,
 ) {
-    use crate::plugin::featured_remote;
-    // The registry may predate a list another process stored, so the first tick applies it.
+    use crate::plugin::{auto_update, featured_remote};
     let mut applied = None;
+    let mut starting = true;
     let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
     hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -303,24 +303,20 @@ async fn follow_featured_list(
         {
             featured_remote::refresh().await;
         }
-        let stored = featured_remote::cached_serial();
-        if stored == applied {
-            continue;
-        }
-        match tokio::task::spawn_blocking(crate::plugin::reload_registry_if_config_reads).await {
-            Ok(Ok(registry)) => {
-                if let Some(host) = &host {
-                    host.reconcile(&registry).await;
-                }
-                applied = stored;
+        if let Some(registry) = featured_remote::apply_stored(&mut applied).await {
+            if let Some(host) = &host {
+                host.reconcile(&registry).await;
             }
-            Ok(Err(e)) => {
-                tracing::warn!(target: "plugin.host", "the new featured list waits for a readable config: {e:#}");
-            }
-            Err(e) => {
-                tracing::warn!(target: "plugin.host", "applying the new featured list failed: {e}");
+            // The startup sweep covers the first list.
+            if !starting {
+                let notifier = host
+                    .clone()
+                    .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
+                auto_update::run_if_enabled(&crate::session::Config::load_or_warn(), notifier)
+                    .await;
             }
         }
+        starting = false;
     }
 }
 

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -84,6 +85,38 @@ pub(super) fn cached() -> Option<SignedList> {
 /// Which list `FeaturedIndex::load` merges now; `None` while only the built-in one applies.
 pub fn cached_serial() -> Option<u64> {
     cached().map(|list| list.serial)
+}
+
+/// Reloads the registry when the stored list is not the one `applied` names. Any aoe process
+/// may have stored it, also before this one loaded its registry, so start with `None`.
+pub async fn apply_stored(applied: &mut Option<u64>) -> Option<Arc<super::PluginRegistry>> {
+    let stored = cached_serial();
+    if stored == *applied {
+        return None;
+    }
+    match tokio::task::spawn_blocking(super::reload_registry_if_config_reads).await {
+        Ok(Ok(registry)) => {
+            *applied = stored;
+            Some(registry)
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(target: "plugin.host", "the new featured list waits for a readable config: {e:#}");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(target: "plugin.host", "applying the new featured list failed: {e}");
+            None
+        }
+    }
+}
+
+/// Keeps a running TUI on the list its Daemon stores.
+pub async fn follow_stored() {
+    let mut applied = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        apply_stored(&mut applied).await;
+    }
 }
 
 fn store(keys: &[&str], path: &Path, bytes: &[u8]) -> Result<()> {

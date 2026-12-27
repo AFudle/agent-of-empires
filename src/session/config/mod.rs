@@ -3282,11 +3282,12 @@ pub struct UpdatesConfig {
     )]
     pub update_check_mode: UpdateCheckMode,
 
-    /// Auto-update installed external plugins when the Daemon (`aoe serve`) starts.
+    /// Auto-update installed external plugins when the Daemon (`aoe serve`) starts and
+    /// when it gets a new featured list.
     /// Off by default. The sweep applies only updates that need no new consent;
     /// any version that changes capabilities, build steps, or UI slots is left
     /// for a manual `aoe plugin update` so its new grant is reviewed.
-    // global_only: the startup sweep reads the global config
+    // global_only: the sweep reads the global config
     // (`Config::load_or_warn`), so a profile/repo override would be silently
     // ignored; show it but do not offer non-global scopes.
     #[serde(default)]
@@ -3294,7 +3295,7 @@ pub struct UpdatesConfig {
         label = "Update plugins automatically",
         widget = "toggle",
         global_only,
-        summary = "When the Daemon starts. Installs plugin updates that don't ask for anything new. Updates that need new permissions still wait for you."
+        summary = "When the Daemon starts, and when a featured plugin release is added or withdrawn. Installs plugin updates that don't ask for anything new. Updates that need new permissions still wait for you."
     )]
     pub auto_update_plugins: bool,
 }
