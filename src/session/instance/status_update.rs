@@ -49,11 +49,11 @@ fn owned_input_status(
     height: Option<usize>,
     observation: &tmux::Observation<'_>,
 ) -> Option<(Option<Status>, &'static str)> {
-    // A rule that kept the last status published nothing, so a hook that holds input still decides,
-    // whichever plan read the pane. It expires as it does when no rule matches.
-    let hook = observation
-        .hook()
-        .filter(|hook| hook.status != Status::Idle && !hook.running_expired());
+    // A plugin rule that kept the last status published nothing, so a hook that holds input still
+    // decides. It expires as it does when no rule matches.
+    let hook = observation.hook().filter(|hook| {
+        plan.reads_plugin_rules() && hook.status != Status::Idle && !hook.running_expired()
+    });
     let status = match (status, hook) {
         (Some((None, _)), Some(hook)) => Some((Some(hook.status), Instance::HOOK_RULE)),
         _ => status,
@@ -2029,16 +2029,17 @@ contains = "task failed"
         crate::hooks::cleanup_hook_status_dir(&inst.id);
     }
 
-    /// A `keep_status` match publishes nothing, so the hook alone can hold input.
+    /// A plugin's `keep_status` match publishes nothing, so the hook alone can hold input. Core's
+    /// own rules leave the read as it is.
     #[test]
     #[serial_test::serial]
-    fn a_hook_holds_input_behind_a_kept_status_on_every_plan() {
+    fn a_hook_holds_input_behind_a_plugins_kept_status() {
         use crate::plugin::agent_integration::tests::takeover_plugin;
         use crate::tmux::status_detection::LEGACY_RUNNING_HOOK_MAX_AGE;
         let _home = crate::session::test_support::isolate_app_dir();
         let (fresh, stale) = (Duration::ZERO, LEGACY_RUNNING_HOOK_MAX_AGE);
         let (kept, running) = ((None, "menu"), (Some(Status::Running), "busy"));
-        let check = |inst: &Instance, owned: bool| {
+        let check = |inst: &Instance, owned: bool, plugin_rules: bool| {
             let tool = inst.tool.as_str();
             let plan =
                 tmux::DetectionPlan::for_instance(inst, &inst.source_profile, tool, tool).unwrap();
@@ -2058,23 +2059,24 @@ contains = "task failed"
                 let observation = tmux::Observation::new("", Some(observed));
                 let input =
                     owned_input_status(&plan, Some(read), None, ("quiet", 0), None, &observation);
+                let expected = if plugin_rules { expected } else { read.0 };
                 assert_eq!(input.unwrap().0, expected, "{tool} {read:?} {observed:?}");
             }
         };
         {
             let (_registry, plugin_defined) = hooked_pane_plugin();
-            check(&plugin_defined, false);
+            check(&plugin_defined, false, true);
         }
         let plugins = takeover_plugin("aoe.takeover", "claude", true, true);
         let _registry = crate::plugin::install_test_registry(plugins);
         let mut claude = Instance::new("kept-status-hook", "/tmp");
         claude.tool = "claude".into();
-        check(&claude, false);
+        check(&claude, false, false);
         claude.launch_declaration = Some(crate::session::LaunchDeclaration {
             plugin: "aoe.takeover".into(),
             command: "claude-next".into(),
         });
-        check(&claude, true);
+        check(&claude, true, true);
     }
 
     #[test]

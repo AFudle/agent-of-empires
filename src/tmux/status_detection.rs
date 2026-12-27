@@ -276,6 +276,11 @@ impl<'a> DetectionPlan<'a> {
         self.owned
     }
 
+    /// Whether the pane rules in force are a plugin's declaration, not core's manifest.
+    pub fn reads_plugin_rules(&self) -> bool {
+        self.owned || self.declared_fallback
+    }
+
     /// For an owned plan, what core's detector reads from the `visible` rows for an input check:
     /// a dialog it reads as waiting whatever the declared status or observation, or, when the
     /// declared read is `idle`, its prompt-box or title rule under the captured `observation`
