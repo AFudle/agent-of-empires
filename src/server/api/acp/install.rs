@@ -172,7 +172,8 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 /// Switches PATH to the staged version, with the same arguments. A rename moves the link, so an
 /// interruption leaves the old version or the new one. It runs on its own once the approval is
 /// checked again, so an npm run that outlives the request or the Daemon never gets here.
-/// It removes the version it replaces and any an hour old, never one another install just staged.
+/// It removes the version its link had and any an hour old, such as one of an earlier lock, never
+/// one another install just staged.
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$5"; [ -x "$t/$5/$3" ]; "#,

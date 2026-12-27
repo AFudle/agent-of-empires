@@ -583,6 +583,13 @@ pub fn check_recovery_evidence() -> Result<()> {
     check_recovery_evidence_inner(true)
 }
 
+/// [`check_recovery_evidence`] for async callers: recovery can wait for the operation lock.
+pub(super) async fn check_recovery_evidence_async() -> Result<()> {
+    tokio::task::spawn_blocking(check_recovery_evidence)
+        .await
+        .context("plugin recovery check failed")?
+}
+
 fn check_not_fenced_by_this_process(root: &Path) -> Result<()> {
     let state = RECOVERY_STATE.lock();
     if state.unknown_root || state.roots.contains(root) {
@@ -746,6 +753,13 @@ pub fn web_toggle_error(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+async fn set_enabled_async(plugin_id: &str, enabled: bool) -> Result<()> {
+    let id = plugin_id.to_owned();
+    tokio::task::spawn_blocking(move || set_enabled(&id, enabled))
+        .await
+        .context("plugin toggle failed")?
+}
+
 /// Web RPC errors are terminal: idempotent local writes would bypass daemon
 /// authorization and live-worker reconciliation. Other plugins retain local fallback.
 pub async fn set_enabled_live(plugin_id: &str, enabled: bool) -> Result<LiveToggle> {
@@ -755,7 +769,7 @@ pub async fn set_enabled_live(plugin_id: &str, enabled: bool) -> Result<LiveTogg
     let endpoint = match crate::acp::client::discovery::discover_local() {
         Ok(endpoint) => endpoint,
         Err(_) => {
-            set_enabled(plugin_id, enabled)?;
+            set_enabled_async(plugin_id, enabled).await?;
             return Ok(LiveToggle::Local);
         }
     };
@@ -771,7 +785,7 @@ pub async fn set_enabled_live(plugin_id: &str, enabled: bool) -> Result<LiveTogg
         }
         Err(e) if plugin_id == "aoe.web" => Err(web_toggle_error(e.into())),
         Err(e) => {
-            set_enabled(plugin_id, enabled)?;
+            set_enabled_async(plugin_id, enabled).await?;
             Ok(LiveToggle::LocalDaemonStale {
                 reason: format!("{e}"),
             })
