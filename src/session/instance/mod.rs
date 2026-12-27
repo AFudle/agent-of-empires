@@ -485,6 +485,8 @@ pub struct TerminalHandoffLaunch {
     pub birth_inventory: Option<crate::tmux::utils::PaneBirthInventory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) launch_declaration: Option<LaunchDeclaration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sandbox_launch: Option<SandboxLaunch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -498,6 +500,8 @@ pub struct NativeBirthCheckpoint {
     launch_executable: Option<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     launch_declaration: Option<LaunchDeclaration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sandbox_launch: Option<SandboxLaunch>,
     omp_capture_metadata: Option<OmpCaptureMetadata>,
 }
 

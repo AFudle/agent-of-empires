@@ -688,6 +688,7 @@ impl Instance {
             self.adopt_conversation_state(launch.launched.clone());
             self.capture_started_at = launch.capture_started_at;
             self.launch_declaration = launch.launch_declaration;
+            self.sandbox_launch = launch.sandbox_launch;
             self.finalize_launch_with_store(
                 session.name(),
                 storage,
@@ -704,12 +705,23 @@ impl Instance {
             );
             self.capture_started_at = launch.capture_started_at;
             self.launch_declaration = launch.launch_declaration;
+            self.sandbox_launch = launch.sandbox_launch;
             self.maybe_start_poller_since_in(CaptureStorage::Scoped(storage))?;
         }
         if self.lifecycle_reservation_is_owned(LifecycleOperation::Launch, key.generation) {
-            self.commit_lifecycle_launch(storage, key.generation, false, None)?;
+            return self.commit_lifecycle_launch(storage, key.generation, false, None);
         }
-        Ok(())
+        // The recovery's claim releases in the background and may be gone already; the next
+        // restart needs the records all the same.
+        storage.update(|rows, _| {
+            let row = rows
+                .iter_mut()
+                .find(|row| row.id == self.id && row.lifecycle_generation == key.generation)
+                .ok_or(LifecycleReservationError::Superseded)?;
+            row.launch_declaration.clone_from(&self.launch_declaration);
+            row.sandbox_launch.clone_from(&self.sandbox_launch);
+            Ok(())
+        })
     }
 
     fn validate_terminal_handoff_target(
@@ -936,6 +948,7 @@ impl Instance {
                 prior_launch = Some((
                     self.launch_executable.take(),
                     self.launch_declaration.take(),
+                    self.sandbox_launch.take(),
                 ));
                 self.apply_prepared_launch_state(&mut prepared, omp_capture_metadata.as_ref());
                 prepared.launch_env.pane.push(tmux::PaneEnvMutation::set(
@@ -957,6 +970,7 @@ impl Instance {
                     receipt: None,
                     birth_inventory: Some(birth_inventory),
                     launch_declaration: self.launch_declaration.clone(),
+                    sandbox_launch: self.sandbox_launch.clone(),
                 })
             } else {
                 None
@@ -1133,6 +1147,7 @@ impl Instance {
                     capture_started_at: self.capture_started_at,
                     launch_executable: self.launch_executable.clone(),
                     launch_declaration: self.launch_declaration.clone(),
+                    sandbox_launch: self.sandbox_launch.clone(),
                     omp_capture_metadata: omp_capture_metadata.clone(),
                 };
                 storage.update(|rows, _| {
@@ -1181,9 +1196,10 @@ impl Instance {
                 None => {
                     self.adopt_conversation_state(prior);
                     self.capture_started_at = prior_capture_started_at;
-                    if let Some((executable, declaration)) = prior_launch {
+                    if let Some((executable, declaration, sandbox_launch)) = prior_launch {
                         self.launch_executable = executable;
                         self.launch_declaration = declaration;
+                        self.sandbox_launch = sandbox_launch;
                     }
                     None
                 }
@@ -1228,6 +1244,7 @@ impl Instance {
         self.capture_started_at = checkpoint.capture_started_at;
         self.launch_executable = checkpoint.launch_executable;
         self.record_launch_declaration(checkpoint.launch_declaration);
+        self.sandbox_launch = checkpoint.sandbox_launch;
         if !checkpoint.launched.matches(self) {
             self.adopt_conversation_state(checkpoint.launched);
             self.finalize_launch_with_store(

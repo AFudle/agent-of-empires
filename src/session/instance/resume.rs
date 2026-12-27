@@ -2945,6 +2945,8 @@ command = "prime-agent"
                 plugin: "recovered-plugin".into(),
                 command: "claude".into(),
             };
+            let sandbox_launch =
+                crate::session::test_support::sandbox_launch_record(root.path(), "recovered");
             storage
                 .update(|rows, _| {
                     let stored = rows.iter_mut().find(|stored| stored.id == row.id).unwrap();
@@ -2966,6 +2968,7 @@ command = "prime-agent"
                             capture_started_at: None,
                             launch_executable: None,
                             launch_declaration: Some(declaration.clone()),
+                            sandbox_launch: Some(sandbox_launch.clone()),
                             omp_capture_metadata: None,
                         })
                     });
@@ -2997,6 +3000,7 @@ command = "prime-agent"
                 }
             );
             assert_eq!(stored.launch_declaration, matches.then_some(declaration));
+            assert_eq!(stored.sandbox_launch, matches.then_some(sandbox_launch));
             let current = row.capture_revival_target().unwrap().unwrap();
             assert_eq!(current.pane.identity, receipt.identity);
         }

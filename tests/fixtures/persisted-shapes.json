@@ -860,6 +860,38 @@
             "socket": "string"
           }
         },
+        "sandbox_launch": {
+          "container": {
+            "id": "string",
+            "mounts": [
+              {
+                "container_path": "string",
+                "host_path": "string",
+                "read_only": "boolean"
+              }
+            ],
+            "name": "string",
+            "runtime": {
+              "cwd": "string",
+              "endpoint": "string",
+              "global_arguments": [
+                "string"
+              ],
+              "kind": "string",
+              "local_mounts": "boolean",
+              "program": "string",
+              "routing": [
+                [
+                  "string"
+                ]
+              ]
+            },
+            "shadow_mounts": [
+              "string"
+            ]
+          },
+          "launch_id": "string"
+        },
         "session_name": "string"
       },
       "notify_on_error": "boolean",
@@ -1535,6 +1567,38 @@
               "pid": "number",
               "socket": "string"
             }
+          },
+          "sandbox_launch": {
+            "container": {
+              "id": "string",
+              "mounts": [
+                {
+                  "container_path": "string",
+                  "host_path": "string",
+                  "read_only": "boolean"
+                }
+              ],
+              "name": "string",
+              "runtime": {
+                "cwd": "string",
+                "endpoint": "string",
+                "global_arguments": [
+                  "string"
+                ],
+                "kind": "string",
+                "local_mounts": "boolean",
+                "program": "string",
+                "routing": [
+                  [
+                    "string"
+                  ]
+                ]
+              },
+              "shadow_mounts": [
+                "string"
+              ]
+            },
+            "launch_id": "string"
           }
         },
         "launch_required": "boolean",
