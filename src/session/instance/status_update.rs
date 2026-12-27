@@ -49,12 +49,15 @@ fn owned_input_status(
     height: Option<usize>,
     observation: &tmux::Observation<'_>,
 ) -> Option<(Option<Status>, &'static str)> {
-    // A rule that kept the last status published nothing, so a waiting hook still refuses input,
-    // whichever plan read the pane.
-    let hook = observation.hook().map(|hook| hook.status);
-    if matches!(status, Some((None, _))) && hook == Some(Status::Waiting) {
-        return Some((hook, Instance::HOOK_RULE));
-    }
+    // A rule that kept the last status published nothing, so a hook that holds input still decides,
+    // whichever plan read the pane. It expires as it does when no rule matches.
+    let hook = observation
+        .hook()
+        .filter(|hook| hook.status != Status::Idle && !hook.running_expired());
+    let status = match (status, hook) {
+        (Some((None, _)), Some(hook)) => Some((Some(hook.status), Instance::HOOK_RULE)),
+        _ => status,
+    };
     let (frame, lines) = match fresh {
         Some(fresh) => (fresh, plan.capture_policy().scope.lines()),
         None => capture,
@@ -2026,31 +2029,36 @@ contains = "task failed"
         crate::hooks::cleanup_hook_status_dir(&inst.id);
     }
 
-    /// A `keep_status` match over a dialog publishes nothing, so the hook alone can refuse input.
+    /// A `keep_status` match publishes nothing, so the hook alone can hold input.
     #[test]
     #[serial_test::serial]
-    fn a_waiting_hook_refuses_input_behind_a_kept_status_on_every_plan() {
+    fn a_hook_holds_input_behind_a_kept_status_on_every_plan() {
         use crate::plugin::agent_integration::tests::takeover_plugin;
+        use crate::tmux::status_detection::LEGACY_RUNNING_HOOK_MAX_AGE;
         let _home = crate::session::test_support::isolate_app_dir();
+        let (fresh, stale) = (Duration::ZERO, LEGACY_RUNNING_HOOK_MAX_AGE);
         let (kept, running) = ((None, "menu"), (Some(Status::Running), "busy"));
         let check = |inst: &Instance, owned: bool| {
             let tool = inst.tool.as_str();
             let plan =
                 tmux::DetectionPlan::for_instance(inst, &inst.source_profile, tool, tool).unwrap();
             assert_eq!(plan.is_owned(), owned, "{tool}");
-            for (read, hook, expected) in [
-                (kept, Status::Waiting, Some(Status::Waiting)),
-                (kept, Status::Running, None),
-                (running, Status::Waiting, Some(Status::Running)),
+            for (read, hook, age, expected) in [
+                (kept, Status::Waiting, stale, Some(Status::Waiting)),
+                (kept, Status::Running, fresh, Some(Status::Running)),
+                (kept, Status::Running, stale, None),
+                (kept, Status::Error, stale, Some(Status::Error)),
+                (kept, Status::Idle, fresh, None),
+                (running, Status::Waiting, fresh, Some(Status::Running)),
             ] {
-                let hook = tmux::detect::HookObservation {
+                let observed = tmux::detect::HookObservation {
                     status: hook,
-                    age: None,
+                    age: Some(age),
                 };
-                let observation = tmux::Observation::new("", Some(hook));
+                let observation = tmux::Observation::new("", Some(observed));
                 let input =
                     owned_input_status(&plan, Some(read), None, ("quiet", 0), None, &observation);
-                assert_eq!(input.unwrap().0, expected, "{tool} {read:?}");
+                assert_eq!(input.unwrap().0, expected, "{tool} {read:?} {observed:?}");
             }
         };
         {
