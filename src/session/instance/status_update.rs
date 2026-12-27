@@ -6,7 +6,8 @@ use super::*;
 /// The rule a status read reports when the pane could not be captured and nothing else decides.
 pub const CAPTURE_FAILED_RULE: &str = "capture_failed";
 
-/// The `last_error` of a kept Error that has no explanation while its pane can't be read.
+/// The `last_error` of a kept Error that has no explanation of its own: its pane can't be read, or
+/// could not be and no status was published since.
 const PANE_UNREAD_ERROR: &str =
     "AoE could not read this Session's terminal. The Session is still in tmux, and AoE keeps trying.";
 
@@ -523,7 +524,13 @@ impl Instance {
     ) {
         let prior = self.agent_mode.take();
         let had_mode = prior.is_some();
+        // The poll drops these texts once tmux shows the pane, but may then publish no status.
+        let unread = self.last_error.absence().is_some()
+            || self.last_error.as_deref() == Some(PANE_UNREAD_ERROR);
         let evidence = self.poll_screen(metadata, resolved_name, had_mode);
+        if unread {
+            self.explain_unread_error();
+        }
         self.settle_mode(prior, evidence);
     }
 
@@ -2170,6 +2177,46 @@ contains = "task failed"
             let text = (expected == Status::Error).then_some(PANE_UNREAD_ERROR);
             assert_eq!(inst.last_error.as_deref(), text, "{tool} {before:?}");
             crate::hooks::cleanup_hook_status_dir(&inst.id);
+        }
+    }
+
+    /// A `keep_status` screen publishes nothing, so an Error whose text spoke for an unread or
+    /// missing pane still has one; a published status replaces it.
+    #[test]
+    #[serial_test::serial]
+    fn a_kept_error_has_a_text_until_a_status_is_published() {
+        if !tmux_available() {
+            crate::test_require::skip_or_fail("tmux not available");
+            return;
+        }
+        let home = crate::session::test_support::isolate_app_dir();
+        let viewer = "showing detailed transcript, ctrl+o to toggle";
+        for (label, absent, screen, expected) in [
+            ("unread, viewer", false, viewer, Some(PANE_UNREAD_ERROR)),
+            ("gone, viewer", true, viewer, Some(PANE_UNREAD_ERROR)),
+            ("unread, published", false, "turn over", None),
+        ] {
+            let mut inst = Instance::new("aoe_test_kept_error", "/tmp");
+            inst.tool = "claude".into();
+            inst.view = crate::session::View::Terminal;
+            inst.status = Status::Error;
+            if absent {
+                inst.last_error
+                    .latch_tmux(TmuxAbsence::Gone, TMUX_SESSION_GONE_ERROR);
+            } else {
+                inst.last_error.set(PANE_UNREAD_ERROR);
+            }
+            let frame = home.path().join("frame.txt");
+            std::fs::write(&frame, format!("{screen}\n")).unwrap();
+            let name = tmux::Session::generate_name(&inst.id, &inst.title);
+            let _pane = spawn_pane(&name, &format!("cat {}; sleep 300", shell_quote(&frame)));
+            assert!(wait_for_pane(&name, screen), "{label}: never painted");
+            let cache = crate::tmux::SessionCacheGuard::capture();
+            cache.force_present(&[name.as_str()]);
+            let metadata = live_pane_metadata(&name, "claude", None);
+            inst.update_status_with_metadata_inner(Some(&metadata), Some(&name));
+            assert_eq!(inst.status == Status::Error, expected.is_some(), "{label}");
+            assert_eq!(inst.last_error.as_deref(), expected, "{label}");
         }
     }
 
