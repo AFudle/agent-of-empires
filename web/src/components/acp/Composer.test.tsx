@@ -10,6 +10,7 @@ import {
 
 import { clearScheduleAttempt, getScheduleAttempt, saveScheduleAttempt } from "../../lib/acpDrafts";
 import { requestComposerPrefill } from "../../lib/composerPrefill";
+import { consumePendingSwitchAgent, requestSwitchAgent } from "../../lib/switchAgentTrigger";
 import type { PluginUiEntry, SpeechText } from "../../lib/api";
 import type { PromptAttachmentInput, QueuedPrompt } from "../../lib/acpTypes";
 import { buildSkillIndex, type SkillIndex } from "../../lib/skillProvenance";
@@ -17,6 +18,7 @@ import { NoSound, startRecorder, type RecorderEvents } from "../../lib/speechRec
 import { toastBus, type ToastApi } from "../../lib/toastBus";
 import type { ComposerField } from "./composerField";
 import { Composer } from "./Composer";
+import { SandboxImageBuildingContext } from "../dialogHooks";
 
 const { skillIndexRef, entriesRef } = vi.hoisted(() => ({
   skillIndexRef: { current: { labelsByKey: new Map<string, Set<string>>() } as SkillIndex },
@@ -1204,4 +1206,44 @@ describe("dictation", () => {
     expect(cancel).toHaveBeenCalledTimes(2);
     expect(textarea().value).toBe("draft fix the work tree");
   });
+});
+
+it("keeps another Session's switch dialog open when a switch closed for its image build completes", async () => {
+  onTestFinished(() => void consumePendingSwitchAgent("b"));
+  let finishSwitch: (response: unknown) => void = () => {};
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string) => {
+      if (String(url).includes("/switch-agent")) return new Promise((resolve) => (finishSwitch = resolve));
+      if (String(url).startsWith("/api/acp/agents")) {
+        return Promise.resolve(json([{ name: "codex", description: "Codex", command: "codex-acp" }]));
+      }
+      return Promise.resolve(json(String(url).startsWith("/api/agents") ? [] : { primer: "recap" }));
+    }),
+  );
+  const view = (building: boolean) => (
+    <>
+      <SandboxImageBuildingContext.Provider value={building}>
+        <Harness sessionId="a" />
+      </SandboxImageBuildingContext.Provider>
+      <Harness sessionId="b" />
+    </>
+  );
+  const { rerender, container } = render(view(false));
+  act(() => requestSwitchAgent("a"));
+  const confirm = await screen.findByRole("button", { name: /^Switch to codex/i });
+  await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(confirm);
+  await screen.findByText("Switching...");
+  rerender(view(true));
+  await waitFor(() => expect(screen.queryByTestId("switch-agent-modal")).toBeNull());
+
+  act(() => requestSwitchAgent("b"));
+  await screen.findByTestId("switch-agent-modal");
+  finishSwitch(json({ session_id: "a", agent: "codex", before_seq: 1, switch_seq: 2, status: "switched" }));
+
+  await waitFor(() => expect(container.querySelector("textarea")!.value).toContain("CONTEXT HANDOFF"));
+  await flush();
+  expect(screen.queryByTestId("switch-agent-modal")).not.toBeNull();
 });

@@ -31,7 +31,7 @@ import { sessionEntries } from "../../lib/pluginUi";
 import { usePluginUiEntries } from "../../lib/pluginUiContext";
 import { speechRecognitionSupported } from "../../lib/voiceSupport";
 import {
-  clearPendingSwitchAgent,
+  consumePendingSwitchAgent,
   getPendingSwitchAgent,
   subscribePendingSwitchAgent,
 } from "../../lib/switchAgentTrigger";
@@ -880,7 +880,7 @@ export function Composer(props: Props) {
         open={pendingSwitchAgentSessionId === sessionId}
         sessionId={sessionId}
         currentAgent={props.currentAgent}
-        onClose={() => clearPendingSwitchAgent()}
+        onClose={() => consumePendingSwitchAgent(sessionId)}
         onPrefill={prefillRecap}
         trigger="manual"
       />
