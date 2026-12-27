@@ -335,6 +335,7 @@ impl Instance {
                 .clone_from(&self.host_terminal_takeover_owner);
             stored.active_execution = self.active_execution.clone();
             stored.unresolved_launch.clone_from(&self.unresolved_launch);
+            stored.sandbox_launch.clone_from(&self.sandbox_launch);
             if restart && stored.agent_session_id == self.agent_session_id {
                 stored.set_resume_failure(self.resume_failure());
             }
@@ -462,6 +463,7 @@ impl Instance {
             row.capture_started_at = self.capture_started_at;
             row.launch_executable.clone_from(&self.launch_executable);
             row.launch_declaration.clone_from(&self.launch_declaration);
+            row.sandbox_launch.clone_from(&self.sandbox_launch);
             row.host_terminal_takeover_owner
                 .clone_from(&self.host_terminal_takeover_owner);
             if let (Some(prior), Some(current), Some(stored)) = (

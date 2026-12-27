@@ -2551,7 +2551,7 @@ mod tests {
             assert!(row.last_error_evidence.is_none());
             assert_eq!(stored.status, Status::Starting);
             assert!(stored.lifecycle_reservation.is_none());
-            for row in [&row, &stored] {
+            for (copy, row) in [("memory", &row), ("stored", &stored)] {
                 assert_eq!(row.agent_session_id.as_deref(), Some(sid.as_str()));
                 assert_eq!(row.resume_failure(), ResumeFailure::default());
                 assert_eq!(row.unresolved_launch.is_some(), sandboxed);
@@ -2559,6 +2559,13 @@ mod tests {
                 assert_eq!(
                     Some(minted.launch_id.as_str()),
                     crate::plugin::agent_integration::active_launch(row)
+                );
+                // What the next restart stops in the container.
+                let recorded = row.sandbox_launch.as_ref();
+                assert_eq!(
+                    recorded.map(|launch| launch.launch_id.as_str()),
+                    sandboxed.then_some(minted.launch_id.as_str()),
+                    "{copy} sandboxed={sandboxed}"
                 );
             }
         }
