@@ -720,6 +720,44 @@ impl Instance {
         config
     }
 
+    /// `environment` with each relative config-dir variable resolved against the agent's working
+    /// directory, as the agent reads it, not against the daemon's.
+    fn launch_paths(
+        &self,
+        agent: &crate::agents::AgentDef<'_>,
+        mut environment: Vec<String>,
+    ) -> Vec<String> {
+        let cwd = std::fs::canonicalize(&self.project_path)
+            .unwrap_or_else(|_| PathBuf::from(&self.project_path));
+        let own = [
+            agent
+                .hook_config
+                .as_ref()
+                .and_then(|hooks| hooks.config_dir_env_var),
+            agent
+                .trust
+                .and_then(|trust| trust.config_dir_env_var.as_deref()),
+            agent
+                .native_store
+                .map(|store| store.config_dir_env.as_str()),
+        ];
+        // The built-in agents' variables, which the other-agent guards read too.
+        let builtin = [
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "CURSOR_CONFIG_DIR",
+            "GEMINI_CLI_TRUSTED_FOLDERS_PATH",
+        ];
+        for variable in own.into_iter().flatten().chain(builtin) {
+            let value = crate::hooks::resolve_config_dir_override(variable, &environment);
+            if let Some(value) = value.filter(|value| Path::new(value).is_relative()) {
+                let path = crate::git::template::lexical_normalize(&cwd.join(value));
+                environment.push(format!("{variable}={}", path.display()));
+            }
+        }
+        environment
+    }
+
     fn ensure_disclosed_host_hook_path(
         &self,
         agent: Option<&crate::agents::AgentDef<'_>>,
@@ -731,8 +769,8 @@ impl Instance {
         if !self.host_hook_approval_check(agent, &config)? {
             return Ok(());
         }
-        let profile_environment = self.profile_host_environment();
-        let resolved_environment = self.resolved_host_environment();
+        let profile_environment = self.launch_paths(agent, self.profile_host_environment());
+        let resolved_environment = self.launch_paths(agent, self.resolved_host_environment());
         let profile_home = host_home(&profile_environment)
             .context("home directory unavailable for disclosed hook path")?;
         let resolved_home = host_home(&resolved_environment)
@@ -854,6 +892,7 @@ impl Instance {
         } else {
             self.resolved_host_environment()
         };
+        let environment = self.launch_paths(agent, environment);
         let Some(home) = host_home(&environment) else {
             return;
         };
@@ -962,7 +1001,7 @@ impl Instance {
         let project_path = std::fs::canonicalize(&self.project_path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| self.project_path.clone());
-        let environment = self.resolved_host_environment();
+        let environment = self.launch_paths(agent, self.resolved_host_environment());
         let config_dir = config.session.agent_config_dir_for(&self.tool, &home);
         // One writer per origin: an agent with a trust table (a declaration or the
         // bundled Claude fallback) writes through it; other native agents by name.
@@ -982,7 +1021,7 @@ impl Instance {
             let path = trust_path(&home, &environment);
             // `aoe hooks status` discloses the path the profile resolves; a
             // `before_session` redirect must not move the write elsewhere.
-            let profile_environment = self.profile_host_environment();
+            let profile_environment = self.launch_paths(agent, self.profile_host_environment());
             let disclosed = host_home(&profile_environment)
                 .map(|profile_home| trust_path(&profile_home, &profile_environment));
             if disclosed
@@ -1724,6 +1763,50 @@ mod tests {
             }
         }
         assert!(tmp.path().join("recorded/settings.json").exists());
+    }
+
+    /// A relative config-dir variable names a folder in the project, where the agent runs, not in
+    /// the daemon's working directory.
+    #[test]
+    #[serial_test::serial]
+    fn a_relative_store_variable_resolves_in_the_project() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _home_guard = crate::session::test_support::isolate_home(tmp.path());
+        let _app = crate::session::test_support::isolate_app_dir_at(tmp.path());
+        let _env = EnvGuard::unset(&["EXAMPLE_HOME", "CODEX_HOME"]);
+        crate::session::test_support::install_agent_plugin("acme.older", STORE_AND_TRUST_PLUGIN);
+        acknowledge_hooks();
+        let project = tmp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        for (tool, variable, files) in [
+            (
+                "example-helper",
+                "EXAMPLE_HOME",
+                ["settings.json", ".example.json"],
+            ),
+            ("codex", "CODEX_HOME", ["hooks.json", "config.toml"]),
+        ] {
+            // Unique, so a failure leaves nothing that a later run could read.
+            let relative = format!("w-{}", Uuid::new_v4().simple());
+            crate::session::config::update_config(|config| {
+                config.session.pre_trust_agent_folders = true;
+                config.environment = vec![format!("{variable}=./{relative}")];
+            })
+            .unwrap();
+            let mut inst = tool_instance(tool, project.to_str().unwrap());
+            inst.with_hook_agent(|this, agent| {
+                this.ensure_disclosed_host_hook_path(agent).unwrap();
+                this.install_agent_hooks(agent);
+                this.ensure_host_folder_trust(agent);
+            });
+            let stray = Path::new(&relative).exists();
+            let _ = std::fs::remove_dir_all(&relative);
+            assert!(!stray, "{tool} wrote in the daemon's directory");
+            for file in files {
+                assert!(project.join(&relative).join(file).exists(), "{file}");
+            }
+        }
     }
 
     /// #4159: an event can install both an identity extractor and a status
