@@ -105,6 +105,7 @@ pub struct Observation<'a> {
     title: &'a str,
     hook: Option<HookObservation>,
     live_owned: bool,
+    title_unknown: bool,
 }
 
 impl<'a> Observation<'a> {
@@ -113,7 +114,14 @@ impl<'a> Observation<'a> {
             title,
             hook,
             live_owned,
+            title_unknown: false,
         }
+    }
+
+    /// No title was read, so a rule that negates one cannot match.
+    pub fn without_title(mut self) -> Self {
+        self.title_unknown = true;
+        self
     }
 
     pub fn hook(&self) -> Option<HookObservation> {

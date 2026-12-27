@@ -282,6 +282,28 @@ impl Matcher {
                 .any(Matcher::reads_title)
     }
 
+    /// Whether a `not` reads the title; `in_title` is the region inherited from the parent.
+    fn negates_title(&self, in_title: bool) -> bool {
+        let in_title = self
+            .region
+            .map_or(in_title, |region| matches!(region, Region::OscTitle));
+        self.not
+            .iter()
+            .any(|m| m.reads_title() || (in_title && m.region.is_none()))
+            || self
+                .any
+                .iter()
+                .chain(&self.all)
+                .any(|m| m.negates_title(in_title))
+    }
+
+    /// Whether no match is possible without the title.
+    fn requires_title(&self) -> bool {
+        matches!(self.region, Some(Region::OscTitle))
+            || self.all.iter().any(Matcher::requires_title)
+            || (!self.any.is_empty() && self.any.iter().all(Matcher::requires_title))
+    }
+
     fn matches(&self, text: &str, lower: &str, ctx: &MatchContext) -> bool {
         match self.region {
             Some(region) => {
@@ -354,6 +376,15 @@ impl Rule {
         self.is_hook || self.matcher.hook_status.is_some()
     }
 
+    fn negates_title(&self) -> bool {
+        self.matcher
+            .negates_title(matches!(self.region, Region::OscTitle))
+    }
+
+    fn requires_title(&self) -> bool {
+        matches!(self.region, Region::OscTitle) || self.matcher.requires_title()
+    }
+
     fn uses_input_box(&self) -> bool {
         self.region.needs_input_box() || self.matcher.uses_input_box()
     }
@@ -366,6 +397,9 @@ impl Rule {
         input_box: Option<&InputBox>,
         markers: &std::collections::HashMap<String, Marker>,
     ) -> bool {
+        if screen.title_unknown && self.negates_title() {
+            return false;
+        }
         let ctx = MatchContext {
             screen,
             prompt_marker,
@@ -572,6 +606,9 @@ impl Rule {
         input_box: Option<&InputBox>,
         markers: &std::collections::HashMap<String, Marker>,
     ) -> Option<usize> {
+        if screen.title_unknown && self.negates_title() {
+            return None;
+        }
         let text = screen.region_text(self.region, prompt_marker, input_box, markers);
         let lines: Vec<&str> = text.lines().collect();
         let ctx = MatchContext {
@@ -607,7 +644,8 @@ impl Manifest {
             rule.state == Some(Status::Idle)
                 && !rule.skip_state_update
                 && !rule.reads_hook()
-                && !matches!(rule.region, Region::OscTitle)
+                && !rule.requires_title()
+                && !rule.negates_title()
         })
     }
 

@@ -1177,9 +1177,8 @@ impl Instance {
         self.detect_pane_frame(profile, session, Some(capture), Some(pane), true)
     }
 
-    /// Whether the agent's own screen reads as idle by its manifest's rules, with no hook file
-    /// (a predecessor launch can leave one behind) and not by the idle default. The pane title is
-    /// read only for rules that need it.
+    /// Whether the agent's own screen reads as idle by its manifest's rules, with no pane title
+    /// or hook file (a predecessor launch can leave either behind) and not by the idle default.
     /// `None` when no manifest rule can read idle from the screen, or configured rules replace
     /// the manifest (their no-match default reads idle on any screen).
     pub(super) fn screen_reads_idle(&self, session: &tmux::Session, pane_id: &str) -> Option<bool> {
@@ -1196,12 +1195,8 @@ impl Instance {
             return Some(false);
         };
         let clean = tmux::utils::strip_ansi(&content);
-        let title = if plan.capture_policy().fetch_missing_title {
-            tmux::utils::pane_title_at(pane_id).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let detection = plan.detect(&clean, &tmux::Observation::new(&title, None, true));
+        let observation = tmux::Observation::new("", None, true).without_title();
+        let detection = plan.detect(&clean, &observation);
         Some(
             detection.status == Some(Status::Idle)
                 && detection.rule != tmux::detect::Detection::idle_by_default().rule,

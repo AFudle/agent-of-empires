@@ -76,7 +76,8 @@ pub(super) static PLAIN: Adapter = Adapter {
     evidence_names: &[],
     observation_token: |_| None,
     evaluate: |manifest, rows, observation| {
-        let screen = Screen::new(rows, observation.title, &[]);
+        let mut screen = Screen::new(rows, observation.title, &[]);
+        screen.title_unknown = observation.title_unknown;
         manifest
             .evaluate(&screen, observation.hook)
             .map(|rule| Evaluation::new(rule, &[]))

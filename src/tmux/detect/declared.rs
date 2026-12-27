@@ -147,13 +147,34 @@ mod tests {
         .unwrap();
         let hooked = compile("hooked-idle", &hooked).unwrap();
         assert!(!hooked.screen_can_read_idle(), "it needs a hook too");
-        let titled = toml::from_str(
-            "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"idle\"\ncontains = \"done\"\n\
-             not = [{ region = \"osc_title\", contains = \"busy\" }]\n",
-        )
-        .unwrap();
-        let titled = compile("titled-idle", &titled).unwrap();
-        assert!(titled.screen_can_read_idle(), "the probe reads the title");
+        for (clause, eligible) in [
+            (
+                r#"not = [{ region = "osc_title", contains = "busy" }]"#,
+                false,
+            ),
+            (
+                r#"all = [{ region = "osc_title", not = [{ contains = "busy" }] }]"#,
+                false,
+            ),
+            (
+                r#"all = [{ region = "osc_title", contains = "ready" }]"#,
+                false,
+            ),
+            (
+                r#"any = [{ region = "osc_title", contains = "ready" }, { contains = "done" }]"#,
+                true,
+            ),
+        ] {
+            let rules = toml::from_str(&format!(
+                "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"idle\"\ncontains = \"done\"\n{clause}\n"
+            ))
+            .unwrap();
+            let titled: &'static Detector = Box::leak(Box::new(compile("t", &rules).unwrap()));
+            assert_eq!(titled.screen_can_read_idle(), eligible, "{clause}");
+            let unknown = super::super::Observation::new("", None, true).without_title();
+            let matched = titled.detect("done", &unknown).rule != "no_rule";
+            assert_eq!(matched, eligible, "{clause}");
+        }
         install(Vec::new());
         assert!(detector("declared-agent").is_none());
     }

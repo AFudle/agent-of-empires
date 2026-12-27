@@ -48,6 +48,8 @@ pub(super) struct Screen<'a> {
     /// Whether a blank row sat above each [`Self::recent`] line.
     blank_before: Vec<bool>,
     osc_title: &'a str,
+    /// See [`super::Observation::without_title`].
+    pub(super) title_unknown: bool,
     evidence: &'a [Evidence<'a>],
     joined: OnceLock<String>,
     collapsed: OnceLock<String>,
@@ -238,6 +240,7 @@ impl<'a> Screen<'a> {
             recent: rows.non_empty,
             blank_before: rows.blank_before,
             osc_title,
+            title_unknown: false,
             evidence,
             joined: OnceLock::new(),
             collapsed: OnceLock::new(),
