@@ -366,14 +366,16 @@ pub fn forget_before_start_resolution(session_id: &str) {
 }
 
 /// Sessions with a launch in this process that is building a sandbox image. Set at the one
-/// place a launch builds, so every caller is covered; a launch that holds its session keeps it
-/// listed until it ends, past the old image error and stopped state the build leaves behind.
+/// place a launch builds, so every caller is covered. A launch that holds its session keeps it
+/// listed past the build, until it ends or its Worker is reserved, so the old image error and
+/// stopped state do not show in between.
 static BUILDING_SANDBOX_IMAGE: std::sync::Mutex<std::collections::BTreeMap<String, ImageBuild>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 #[derive(Default)]
 struct ImageBuild {
-    holds: usize,
+    /// By token, so a launch that ends after a release cannot drop a newer one's hold.
+    holds: std::collections::BTreeSet<u64>,
     built: bool,
 }
 
@@ -388,26 +390,37 @@ pub fn set_building_sandbox_image(id: &str, building: bool) {
     let mut builds = image_builds();
     if building {
         builds.entry(id.to_owned()).or_default().built = true;
-    } else if builds.get(id).is_some_and(|build| build.holds == 0) {
+    } else if builds.get(id).is_some_and(|build| build.holds.is_empty()) {
         builds.remove(id);
     }
 }
 
-/// Held for a whole launch. Dropping the last one unlists the session, however the launch ended.
+/// Held by a launch. Dropping the last one unlists the session, however the launch ended.
 #[must_use]
-pub struct SandboxImageBuildHold(String);
+pub struct SandboxImageBuildHold(String, u64);
 
 pub fn hold_sandbox_image_build(id: &str) -> SandboxImageBuildHold {
-    image_builds().entry(id.to_owned()).or_default().holds += 1;
-    SandboxImageBuildHold(id.to_owned())
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    image_builds()
+        .entry(id.to_owned())
+        .or_default()
+        .holds
+        .insert(token);
+    SandboxImageBuildHold(id.to_owned(), token)
+}
+
+/// Unlists the session whatever still holds it. Called once its Worker is reserved: the Agent
+/// handshake that follows has no bound, and its Restart and Retry must stay reachable.
+pub fn release_sandbox_image_build(id: &str) {
+    image_builds().remove(id);
 }
 
 impl Drop for SandboxImageBuildHold {
     fn drop(&mut self) {
         let mut builds = image_builds();
         if let Some(build) = builds.get_mut(&self.0) {
-            build.holds -= 1;
-            if build.holds == 0 {
+            if build.holds.remove(&self.1) && build.holds.is_empty() {
                 builds.remove(&self.0);
             }
         }
@@ -2215,19 +2228,6 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_held_launch_stays_listed_as_building_until_it_ends() {
-        let id = "held-image-build";
-        let listed = || sessions_building_sandbox_image().contains(id);
-        let launch = hold_sandbox_image_build(id);
-        assert!(!listed(), "a launch with no build is not listed");
-        set_building_sandbox_image(id, true);
-        set_building_sandbox_image(id, false);
-        assert!(listed(), "the container and Agent are still starting");
-        drop(launch);
-        assert!(!listed());
-    }
-
     use super::*;
     use crate::session::config::SharedCredentialMode;
 
@@ -3611,5 +3611,28 @@ sandbox = "pane_scoped"
             crate::session::ResumeIntent::Default,
             "the pin is consumed once the launch publishes its own conversation"
         );
+    }
+
+    #[test]
+    fn a_held_launch_stays_listed_as_building_until_it_ends() {
+        let id = "held-image-build";
+        let listed = || sessions_building_sandbox_image().contains(id);
+        let launch = hold_sandbox_image_build(id);
+        assert!(!listed(), "a launch with no build is not listed");
+        set_building_sandbox_image(id, true);
+        set_building_sandbox_image(id, false);
+        assert!(listed(), "the container and Agent are still starting");
+        drop(launch);
+        assert!(!listed());
+
+        let hung = hold_sandbox_image_build(id);
+        set_building_sandbox_image(id, true);
+        release_sandbox_image_build(id);
+        assert!(!listed(), "a reserved Worker ends the hold");
+        let newer = hold_sandbox_image_build(id);
+        set_building_sandbox_image(id, true);
+        drop(hung);
+        assert!(listed(), "an older launch cannot unlist a newer one");
+        drop(newer);
     }
 }

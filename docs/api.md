@@ -1072,8 +1072,9 @@ could not be built runs on its base image, and its row carries
 `sandbox_image_error`: `build_failed`, `build_timed_out`, `unsupported_runtime`
 (Apple Container) or `base_image_onbuild` (the base image declares `ONBUILD` steps,
 so a retry fails until the image changes). The next container that is created with
-the layers clears it. While any launch of a Session builds that image, its row has
-`sandbox_image_building: true`; the field is absent otherwise.
+the layers clears it. A Session's row has `sandbox_image_building: true` from the start
+of that build until its launch ends, or until its Structured view Worker is reserved;
+the field is absent otherwise.
 
 `POST /api/sessions/creation-trust` reviews `{path, profile?, scratch?}` without
 granting trust or provisioning a session. It returns merged and repository-only

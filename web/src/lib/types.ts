@@ -94,7 +94,7 @@ export interface SessionResponse {
   created_without_setup?: boolean;
   /** Why the sandbox runs its base image without its agent plugin's layers. */
   sandbox_image_error?: "build_failed" | "build_timed_out" | "unsupported_runtime" | "base_image_onbuild" | "unknown";
-  /** A launch of this Session is building its sandbox image. */
+  /** A launch of this Session is building its sandbox image, or finishing after that build. */
   sandbox_image_building?: boolean;
   /** True when the session was created in scratch mode (`aoe add
    *  --scratch` or the wizard toggle). The `project_path` points

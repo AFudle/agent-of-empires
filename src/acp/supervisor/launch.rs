@@ -270,6 +270,8 @@ impl<S: BroadcastSink> Supervisor<S> {
         self.sink
             .launch_started(&req.session_id, req.account.as_deref());
         let lease = reservation.lease().clone();
+        // The reservation reads as a starting Worker from here.
+        crate::session::release_sandbox_image_build(&req.session_id);
         if req.launch_admission.is_none() {
             match await_resume_to_completion(
                 reservation.cancellation(),

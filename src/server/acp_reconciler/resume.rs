@@ -746,6 +746,7 @@ pub(crate) async fn trigger_resume_observing(
         "acp.prompt_wake_resume",
         crate::task_util::PanicPolicy::Log,
         async move {
+            let _image_build = crate::session::hold_sandbox_image_build(&target.id);
             // Close a turn a dead worker left open before a new prompt lands (#3686).
             if orphaned_turn {
                 service

@@ -124,7 +124,8 @@ pub use instance::{
     forget_before_start_resolution, BeforeStartHook, BeforeStartHookError, Releasing,
 };
 pub use instance::{
-    hold_sandbox_image_build, sessions_building_sandbox_image, set_building_sandbox_image,
+    hold_sandbox_image_build, release_sandbox_image_build, sessions_building_sandbox_image,
+    set_building_sandbox_image,
 };
 pub use instance::{
     host_hook_agent, host_hook_declared_agent, host_hook_disclosure,
