@@ -487,13 +487,22 @@ impl AgentRegistry {
         if let Some(agent) = self.builtin_row(name) {
             return Some(agent);
         }
-        if session.agent_acp_cmd.contains_key(name) {
+        if self.runs_own_command(name, session) {
             return None;
         }
         if let Some(base) = self.inherited_base(name, &session.agent_detect_as) {
             return self.resolved(&base);
         }
         self.resolved(name)
+    }
+
+    /// Whether a spawn of `name` runs the user's `agent_acp_cmd`.
+    fn runs_own_command(
+        &self,
+        name: &str,
+        session: &crate::session::config::SessionConfig,
+    ) -> bool {
+        self.builtin_row(name).is_none() && session.agent_acp_cmd.contains_key(name)
     }
 
     /// What a spawn of `name` runs. A built-in row wins, then the user's `agent_acp_cmd` and
@@ -547,14 +556,15 @@ impl AgentRegistry {
     }
 
     /// The name to show users for `name`: the declared name of the registry row a spawn of it
-    /// runs, else the name of the tool `name`. The user's own command or wrapper never takes a
-    /// plugin's ACP name, and a wrapper or custom agent no plugin tool's name either.
+    /// runs, else the name of the tool `name`. The user's own command, wrapper or custom agent
+    /// never takes a plugin's ACP or tool name.
     pub fn display_name<'a>(
         &'a self,
         name: &'a str,
         session: &crate::session::config::SessionConfig,
     ) -> Cow<'a, str> {
-        self.name_of_row(name, session, self.launched_row(name, session))
+        let row = self.launched_row(name, session);
+        self.name_of_row(name, session, row, self.runs_own_command(name, session))
     }
 
     /// [`Self::display_name`] for a worker that launched `launched`, whatever the config says now.
@@ -565,6 +575,10 @@ impl AgentRegistry {
         launched: Option<&crate::acp::agent_profiles::Launched>,
     ) -> Cow<'a, str> {
         use crate::acp::agent_profiles::Launched;
+        let own_command = match launched {
+            Some(launched) => *launched == Launched::OwnCommand,
+            None => self.runs_own_command(name, session),
+        };
         let row = match launched {
             Some(Launched::Row { id, source }) => {
                 let row = self.agents.get(id).filter(|row| row.source == *source);
@@ -579,7 +593,7 @@ impl AgentRegistry {
             Some(Launched::OwnCommand) => None,
             None => self.launched_row(name, session),
         };
-        self.name_of_row(name, session, row)
+        self.name_of_row(name, session, row, own_command)
     }
 
     fn name_of_row<'a>(
@@ -587,6 +601,7 @@ impl AgentRegistry {
         name: &'a str,
         session: &crate::session::config::SessionConfig,
         row: Option<&'a ResolvedAcpAgent>,
+        own_command: bool,
     ) -> Cow<'a, str> {
         let wrapper = self.builtin_row(name).is_none()
             && self
@@ -598,7 +613,7 @@ impl AgentRegistry {
             .map(Cow::Borrowed)
             .or_else(|| {
                 tool_label(session, name)
-                    .filter(|_| !wrapper)
+                    .filter(|_| !wrapper && !own_command)
                     .map(Cow::Owned)
             })
             .unwrap_or(Cow::Borrowed(name))
@@ -1389,7 +1404,8 @@ mod tests {
 
     #[test]
     #[serial_test::serial]
-    fn a_tool_without_an_acp_row_shows_its_declared_name_unless_the_user_shadows_it() {
+    fn a_tool_without_an_acp_row_shows_its_declared_name_unless_the_user_replaces_it() {
+        use crate::acp::agent_profiles::Launched;
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let _home = crate::session::test_support::isolate_app_dir();
         crate::session::test_support::install_agent_plugin(
@@ -1399,15 +1415,27 @@ mod tests {
              command = \"zzrunner\"\n",
         );
         let registry = AgentRegistry::with_defaults();
-        let mut session = crate::session::config::SessionConfig::default();
-        session
-            .agent_acp_cmd
+        let plain = crate::session::config::SessionConfig::default();
+        let mut own = plain.clone();
+        own.agent_acp_cmd
             .insert("zzrunner".into(), "zzrunner acp".into());
-        assert_eq!(registry.display_name("zzrunner", &session), "Zz Runner");
-        session
+        let mut custom = plain.clone();
+        custom
             .custom_agents
             .insert("zzrunner".into(), "my-runner".into());
-        assert_eq!(registry.display_name("zzrunner", &session), "zzrunner");
+        for (session, launched, shown) in [
+            (&plain, None, "Zz Runner"),
+            (&custom, None, "zzrunner"),
+            (&own, None, "zzrunner"),
+            // The override is gone from config; the worker still runs it.
+            (&plain, Some(Launched::OwnCommand), "zzrunner"),
+        ] {
+            let running = registry.running_display_name("zzrunner", session, launched.as_ref());
+            assert_eq!(running, shown, "{launched:?} {session:?}");
+            if launched.is_none() {
+                assert_eq!(registry.display_name("zzrunner", session), shown);
+            }
+        }
     }
 
     #[test]
