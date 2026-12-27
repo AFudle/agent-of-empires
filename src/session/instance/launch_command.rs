@@ -1146,41 +1146,52 @@ impl Instance {
     }
 
     /// Whether a Default resume may pass its id on although no execution resolved: the id records
-    /// none to compare with, and the launch that used the id last ran this same plugin and resolved
-    /// none, or no such launch is on record and this runtime never provides one. Prime never
-    /// resumes without an attested execution.
+    /// none to compare with, and either this runtime never provides one or the launch that used the
+    /// id last resolved none. Prime never resumes without an attested execution.
     fn resumes_unbound(
         &self,
         error: &anyhow::Error,
         binding: Option<&ConversationBinding>,
     ) -> bool {
-        let same_owner = match &self.unresolved_launch {
-            Some(launch) => self
-                .declared_agent()
-                .is_some_and(|agent| agent.plugin_id() == launch.plugin),
-            None => error.is::<UnattestableContainer>(),
-        };
         binding.is_none_or(|binding| binding.execution.is_none())
-            && same_owner
+            && (error.is::<UnattestableContainer>() || self.unresolved_launch.is_some())
             && self.supports_native_resume()
             && self
                 .default_selector_agent()
                 .is_none_or(|agent| agent.name != "prime-agent")
     }
 
-    /// Whether the launch that used the id last resolved no execution and ran another plugin than
-    /// the one that provides the tool now.
-    fn unresolved_under_another_plugin(&self) -> bool {
-        self.unresolved_launch
-            .as_ref()
-            .zip(self.declared_agent())
-            .is_some_and(|(launch, agent)| agent.plugin_id() != launch.plugin)
+    /// Refuse a Default resume of an id whose last launch resolved no execution once something
+    /// other than that launch's plugin provides the tool: the id has no binding to validate. A
+    /// pin or a fork is validated against its own binding instead.
+    fn ensure_unresolved_id_keeps_its_plugin(&self) -> Result<()> {
+        let (Some(launch), Some((sid, _, false))) =
+            (&self.unresolved_launch, self.conversation_target())
+        else {
+            return Ok(());
+        };
+        let same = match self.declared_agent() {
+            Some(agent) => agent.plugin_id() == launch.plugin,
+            // A user command with no native agent does not consume a stored ID.
+            None => self.status_agent().is_none() && self.default_selector_agent().is_none(),
+        };
+        if same {
+            return Ok(());
+        }
+        Err(anyhow::anyhow!(
+            "conversation {sid} belongs to plugin {}, which no longer provides {}; launch refused without replacing it; restore that plugin, or rebind with aoe session set-session-id {} {sid}",
+            launch.plugin, self.tool, self.id
+        )
+        .context(ManagedResumeRefused(
+            ManagedResumeCause::ExecutionContextUnattested,
+        )))
     }
 
     /// The execution to pin, or for an unpinned launch the executable and
     /// routing that keep it on the store its conversation was verified in. An
     /// admitted sandbox has neither: its container already routes to its store.
     fn resolve_launch_routing(&self) -> Result<LaunchRouting> {
+        self.ensure_unresolved_id_keeps_its_plugin()?;
         if let Some(execution) = self.resolve_host_terminal_takeover()? {
             return Ok((Some(execution), None));
         }
@@ -1200,7 +1211,6 @@ impl Instance {
             (Ok(execution), _) => Ok(Some(execution)),
             (Err(error), Some((sid, binding, explicit)))
                 if explicit
-                    || self.unresolved_under_another_plugin()
                     || ((self.status_agent().is_some()
                         || self.default_selector_agent().is_some()
                         || binding.is_some_and(ConversationBinding::is_known))

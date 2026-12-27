@@ -2216,25 +2216,48 @@ mod tests {
         }
     }
 
-    /// Another plugin that takes the tool over is not handed an id its predecessor's launch left
-    /// unresolved.
+    /// Whatever takes the tool over from the plugin is not handed the id its launch left
+    /// unresolved, whether or not the new launch resolves an execution.
     #[test]
     #[serial_test::serial]
-    fn an_unresolved_id_is_not_resumed_by_another_plugin() {
-        for sandboxed in [false, true] {
+    fn an_unresolved_id_is_not_resumed_by_another_provider() {
+        let (declared, bundled) = ("capture-helper", "claude");
+        for (tool, next, sandboxed, resolves) in [
+            (declared, Some("acme.other"), false, false),
+            (declared, Some("acme.other"), false, true),
+            (declared, Some("acme.other"), true, false),
+            (bundled, None, false, false),
+            (bundled, None, false, true),
+            (bundled, None, true, false),
+            (declared, None, false, false),
+        ] {
+            let case = format!("{tool} to {next:?} sandboxed={sandboxed} resolves={resolves}");
             let tmp = tempfile::tempdir().unwrap();
-            let tool = "capture-helper";
-            let (_guards, id) = preassigned_row(tmp.path(), "acme.capture", tool, sandboxed);
+            let plugin = if tool == bundled {
+                "aoe.capture"
+            } else {
+                "acme.capture"
+            };
+            let (_guards, id) = preassigned_row(tmp.path(), plugin, tool, sandboxed);
             let (_, mut row) = publish_start(&id, true);
-            replace_plugin("acme.capture", "acme.other");
-            assert_eq!(row.declared_agent().unwrap().plugin_id(), "acme.other");
+            let sid = row.agent_session_id.clone().unwrap();
+            replace_plugin(plugin, next);
+            let provider = row.declared_agent();
+            assert_eq!(provider.as_ref().map(|agent| agent.plugin_id()), next);
 
-            super::super::execution::FAIL_NEXT_NATIVE_RESOLUTION.with(|fail| fail.set(!sandboxed));
-            let error = row
-                .prepare_launch_command(row.conversation_state())
-                .err()
-                .unwrap_or_else(|| panic!("sandboxed={sandboxed}: the id was handed over"));
-            assert!(error.is::<ManagedResumeRefused>(), "{error:#}");
+            super::super::execution::FAIL_NEXT_NATIVE_RESOLUTION
+                .with(|fail| fail.set(!sandboxed && !resolves));
+            match row.prepare_launch_command(row.conversation_state()) {
+                Err(error) => assert!(error.is::<ManagedResumeRefused>(), "{case}: {error:#}"),
+                Ok(prepared) => {
+                    // Nothing that takes an id provides the tool any more.
+                    assert!(tool == declared && next.is_none(), "{case}: handed over");
+                    assert!(
+                        !prepared.command.unwrap_or_default().contains(&sid),
+                        "{case}"
+                    );
+                }
+            }
         }
     }
 
@@ -2342,8 +2365,8 @@ mod tests {
         );
     }
 
-    /// Uninstall `from` and install the same manifest as `to`.
-    fn replace_plugin(from: &str, to: &str) {
+    /// Uninstall `from`, and install the same manifest as `to` if named.
+    fn replace_plugin(from: &str, to: Option<&str>) {
         let path = crate::plugin::plugins_dir().unwrap().join(from);
         let manifest = std::fs::read_to_string(path.join("aoe-plugin.toml")).unwrap();
         crate::session::config::update_config(|config| {
@@ -2351,7 +2374,13 @@ mod tests {
         })
         .unwrap();
         std::fs::remove_dir_all(path).unwrap();
-        crate::plugin::host_api::tests::install_plugin_manifest(to, &manifest.replace(from, to));
+        match to {
+            Some(to) => crate::plugin::host_api::tests::install_plugin_manifest(
+                to,
+                &manifest.replace(from, to),
+            ),
+            None => drop(crate::plugin::reload_registry()),
+        }
     }
 
     /// Make the fake Apple Container runtime at `root` run the agent on the host.
@@ -2698,7 +2727,7 @@ mod tests {
         let read_only = || rewrite_manifest("acme.capture", (", \"session.write\"", ""));
         let captures =
             || rewrite_manifest("acme.capture", ("preassign = true", "preassign = false"));
-        let replaced = || replace_plugin("acme.capture", "acme.other");
+        let replaced = || replace_plugin("acme.capture", Some("acme.other"));
         let cases: [(&str, fn()); 3] = [
             ("read only", read_only),
             ("no preassign", captures),
