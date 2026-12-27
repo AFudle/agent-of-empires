@@ -12,7 +12,7 @@ use super::image_pull;
 use super::runtime::{ContainerRuntime, RuntimeKind};
 use super::runtime_base::RuntimeBase;
 
-/// The repository of [`PinnedBase`]'s tags.
+/// The repository of [`pin_base`]'s tags.
 const PINNED_BASE: &str = "localhost/aoe-sandbox-base";
 const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How much build output reaches the log.
@@ -187,14 +187,14 @@ impl RuntimeBuilder<'_> {
                 SandboxImageError::BuildFailed,
             ));
         }
-        let pinned = PinnedBase::new(self.runtime, base_id, self.cancel)?;
+        let pinned = pin_base(&self.runtime.base, base_id, self.cancel)?;
         let base = self.runtime.base;
         // This host's I/O trouble, such as a full disk, says nothing about the runtime.
         let host_failure = |error: std::io::Error| {
             tracing::warn!(target: "containers.image", runtime = %base.name, %tag, %error, "could not run the sandbox image build");
             DockerError::LayerBuildFailed(SandboxImageError::BuildFailed)
         };
-        let stdin = match dockerfile_stdin(&dockerfile(&pinned.name, layers)) {
+        let stdin = match dockerfile_stdin(&dockerfile(&pinned, layers)) {
             Ok(stdin) => stdin,
             Err(error) => return Err(host_failure(error)),
         };
@@ -259,72 +259,21 @@ impl RuntimeBuilder<'_> {
     }
 }
 
-/// A tag of its own for the inspected base image, so a build uses that image even if the name it
-/// was found by moves on meanwhile. BuildKit takes no image ID in `FROM`. Untagged on drop, but
-/// never so that the image is deleted.
-struct PinnedBase<'a> {
-    runtime: &'a ContainerRuntime,
-    id: String,
-    name: String,
-}
-
-impl<'a> PinnedBase<'a> {
-    fn new(runtime: &'a ContainerRuntime, id: &str, cancel: &CancellationToken) -> Result<Self> {
-        // `localhost/` keeps both runtimes from looking for the name in a public registry.
-        let pinned = Self {
-            runtime,
-            id: id.to_owned(),
-            name: format!("{PINNED_BASE}:{}", uuid::Uuid::new_v4()),
-        };
-        tag_image(&runtime.base, id, &pinned.name, cancel)?;
-        Ok(pinned)
-    }
-
-    /// `docker rmi` deletes an image with its last tag. One without a tag of the user's gets a
-    /// lasting tag first, the same for every build.
-    fn keep_untagged_image(&self) -> Result<()> {
-        let (base, cancel) = (&self.runtime.base, CancellationToken::new());
-        let args = ["--format", "{{json .RepoTags}}"];
-        let tags = inspect_image(base, &args, &self.id, &cancel)?;
-        let tags: Option<Vec<String>> = serde_json::from_str(&tags).unwrap_or_default();
-        let ours = format!("{PINNED_BASE}:");
-        if tags.iter().flatten().any(|tag| !tag.starts_with(&ours)) {
-            return Ok(());
-        }
-        let hex = self.id.strip_prefix("sha256:").unwrap_or(&self.id);
-        tag_image(base, &self.id, &format!("{ours}{hex}"), &cancel)
-    }
-}
-
-impl Drop for PinnedBase<'_> {
-    fn drop(&mut self) {
-        let base = &self.runtime.base;
-        let mut cmd = base.command();
-        // Forced, `docker rmi` only untags an image a container still uses, where Podman would
-        // remove the container. `podman untag` never deletes the image.
-        let kept = if self.runtime.kind == RuntimeKind::Podman {
-            cmd.args(["untag", &self.name, &self.name]);
-            Ok(())
-        } else {
-            cmd.args(["rmi", "-f", &self.name]);
-            self.keep_untagged_image()
-        };
-        let untagged = kept.and_then(|()| base.probe_output(&mut cmd));
-        if !untagged.is_ok_and(|output| output.status.success()) {
-            tracing::warn!(target: "containers.image", runtime = %base.name, name = %self.name, "could not remove the temporary base image tag");
-        }
-    }
-}
-
-fn tag_image(base: &RuntimeBase, id: &str, name: &str, cancel: &CancellationToken) -> Result<()> {
+/// Tags the inspected base image by its ID, so a build uses that image even if the name it was
+/// found by moves on meanwhile. BuildKit takes no image ID in `FROM`. The tag stays: Docker
+/// deletes an image with its last tag, and a pull can take the user's tag at any moment.
+fn pin_base(base: &RuntimeBase, id: &str, cancel: &CancellationToken) -> Result<String> {
+    let hex = id.strip_prefix("sha256:").unwrap_or(id);
+    // `localhost/` keeps both runtimes from looking for the name in a public registry.
+    let name = format!("{PINNED_BASE}:{hex}");
     let mut cmd = base.command();
-    cmd.args(["tag", id, name]);
+    cmd.args(["tag", id, &name]);
     let output = base.probe_output_until_cancelled(&mut cmd, cancel)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(image_probe_error(base, id, &stderr));
     }
-    Ok(())
+    Ok(name)
 }
 
 /// A file, because the child must not wait on a pipe this thread fills.
@@ -558,27 +507,53 @@ mod tests {
         ));
     }
 
+    /// A `docker` in `root` that logs its calls. A build ends once `go` exists, and fails if
+    /// `fail` does.
     #[cfg(unix)]
-    #[test]
-    #[serial_test::serial]
-    fn concurrent_starts_share_one_build_on_the_inspected_image() {
+    fn fake_docker(root: &std::path::Path) -> crate::session::test_support::EnvGuard {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let docker = root.path().join("docker");
+        let docker = root.join("docker");
         let script = r#"#!/bin/sh
 cd "${0%/*}"
 echo "$*" >> log
 case "$*" in
     "image inspect aoe-sandbox:"*) [ -e built ] || { echo "Error: No such image" >&2; exit 1; } ;;
-    *RepoTags*) echo '["base:latest"]' ;;
     "image inspect --format"*) echo sha256:0123456789abcdef ;;
     "image inspect"*) echo '[{"Config":{}}]' ;;
-    build*) cat >> log; while [ ! -e go ]; do sleep 0.05; done; touch built ;;
+    build*) cat >> log; while [ ! -e go ]; do sleep 0.05; done; [ ! -e fail ] && touch built ;;
 esac
 "#;
         std::fs::write(&docker, script).unwrap();
         std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _path = crate::session::test_support::path_prepended(root.path());
+        crate::session::test_support::path_prepended(root)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_build_removes_no_image_or_tag() {
+        let root = tempfile::tempdir().unwrap();
+        let _path = fake_docker(root.path());
+        for file in ["go", "fail"] {
+            std::fs::write(root.path().join(file), "").unwrap();
+        }
+        let started = ContainerRuntime::docker()
+            .ensure_layered_image("base", &layers(), &CancellationToken::new(), &|_| {})
+            .unwrap();
+        assert_eq!(started.error, Some(SandboxImageError::BuildFailed));
+        let log = std::fs::read_to_string(root.path().join("log")).unwrap();
+        assert!(log.contains("build -t"), "{log}");
+        for removal in ["rmi", "untag", " rm ", "prune"] {
+            assert!(!log.contains(removal), "{removal}: {log}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn concurrent_starts_share_one_build_on_the_inspected_image() {
+        let root = tempfile::tempdir().unwrap();
+        let _path = fake_docker(root.path());
 
         let start = || {
             std::thread::spawn(|| {
@@ -603,13 +578,13 @@ esac
             assert_eq!(start.join().unwrap().unwrap().error, None);
         }
         let log = std::fs::read_to_string(root.path().join("log")).unwrap();
-        let pinned = log
-            .lines()
-            .find_map(|line| line.strip_prefix("tag sha256:0123456789abcdef "))
-            .expect(&log);
+        let pinned = "localhost/aoe-sandbox-base:0123456789abcdef";
+        assert!(
+            log.contains(&format!("tag sha256:0123456789abcdef {pinned}\n")),
+            "{log}"
+        );
         assert_eq!(log.matches("build -t").count(), 1, "{log}");
         assert!(log.contains(&format!("FROM {pinned}\n")), "{log}");
-        assert!(log.contains(&format!("rmi -f {pinned}\n")), "{log}");
     }
 
     #[test]

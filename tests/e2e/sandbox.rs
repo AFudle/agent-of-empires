@@ -652,7 +652,13 @@ fn declared_image_layers_build_on_each_runtime() {
         };
         run(&["rm", &container]);
         let untagged = run(&["image", "inspect", "--format", "{{.Id}}", &committed]);
-        for base in [base, untagged.clone()] {
+        for base in [base, untagged] {
+            let base_id = run(&["image", "inspect", "--format", "{{.Id}}", &base]);
+            let hex = base_id.trim_start_matches("sha256:");
+            let pin = ImageCleanup {
+                binary,
+                image: format!("localhost/aoe-sandbox-base:{hex}"),
+            };
             // Unique, so the first call has to build.
             let id = uuid::Uuid::new_v4().to_string();
             let layers = [AgentSandboxLayer {
@@ -677,14 +683,8 @@ fn declared_image_layers_build_on_each_runtime() {
                 (built.image.clone(), true),
                 "{binary}"
             );
-            // Without its pin, and still there if only its ID named it.
             let base_tags = run(&["image", "inspect", "--format", "{{.RepoTags}}", &base]);
-            let kept = usize::from(base == untagged && binary == "docker");
-            assert_eq!(
-                base_tags.matches("aoe-sandbox-base").count(),
-                kept,
-                "{binary}: {base_tags}"
-            );
+            assert!(base_tags.contains(&pin.image), "{binary}: {base_tags}");
             let output = Command::new(binary)
                 .args(["run", "--rm", &built.image, "cat", "/layer"])
                 .output()
