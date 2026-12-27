@@ -184,14 +184,16 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 /// interruption leaves the old version or the new one. It runs on its own once the approval is
 /// checked again, so an npm run that outlives the request or the Daemon never gets here.
 /// It removes the version its link had and any an hour old, such as one of an earlier lock, never
-/// one another install just staged.
+/// one another install just staged or one a connector still runs from (`CONTAINER_LAUNCH_SCRIPT`).
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$6"; [ -x "$t/$6/$3" ]; "#,
     r#"mkdir -p "$p/bin"; o=$(readlink "$p/bin/$1" || :); "#,
     r#"ln -s "$t/$6/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
-    r#"case $o in "$t"/*) o=${o#"$t"/}; rm -rf "$t/${o%%/*}" || :;; esac; "#,
-    r#"find "$t" -mindepth 1 -maxdepth 1 ! -name "$6" -mmin +60 -exec rm -rf {} + || :"#,
+    r#"drop() { for r in "$1"/.run.*; do "#,
+    r#"if [ -e "$r" ] && kill -0 "${r##*.}" 2>/dev/null; then return; fi; done; rm -rf "$1" || :; }; "#,
+    r#"case $o in "$t"/*) o=${o#"$t"/}; drop "$t/${o%%/*}";; esac; "#,
+    r#"find "$t" -mindepth 1 -maxdepth 1 ! -name "$6" -mmin +60 | while IFS= read -r d; do drop "$d"; done"#,
 );
 
 /// Removes a staged version unless PATH was switched to it, with the same arguments.
@@ -1387,5 +1389,85 @@ allowlist = ["ZZ_KEY"]
             );
             assert_eq!(file("package-lock.json"), "the lock\n", "{layout}");
         }
+    }
+
+    /// A connector that keeps running through a reinstall still finds its files; a later install
+    /// removes them once it has stopped.
+    #[cfg(unix)]
+    #[test]
+    fn a_reinstall_keeps_the_version_a_connector_runs_from() {
+        use std::io::{BufRead, Write};
+        let root = tempfile::tempdir().unwrap();
+        let versions = root.path().join("lib/aoe-plugin-adapters/acme.zeta/zeta");
+        let bin = "node_modules/pkg/cli.js";
+        let plugin = NpmInstall {
+            binary: "own-zeta".to_string(),
+            package: "pkg@1.0.0".to_string(),
+            plugin: Some(PluginLock {
+                key: "acme.zeta/zeta".to_string(),
+                bin: bin.to_string(),
+                image_binary: "zeta".to_string(),
+                dir: Default::default(),
+                stdin: Vec::new(),
+            }),
+        };
+        let write = |path: &std::path::Path, script: String| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, script).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let npm = format!("#!/bin/sh\necho '{}'\n", root.path().display());
+        write(&root.path().join("bin/npm"), npm);
+        let sh = |args: &[&str]| {
+            let mut command = std::process::Command::new("/bin/sh");
+            let path = format!("{}:/usr/bin:/bin", root.path().join("bin").display());
+            command.args(args).env("PATH", path);
+            command
+        };
+        let publish = |version: &str| {
+            let script = "#!/bin/sh\necho up\nread -r _\ncat \"${0%/*}/late\"\n";
+            write(&versions.join(version).join(bin), script.to_string());
+            std::fs::write(
+                versions.join(version).join("node_modules/pkg/late"),
+                version,
+            )
+            .unwrap();
+            let steps = plugin.steps(version);
+            let args: Vec<&str> = steps[1][1..].iter().map(String::as_str).collect();
+            let output = sh(&args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        publish("v1");
+        let launch = crate::acp::adapters::CONTAINER_LAUNCH_SCRIPT;
+        let mut worker = sh(&["-c", launch, "own-zeta", "zeta"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = std::io::BufReader::new(worker.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(line, "up\n");
+
+        publish("v2");
+        // Old enough for every later install to remove, but for the connector.
+        let age = || {
+            let args = ["-c", r#"touch -t 202001010000 "$0""#];
+            let dir = versions.join("v1");
+            assert!(sh(&args).arg(dir).status().unwrap().success());
+        };
+        age();
+        publish("v3");
+        assert!(!versions.join("v2").exists(), "nothing ran from v2");
+        worker.stdin.take().unwrap().write_all(b"\n").unwrap();
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(line, "v1");
+        worker.wait().unwrap();
+
+        age();
+        publish("v4");
+        assert!(!versions.join("v1").exists(), "the connector stopped");
     }
 }

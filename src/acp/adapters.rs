@@ -332,9 +332,15 @@ fn plugin_install_digest(inputs_digest: &str, omit_optional: bool) -> String {
     sha256_hex(format!("{inputs_digest}\0{PLUGIN_RECIPE}\0{flags}").as_bytes())
 }
 
-/// Runs `$0` when the container has it, else `$1`, with the arguments after it.
-const CONTAINER_LAUNCH_SCRIPT: &str =
-    r#"b=$1; shift; command -v "$0" >/dev/null && b=$0; exec "$b" "$@""#;
+/// Runs `$0` when the container has it, else `$1`, with the arguments after it. A
+/// `.run.<pid>` file in the version it runs keeps a later install from removing that version. The
+/// link is read again once the file is there, so an install that switched it first is noticed.
+pub const CONTAINER_LAUNCH_SCRIPT: &str = concat!(
+    r#"b=$1; shift; if l=$(command -v "$0"); then b=$l; while t=$(readlink "$l"); do "#,
+    r#"case $t in */aoe-plugin-adapters/*) b=$t;; *) break;; esac; "#,
+    r#"r=${t%%/node_modules/*}/.run.$$; { echo > "$r"; } 2>/dev/null; "#,
+    r#"[ "$(readlink "$l")" = "$t" ] && break; rm -f "$r"; done; fi; exec "$b" "$@""#,
+);
 
 impl PluginAdapter {
     /// What a container's install of this adapter is called on PATH. The image's copy keeps the

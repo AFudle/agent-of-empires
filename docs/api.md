@@ -956,6 +956,9 @@ more than 180 seconds, or when the sandbox takes more than 30 seconds to switch
 to a plugin's new adapter. Send the request again: a plugin's adapter that npm
 did not finish in time never replaces the one in use.
 
+A connector that is running keeps its version through a reinstall. Once it has
+stopped, an install at least an hour after it last started removes that version.
+
 ## POST /api/sessions
 
 Create a session. The web dashboard uses this endpoint for the new-session
