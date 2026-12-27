@@ -2150,8 +2150,10 @@ pub(super) fn overlay_env(env: &mut Vec<(String, String)>, minted: Vec<(String, 
 /// name, not its base) and `native` the backend it resolves to. A `store_agent` only a plugin
 /// declares routes its store even without an `agent_config_dir`. An `agent_config_dir` that
 /// names the implicit default sets `pin`, so no later environment layer brings the variable
-/// back. A plugin agent's conversation loaded without a pin predates its store declaration, when
-/// `agent_config_dir` did not apply, so it stays on the ambient or default store. Returns the directory when the agent is Claude or Codex, for native MCP discovery.
+/// back. A plugin agent's conversation loaded without a pin predates its store declaration, so it
+/// launches unrouted as it did then.
+///
+/// Returns the directory when the agent is Claude or Codex, for native MCP discovery.
 pub(super) fn apply_declared_config_dir(
     environment: &mut Vec<(String, String)>,
     pin: &mut Option<crate::session::capture::ClaudeStorePin>,
@@ -2167,6 +2169,9 @@ pub(super) fn apply_declared_config_dir(
     let own = store_agent
         .filter(|agent| native_of(agent).is_none())
         .and_then(|agent| Some((agent, declared_store(agent)?)));
+    if own.is_some() && loads_conversation {
+        return None;
+    }
     let (key, agent, variable, store, own) = match own {
         Some((agent, store)) => (
             agent,
@@ -2204,9 +2209,7 @@ pub(super) fn apply_declared_config_dir(
         .map(std::path::PathBuf::from)
         .or_else(dirs::home_dir)
         .filter(|home| home.is_absolute())?;
-    let declared = session
-        .agent_config_dir_for(key, &home)
-        .filter(|_| !(own && loads_conversation));
+    let declared = session.agent_config_dir_for(key, &home);
     if declared.is_none() && !own {
         return None;
     }
@@ -3175,7 +3178,7 @@ time.sleep(60)
 
     /// A plugin's own tool routes its store on a structured launch as on a terminal one, by its
     /// tool name even when its ACP id differs. A conversation from before the declaration ran
-    /// without `agent_config_dir`, so loading it does too.
+    /// unrouted, so loading it does too.
     #[tokio::test]
     #[serial_test::serial]
     async fn a_plugin_tool_routes_its_declared_store() {
@@ -3199,8 +3202,9 @@ time.sleep(60)
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(zeta_home(&config), Some(temp.path().join("work")));
         request.stored_acp_session_id = Some("undeclared".into());
+        let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", "/daemon")]);
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
-        assert_eq!(zeta_home(&config), default);
+        assert_eq!(zeta_home(&config), None);
     }
 
     /// A plugin agent's structured conversation keeps the store its worker observed, never the
@@ -3235,6 +3239,9 @@ time.sleep(60)
         row.acp_session_id = Some("acp-sid".into());
         assert_eq!(row.selected_claude_store_pin(), None);
         assert!(row.record_observed_acp_store("acp-sid", Some(&execution(recorded.clone()))));
+        // A worker reattached after a daemon restart clears into a new conversation.
+        row.acp_session_id = Some("cleared-sid".into());
+        assert!(row.record_observed_acp_store("cleared-sid", None));
 
         let supervisor = Supervisor::new(VecSink::new());
         let mut request = zeta_request("own-store");

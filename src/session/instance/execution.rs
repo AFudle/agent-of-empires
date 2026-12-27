@@ -2351,15 +2351,20 @@ impl Instance {
         let mut roots = if omp_backend || storeless_sidecar {
             Vec::new()
         } else if let Some(store) = agent.native_store {
-            let recorded_execution = (inputs.container.is_none())
+            let bound_execution = (inputs.container.is_none())
                 .then(|| {
                     target
                         .and_then(|(_, binding, _)| binding)
                         .filter(|binding| binding.is_known())
                         .and_then(|binding| binding.execution.as_ref())
-                        .filter(|execution| !execution.stores.is_empty())
                 })
                 .flatten();
+            let recorded_execution =
+                bound_execution.filter(|execution| !execution.stores.is_empty());
+            // A conversation recorded before the store was declared ran without `agent_config_dir`.
+            let declared = declared
+                .as_deref()
+                .filter(|_| bound_execution.is_some() == recorded_execution.is_some());
             let recorded = recorded_execution
                 .map(|execution| inputs.canonical_path(&absolute(execution.stores[0].clone())))
                 .transpose()?;
@@ -2379,7 +2384,7 @@ impl Instance {
                                 .and_then(|execution| execution.exported_default_store),
                         )
                     }),
-                    declared: declared.as_deref(),
+                    declared,
                     ambient: ambient.as_deref(),
                     home: Some(&home),
                     container: inputs.container.is_some(),
@@ -4773,6 +4778,20 @@ sandbox = "pane_scoped"
         let (resumed, exported) = routed(&instance, Some(("sid", Some(&binding), false)));
         assert_eq!(resumed.stores, std::slice::from_ref(&recorded));
         assert_eq!(exported, Some(recorded));
+
+        // A conversation from before the declaration never followed `agent_config_dir`.
+        crate::session::update_config(|config| {
+            config
+                .session
+                .agent_config_dir
+                .insert("example-helper".into(), "~/work".into());
+        })
+        .unwrap();
+        assert_eq!(routed(&instance, None).0.stores, [home.join("work")]);
+        let mut storeless = binding.clone();
+        storeless.execution.as_mut().unwrap().stores.clear();
+        let (resumed, _) = routed(&instance, Some(("sid", Some(&storeless), false)));
+        assert_eq!(resumed.stores, [home.join(".example-helper")]);
     }
 
     /// A launch the bundled fallback recorded keeps its store and configuration
