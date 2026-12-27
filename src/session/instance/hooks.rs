@@ -439,11 +439,12 @@ impl Instance {
         };
 
         if self.is_sandboxed() {
-            self.ensure_container_with_hook_in(
+            self.ensure_container_reporting(
                 store,
                 cancel,
                 launch_generation,
                 Self::mint_before_start_env,
+                progress,
             )?;
             if let Some(generation) = launch_generation {
                 self.set_launch_owner(store, generation, None)?;

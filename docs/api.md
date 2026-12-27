@@ -1034,6 +1034,9 @@ banner does.
 Only the local owner sees the runtime's output in its message; a replay
 of the cached failure does not include it. CityHall creations ignore the field.
 
+While a create waits for [plugin image layers](plugin-api.md#sandbox-image-layers-api-75)
+to build, the create-progress `stage` is `building_image`.
+
 With CLI intent, `extra_args` uses shell-style word grouping and each decoded
 argument is quoted for literal delivery. Only the authenticated owner on the
 Daemon's Unix socket may use shell metacharacters in decoded arguments or

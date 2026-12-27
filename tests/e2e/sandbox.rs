@@ -665,7 +665,7 @@ fn declared_image_layers_build_on_each_runtime() {
             assert!(!exists, "{binary}");
             let cleanup = ImageCleanup { binary, image: tag };
             let built = runtime
-                .ensure_layered_image(&base, &layers, &cancel)
+                .ensure_layered_image(&base, &layers, &cancel, &|_| {})
                 .unwrap();
             assert_eq!(
                 built.error, None,

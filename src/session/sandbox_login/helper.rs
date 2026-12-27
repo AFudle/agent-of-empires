@@ -481,7 +481,7 @@ impl LoginHelper {
                 .ensure_image(&image, automatic, &pull_cancel)
                 .map_err(|e| anyhow::anyhow!("pulling the sandbox image: {e}"))?;
             runtime
-                .ensure_layered_image(&base, &layers, &pull_cancel)
+                .ensure_layered_image(&base, &layers, &pull_cancel, &|_| {})
                 .map(|layered| {
                     if let Some(error) = layered.error {
                         tracing::warn!(target: "containers.image", "sandbox login: plugin image layers not added: {error:?}");

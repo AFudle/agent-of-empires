@@ -40,6 +40,7 @@
 //! - Hook errors are [`BeforeStartHookError`]: fixed words, never the command or output.
 
 use super::*;
+use crate::session::config::repo_config::HookProgress;
 use crate::session::sandbox_login::LaunchAuth;
 use crate::session::{SessionStore, Storage};
 
@@ -511,10 +512,28 @@ impl Instance {
         launch_generation: Option<u64>,
         run_hook: impl BeforeStartHook,
     ) -> Result<(containers::DockerContainer, bool)> {
+        self.ensure_container_reporting(store, cancel, launch_generation, run_hook, None)
+    }
+
+    /// [`Self::ensure_container_with_hook_in`] that tells `progress` about an image build.
+    pub fn ensure_container_reporting(
+        &mut self,
+        store: &dyn SessionStore,
+        cancel: &tokio_util::sync::CancellationToken,
+        launch_generation: Option<u64>,
+        run_hook: impl BeforeStartHook,
+        progress: Option<&dyn Fn(HookProgress)>,
+    ) -> Result<(containers::DockerContainer, bool)> {
         let guard = self.is_structured();
         let shown = self.sandbox_image_error;
-        let ensured =
-            self.ensure_container_guarded(store, cancel, launch_generation, run_hook, guard)?;
+        let ensured = self.ensure_container_guarded(
+            store,
+            cancel,
+            launch_generation,
+            run_hook,
+            guard,
+            progress,
+        )?;
         if self.sandbox_image_error != shown {
             self.store_sandbox_image_error(store);
         }
@@ -542,6 +561,7 @@ impl Instance {
         launch_generation: Option<u64>,
         mut run_hook: impl BeforeStartHook,
         acp_workspace_guard: bool,
+        progress: Option<&dyn Fn(HookProgress)>,
     ) -> Result<(containers::DockerContainer, bool)> {
         let launch_config = store.launch_configuration(self.repo_config_path())?;
         let global_config = &launch_config.global;
@@ -809,7 +829,11 @@ impl Instance {
             Some(command.as_str()),
             &profile_config.session,
         );
-        let layered = runtime.ensure_layered_image(&used_image, &layers, cancel)?;
+        let layered = runtime.ensure_layered_image(&used_image, &layers, cancel, &|building| {
+            if let Some(progress) = progress {
+                progress(HookProgress::BuildingImage(building));
+            }
+        })?;
         checkpoint()?;
         // The automatic image may have fallen back to its minor tag; record that one. The
         // layered tag is not recorded: a later create derives it from the base image again.

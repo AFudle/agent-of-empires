@@ -1327,6 +1327,7 @@ mod tests {
                 title: tag.into(),
                 profile: "test".into(),
                 phase: crate::daemon::CreationPhase::CreateHooks,
+                building_image: false,
                 command: None,
                 output: vec!["HOOK_SECRET".into()],
                 cancelled: false,

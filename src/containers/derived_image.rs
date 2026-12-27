@@ -39,13 +39,17 @@ fn ensure_layered(
     builder: &impl ImageBuilder,
     base: &str,
     layers: &[AgentSandboxLayer],
+    on_build: &dyn Fn(bool),
 ) -> Result<LayeredImage> {
     let base_id = builder.image_id(base)?;
     let tag = layered_tag(&base_id, layers);
     let error = if builder.exists_locally(&tag)? {
         None
     } else {
-        match builder.build(&tag, &base_id, layers) {
+        on_build(true);
+        let built = builder.build(&tag, &base_id, layers);
+        on_build(false);
+        match built {
             Ok(()) => None,
             Err(DockerError::LayerBuildFailed(error)) => Some(error),
             Err(error) => return Err(error),
@@ -417,11 +421,13 @@ fn tail(output: &[u8]) -> String {
 impl ContainerRuntime {
     /// `base` with `layers` on top, built when this host has no such image yet. A failed
     /// build gives `base` and the reason; a cancel or an unusable runtime is an error.
+    /// `on_build` hears when a build starts, or is joined, and when it ends.
     pub fn ensure_layered_image(
         &self,
         base: &str,
         layers: &[AgentSandboxLayer],
         cancel: &CancellationToken,
+        on_build: &dyn Fn(bool),
     ) -> Result<LayeredImage> {
         let on_base = |error| LayeredImage {
             image: base.to_owned(),
@@ -441,6 +447,7 @@ impl ContainerRuntime {
             },
             base,
             layers,
+            on_build,
         )
     }
 
@@ -508,11 +515,19 @@ mod tests {
     }
 
     #[test]
-    fn a_built_image_is_reused() {
+    fn a_built_image_is_reused_without_reporting_a_build() {
         let builder = fake(|| Ok(()));
-        let first = ensure_layered(&builder, "base", &layers()).unwrap();
+        let reported = RefCell::new(Vec::new());
+        let ensure = || {
+            ensure_layered(&builder, "base", &layers(), &|building| {
+                reported.borrow_mut().push(building)
+            })
+            .unwrap()
+        };
+        let first = ensure();
         assert!(first.image.starts_with("aoe-sandbox:0123456789ab-"));
-        assert_eq!(ensure_layered(&builder, "base", &layers()).unwrap(), first);
+        assert_eq!(ensure(), first);
+        assert_eq!(*reported.borrow(), [true, false]);
     }
 
     #[test]
@@ -523,14 +538,14 @@ mod tests {
             ))
         });
         assert_eq!(
-            ensure_layered(&failed, "base", &layers()).unwrap(),
+            ensure_layered(&failed, "base", &layers(), &|_| {}).unwrap(),
             LayeredImage {
                 image: "base".into(),
                 error: Some(SandboxImageError::BuildFailed),
             }
         );
         let cancelled = fake(|| Err(DockerError::Cancelled("build".into())));
-        assert!(ensure_layered(&cancelled, "base", &layers()).is_err());
+        assert!(ensure_layered(&cancelled, "base", &layers(), &|_| {}).is_err());
         let docker = RuntimeBase::DOCKER;
         assert!(matches!(
             build_abort(&docker, ""),
@@ -571,6 +586,7 @@ esac
                     "base:latest",
                     &layers(),
                     &CancellationToken::new(),
+                    &|_| {},
                 )
             })
         };

@@ -595,7 +595,13 @@ export interface CreateSessionRequest {
   retry_origin?: string;
 }
 
-export type CreateStage = "preparing" | "pulling_image" | "starting_container" | "running_hooks" | "starting";
+export type CreateStage =
+  | "preparing"
+  | "pulling_image"
+  | "building_image"
+  | "starting_container"
+  | "running_hooks"
+  | "starting";
 
 export interface CreateProgress {
   stage: CreateStage;

@@ -1130,7 +1130,13 @@ pub(crate) fn run_create_hooks(
     if instance.sandbox_info.is_some() {
         // The create's cancel reaches a missing image's pull, which may be shared.
         instance
-            .ensure_container_with_hook_in(store, cancel, None, Instance::mint_before_start_env)
+            .ensure_container_reporting(
+                store,
+                cancel,
+                None,
+                Instance::mint_before_start_env,
+                progress,
+            )
             .map_err(|error| {
                 crate::server::session_service::CreationCancelled::or_error(cancel, error)
             })?;

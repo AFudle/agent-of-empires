@@ -923,6 +923,7 @@ impl SessionService {
                 title: title.to_owned(),
                 profile: profile.to_owned(),
                 phase: CreationPhase::Reserving,
+                building_image: false,
                 request_key: request_key.map(str::to_owned),
                 command: None,
                 output: Vec::new(),
@@ -4821,6 +4822,14 @@ impl CreationGuard {
         match event {
             HookProgress::Started(command) => self.command(&command),
             HookProgress::Output(line) => self.output(&line),
+            HookProgress::BuildingImage(building) => {
+                self.entry
+                    .lock()
+                    .expect("creation entry poisoned")
+                    .progress
+                    .building_image = building;
+                self.service.publish_creation_progress();
+            }
         }
     }
 }
