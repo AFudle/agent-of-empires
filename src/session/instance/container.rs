@@ -3210,6 +3210,7 @@ esac
             let _ = std::fs::remove_file(&counter);
             let mut instance = sandboxed_instance("opencode");
             instance.project_path = project.to_string_lossy().into_owned();
+            super::test_helpers::admit_sandbox_fixture(&instance);
             let error = instance.get_container_for_instance().err().unwrap();
             let calls = std::fs::read_to_string(bin.join("calls")).unwrap();
             assert_eq!(hook_runs(&counter), 1, "{labels}: {error:#}\n{calls}");
