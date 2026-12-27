@@ -984,6 +984,13 @@ mod tests {
             registry.resolved("claude").unwrap().spec.command,
             "claude-agent-acp"
         );
+        // A worker launched before the takeover still runs the built-in adapter.
+        let builtin = crate::acp::agent_profiles::Launched::Row {
+            id: "claude".into(),
+            source: AcpAgentSource::Builtin,
+        };
+        let running = registry.running_display_name("claude", &Default::default(), Some(&builtin));
+        assert_eq!(running, "Claude Code");
         // No compat table: the proxy keeps the built-in checks for the adapter command.
         let proxy = registry.resolved("claude").unwrap().proxy.as_ref().unwrap();
         assert!(proxy.adapter.is_none());

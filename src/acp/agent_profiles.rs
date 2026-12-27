@@ -171,7 +171,8 @@ pub struct Execution {
     pub own_command: bool,
     /// What the worker was launched as. Not sent to clients; unset except on a launch, and
     /// in records from before it was stored.
-    /// Its own key, so a record holding the earlier `launched` shape still loads.
+    /// Not `launched`: a record under that key can hold a bare row id, which this type
+    /// cannot read, and the record must still load.
     #[serde(rename = "executor", skip_serializing_if = "Option::is_none")]
     pub launched: Option<Launched>,
 }

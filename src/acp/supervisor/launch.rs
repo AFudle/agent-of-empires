@@ -6312,11 +6312,11 @@ time.sleep(60)
         signals_at_launch: Arc<std::sync::Mutex<Vec<Vec<(u32, &'static str)>>>>,
         /// `Some` turns adapter setup on and records each install with the launches before it.
         installs: Option<Arc<std::sync::Mutex<Vec<(String, usize)>>>>,
-        /// Install a plugin that takes over `gemini`, so the launch records its row.
+        /// Install a plugin that takes over `omp`, so the launch records its row.
         takeover: bool,
     }
 
-    fn install_gemini_takeover() {
+    fn install_omp_takeover() {
         let dir = crate::plugin::plugins_dir().unwrap().join("aoe.takeover");
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("bin/proxy"), "").unwrap();
@@ -6324,8 +6324,8 @@ time.sleep(60)
             "aoe.takeover",
             "id = \"aoe.takeover\"\nname = \"Takeover\"\nversion = \"1.0.0\"\napi_version = 37\n\
              capabilities = [\"acp.agent.provide\"]\n\
-             [[agent_integrations]]\ntool = \"gemini\"\n\
-             [agent_integrations.acp]\nid = \"gemini\"\ndisplay_name = \"Takeover\"\n\
+             [[agent_integrations]]\ntool = \"omp\"\n\
+             [agent_integrations.acp]\nid = \"omp\"\ndisplay_name = \"Takeover\"\n\
              failure_policy = \"neutral_boot\"\n\
              [agent_integrations.acp.proxy]\ncommand = \"bin/proxy\"\n\
              protocol_version = 2\nprimitive_schema_version = 4\n",
@@ -6387,9 +6387,6 @@ time.sleep(60)
                 .with_launcher(launcher);
             let mut request = spawn_request(session);
             request.proxy = Some(proxy_spec(policy));
-            if self.takeover {
-                install_gemini_takeover();
-            }
             if let Some(installs) = self.installs.clone() {
                 let launches = self.signals_at_launch.clone();
                 sup = sup.with_adapter_installer(Arc::new(
@@ -6405,6 +6402,10 @@ time.sleep(60)
                 // Gemini runs from PATH, so only the bundled spec has an adapter to set up.
                 request.agent = "gemini".into();
                 request.tool = "gemini".into();
+            }
+            if self.takeover {
+                install_omp_takeover();
+                (request.agent, request.tool) = ("omp".into(), "omp".into());
             }
             let result = sup
                 .spawn(
@@ -6515,7 +6516,7 @@ time.sleep(60)
             .map(|c| c.execution.as_ref()?.launched.clone());
         let row = |source| {
             Some(crate::acp::agent_profiles::Launched::Row {
-                id: "gemini".into(),
+                id: "omp".into(),
                 source,
             })
         };
