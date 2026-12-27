@@ -280,16 +280,18 @@ where
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Keeps the signed featured list current, and applies one that any aoe process stored, so
-/// a withdrawn plugin's worker stops and, with automatic updates on, its replacement starts.
+/// a withdrawn plugin's worker stops. Also runs the automatic plugin updates: at start, which
+/// `first_sweep_done` reports, after each new list, and hourly while a plugin fails.
 async fn follow_featured_list(
     host: Option<Arc<crate::plugin::host::PluginHost>>,
     read_only: bool,
     shutdown: CancellationToken,
+    first_sweep_done: tokio::sync::oneshot::Sender<()>,
 ) {
     use crate::plugin::{auto_update, featured_remote};
+    let mut first_sweep_done = Some(first_sweep_done);
     let mut applied = None;
-    let mut starting = true;
-    let mut sweep_due = false;
+    let mut sweep_due = true;
     let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
     hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -297,28 +299,35 @@ async fn follow_featured_list(
             _ = shutdown.cancelled() => return,
             _ = hourly.tick() => {}
         }
-        if !read_only
-            && crate::session::get_update_settings()
-                .update_check_mode
-                .is_enabled()
-        {
-            featured_remote::refresh().await;
-        }
-        if let Some(registry) = featured_remote::apply_stored(&mut applied).await {
-            if let Some(host) = &host {
-                host.reconcile(&registry).await;
+        match crate::session::Config::load() {
+            Ok(config) => {
+                let checks = !read_only && config.updates.update_check_mode.is_enabled();
+                if checks {
+                    featured_remote::refresh().await;
+                }
+                if let Some(registry) = featured_remote::apply_stored(&mut applied).await {
+                    if let Some(host) = &host {
+                        host.reconcile(&registry).await;
+                    }
+                    sweep_due = true;
+                }
+                if sweep_due {
+                    let notifier = host
+                        .clone()
+                        .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
+                    let done = auto_update::run_if_enabled(&config, notifier).await;
+                    // A sweep downloads the list, so with checks off it is not repeated.
+                    sweep_due = !done && checks;
+                }
             }
-            // The startup sweep covers the first list.
-            sweep_due |= !starting;
+            // The defaults could fetch against the user's choice, or drop a due sweep.
+            Err(e) => {
+                tracing::warn!(target: "plugin.host", "plugin updates wait for a readable config: {e:#}")
+            }
         }
-        if sweep_due {
-            let notifier = host
-                .clone()
-                .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
-            let config = crate::session::Config::load_or_warn();
-            sweep_due = !auto_update::run_if_enabled(&config, notifier).await;
+        if let Some(done) = first_sweep_done.take() {
+            let _ = done.send(());
         }
-        starting = false;
     }
 }
 
@@ -1615,32 +1624,16 @@ pub(crate) async fn start_server(
         api::spawn_auto_start(&state);
     }
 
-    // Opt-in clean-only plugin auto-update sweep (off by default).
-    // Signal completion so bundle provisioning can wait out the sweep before taking the
-    // plugin storage lock.
+    // Bundle provisioning waits for the first automatic plugin update sweep before it takes
+    // the plugin storage lock.
     let (auto_update_complete_tx, auto_update_complete_rx) = tokio::sync::oneshot::channel::<()>();
-    let update_notifier = state
-        .plugin_host
-        .clone()
-        .map(|h| h as std::sync::Arc<dyn crate::plugin::auto_update::UpdateNotifier>);
-    state
-        .runtime
-        .work
-        .spawn("server.plugin_auto_update", async move {
-            let _ = crate::plugin::auto_update::run_if_enabled(
-                &crate::session::Config::load_or_warn(),
-                update_notifier,
-            )
-            .await;
-            let _ = auto_update_complete_tx.send(());
-        });
-
     state.runtime.work.spawn(
         "server.featured_list",
         follow_featured_list(
             state.plugin_host.clone(),
             state.read_only,
             state.shutdown.clone(),
+            auto_update_complete_tx,
         ),
     );
 
