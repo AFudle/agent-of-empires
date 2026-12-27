@@ -1,9 +1,12 @@
 //! Pane status detection: configured status rules, then agent manifests.
 
+use aoe_plugin_api::agent_integration::AgentDetectionDeclaration;
+
 use crate::session::{Instance, Status};
 
 use super::detect::{
-    CapturePolicy, Detection, Detector, HookObservation, Observation, ObservationKey,
+    CapturePolicy, Detection, Detector, FixtureDetection, FixtureReport, HookObservation,
+    Observation, ObservationKey,
 };
 use super::utils::strip_ansi;
 
@@ -109,6 +112,18 @@ pub struct DetectionPlan<'a> {
 }
 
 impl<'a> DetectionPlan<'a> {
+    /// The plan of a takeover Session, free of any profile's configured rules.
+    fn takeover(declared: &'static Detector, core: &'static Detector) -> Self {
+        Self {
+            profile: "",
+            rules_tool: "",
+            detector: Some(declared),
+            mode_detector: core,
+            declared_fallback: false,
+            owned: true,
+        }
+    }
+
     /// `rules_tool` keys configured rules; `agent` follows the hook identity.
     pub fn for_manifest(profile: &'a str, rules_tool: &'a str, agent: &str) -> Option<Self> {
         if !detector_applies(profile, agent) {
@@ -272,6 +287,29 @@ impl<'a> DetectionPlan<'a> {
     }
 }
 
+/// One saved capture read through `detection` as for a takeover Session: the rule, then the
+/// hook, then idle. No rule in the report means idle.
+pub fn detect_declaration(
+    tool: &str,
+    detection: &AgentDetectionDeclaration,
+    pane: &str,
+    observation: &Observation<'_>,
+) -> anyhow::Result<FixtureReport> {
+    let declared = super::detect::compile_declared(tool, detection)?;
+    let core = super::detect::detector(tool).unwrap_or(declared);
+    let clean = strip_ansi(pane);
+    let read = DetectionPlan::takeover(declared, core).detect(&clean, observation);
+    Ok(FixtureReport {
+        detection: (read.rule != Detection::idle_by_default().rule).then(|| FixtureDetection {
+            rule: read.rule.to_string(),
+            status: read.status,
+            visible: read.visible,
+            diagnostic: read.diagnostic.map(str::to_owned),
+        }),
+        mode: read.mode.map(str::to_owned),
+    })
+}
+
 /// Run an agent's manifest over one capture, Idle when no rule matches.
 pub fn detect_via_manifest(
     agent: &str,
@@ -327,13 +365,14 @@ mod tests {
     use super::*;
 
     /// Core's `claude.toml` as a plugin declares it.
-    static CLAUDE_PORT: std::sync::LazyLock<Detector> = std::sync::LazyLock::new(|| {
+    static CLAUDE_PORT: std::sync::LazyLock<&Detector> = std::sync::LazyLock::new(|| {
         let manifest = aoe_plugin_api::PluginManifest::from_toml_str(include_str!(
             "../../tests/fixtures/claude-port/aoe-plugin.toml"
         ))
         .expect("the port is a valid plugin manifest");
         let detection = manifest.agent_integrations[0].detection.as_ref();
         super::super::detect::compile_declared("claude", detection.expect("pane rules"))
+            .expect("declared rules compile")
     });
 
     /// Core's read of a Claude screen, checked against what a takeover Session reads through
@@ -346,15 +385,7 @@ mod tests {
         let observation = Observation::new(title, hook, true);
         let detector = super::super::detect::detector("claude").expect("claude has a manifest");
         let core = detector.detect(clean, &observation);
-        let port = DetectionPlan {
-            profile: "claude-port-test",
-            rules_tool: "claude",
-            detector: Some(&CLAUDE_PORT),
-            mode_detector: detector,
-            declared_fallback: false,
-            owned: true,
-        }
-        .detect(clean, &observation);
+        let port = DetectionPlan::takeover(*CLAUDE_PORT, detector).detect(clean, &observation);
         assert_eq!(
             (port.status, port.visible),
             (core.status, core.visible),

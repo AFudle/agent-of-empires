@@ -343,10 +343,12 @@ pub fn detect<'a>(
     Some(detector(agent)?.detect(screen, observation))
 }
 
-/// A detector outside the process-wide registry, which parallel tests share.
-#[cfg(test)]
-pub(super) fn compile_declared(agent: &str, detection: &AgentDetectionDeclaration) -> Detector {
-    declared::compile(agent, detection).expect("declared rules compile")
+/// A leaked detector outside the process-wide registry, for a one-shot read and for tests.
+pub(super) fn compile_declared(
+    agent: &str,
+    detection: &AgentDetectionDeclaration,
+) -> anyhow::Result<&'static Detector> {
+    Ok(Box::leak(Box::new(declared::compile(agent, detection)?)))
 }
 
 /// Whether one named rule matches, so fixtures prove they carry their signal.
