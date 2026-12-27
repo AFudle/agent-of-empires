@@ -1244,8 +1244,22 @@ fn hold_version_lease_after(
 
 /// Remove the versions in `parent` other than `current` that no runner holds.
 fn remove_unused_versions(parent: &Path, current: &Path) {
+    remove_retired(retire_unused_versions(parent, current));
+}
+
+fn remove_retired(versions: Vec<PathBuf>) {
+    for path in versions {
+        if let Err(error) = std::fs::remove_dir_all(&path) {
+            warn!(target: "acp.adapters", path = %path.display(), %error, "failed to remove an old adapter version");
+        }
+    }
+}
+
+/// Moves those versions aside, which is quick, for the caller to remove.
+fn retire_unused_versions(parent: &Path, current: &Path) -> Vec<PathBuf> {
+    let mut retired = Vec::new();
     let Ok(entries) = std::fs::read_dir(parent) else {
-        return;
+        return retired;
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -1263,28 +1277,35 @@ fn remove_unused_versions(parent: &Path, current: &Path) {
         else {
             continue;
         };
-        // Held through the removal, so no runner can lease the version midway.
+        // Held through the move, so no runner can lease the version midway.
         if lease.try_lock().is_err() {
             continue;
         }
-        if let Err(error) = std::fs::remove_dir_all(&path) {
-            warn!(target: "acp.adapters", path = %path.display(), %error, "failed to remove an old adapter version");
+        let aside = parent.join(format!(".old.{}", uuid::Uuid::new_v4().simple()));
+        match std::fs::rename(&path, &aside) {
+            Ok(()) => retired.push(aside),
+            Err(error) => {
+                warn!(target: "acp.adapters", path = %path.display(), %error, "failed to retire an old adapter version")
+            }
         }
     }
+    retired
 }
 
 /// Remove an uninstalled plugin's adapters. A version a runner leases and a binary dir an install
 /// is using stay for a later sweep.
 pub fn remove_uninstalled_plugin_adapters(app_dir: &Path, plugin_id: &str) {
-    remove_plugin_adapters_unless(app_dir, plugin_id, |agent_id, binary| {
-        adapter_is_declared(app_dir, plugin_id, agent_id, binary)
+    remove_orphaned_plugin_adapters(app_dir, plugin_id, |agent_id, binary| {
+        (!adapter_is_declared(app_dir, plugin_id, agent_id, binary)).then_some(())
     });
 }
 
-fn remove_plugin_adapters_unless(
+/// Removes each `(agent, binary)` that `orphaned` returns a guard for. The guard lives until the
+/// versions are out of reach, not through the slow removal.
+fn remove_orphaned_plugin_adapters<G>(
     app_dir: &Path,
     plugin_id: &str,
-    keep: impl Fn(&std::ffi::OsStr, &std::ffi::OsStr) -> bool,
+    orphaned: impl Fn(&std::ffi::OsStr, &std::ffi::OsStr) -> Option<G>,
 ) {
     let Some(root) = plugin_adapters_dir(app_dir, plugin_id) else {
         return;
@@ -1307,10 +1328,13 @@ fn remove_plugin_adapters_unless(
                 else {
                     break;
                 };
-                if install_lock.try_lock().is_err()
-                    || keep(&agent.file_name(), &entry.file_name())
-                    || clean_locked_binary_dir(&parent, &install_lock)
-                {
+                if install_lock.try_lock().is_err() {
+                    break;
+                }
+                let Some(guard) = orphaned(&agent.file_name(), &entry.file_name()) else {
+                    break;
+                };
+                if clean_locked_binary_dir(&parent, &install_lock, guard) {
                     break;
                 }
             }
@@ -1355,12 +1379,15 @@ fn adapter_is_declared(
 
 /// Remove the unleased versions in `parent`, and `parent` when none is left, while holding
 /// its install lock. `false` without removing when `lock` is no longer the file at the path.
-fn clean_locked_binary_dir(parent: &Path, lock: &std::fs::File) -> bool {
+/// `guard` is dropped once the versions are moved aside.
+fn clean_locked_binary_dir<G>(parent: &Path, lock: &std::fs::File, guard: G) -> bool {
     if !lock_is_current(lock, &parent.join(".install.lock")) {
         return false;
     }
+    let retired = retire_unused_versions(parent, Path::new(""));
+    drop(guard);
+    remove_retired(retired);
     sweep_stale(parent);
-    remove_unused_versions(parent, Path::new(""));
     // Only the lock left: the binary has no version, so the dir goes with it.
     let empty = std::fs::read_dir(parent)
         .is_ok_and(|rest| rest.flatten().all(|e| e.file_name() == ".install.lock"));
@@ -1371,21 +1398,22 @@ fn clean_locked_binary_dir(parent: &Path, lock: &std::fs::File) -> bool {
 }
 
 /// Remove the adapter installs no plugin declares any more, which an update or an uninstall left.
-/// Each decision holds the plugin operation lock, so it never reads a manifest that a running
-/// update can take back; while one runs, everything stays for a later sweep.
+/// Each decision holds the plugin operation lock until the versions are moved aside, so an update
+/// can't take the manifest back in between; while one runs, everything stays for a later sweep.
 pub fn sweep_orphaned_plugin_adapters(app_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(app_dir.join("acp-worker").join("plugin-adapters")) else {
         return;
     };
     for entry in entries.flatten() {
         if let Some(id) = entry.file_name().to_str() {
-            remove_plugin_adapters_unless(app_dir, id, |agent_id, binary| {
+            remove_orphaned_plugin_adapters(app_dir, id, |agent_id, binary| {
                 let operation = crate::session::try_acquire_storage_flock(
                     app_dir,
                     crate::plugin::install::OPERATION_LOCK,
-                );
-                !matches!(operation, Ok(Some(_)))
-                    || adapter_is_declared(app_dir, id, agent_id, binary)
+                )
+                .ok()
+                .flatten()?;
+                (!adapter_is_declared(app_dir, id, agent_id, binary)).then_some(operation)
             });
         }
     }
@@ -2069,7 +2097,7 @@ mod tests {
         std::fs::remove_file(parent.join(".install.lock")).unwrap();
         let _new = lock_install(&parent).unwrap();
 
-        assert!(!clean_locked_binary_dir(&parent, &old));
+        assert!(!clean_locked_binary_dir(&parent, &old, ()));
         assert!(parent.exists());
     }
 

@@ -1540,13 +1540,16 @@ pub(crate) async fn start_server(
             .runtime
             .work
             .spawn("server.plugin_adapter_sweep", async {
-                let _ = tokio::task::spawn_blocking(|| match crate::session::get_app_dir() {
+                let swept = tokio::task::spawn_blocking(|| match crate::session::get_app_dir() {
                     Ok(app_dir) => crate::acp::adapters::sweep_orphaned_plugin_adapters(&app_dir),
                     Err(error) => {
                         tracing::warn!(target: "acp.adapters", %error, "plugin adapter sweep skipped")
                     }
                 })
                 .await;
+                if let Err(error) = swept {
+                    tracing::error!(target: "acp.adapters", %error, "plugin adapter sweep failed");
+                }
             });
     }
     callback::spawn_consumer(state.clone()).await;
