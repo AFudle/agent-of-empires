@@ -749,8 +749,13 @@ impl<S: BroadcastSink> Supervisor<S> {
                 },
             );
 
-        // The request may not choose the store its conversation is recorded in.
+        // The request may not choose the store its conversation is recorded in. One loaded without
+        // a pin has no recorded store, so it keeps the variable that found it before.
+        let unpinned_load = req.sandbox_info.is_none()
+            && req.stored_acp_session_id.is_some()
+            && claude_store_pin.is_none();
         let store_variable = store_agent
+            .filter(|_| !unpinned_load)
             .and_then(crate::session::capture::store::declared_store)
             .map(|store| store.config_dir_env);
         let mut provider_env = req.provider_env.clone();
@@ -3212,9 +3217,11 @@ time.sleep(60)
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(zeta_home(&config), Some(temp.path().join("work")));
         request.stored_acp_session_id = Some("undeclared".into());
+        request.provider_env = vec![("ZETA_HOME".into(), "/request".into())];
         let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", "/daemon")]);
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(zeta_home(&config), None);
+        assert_eq!(config.provider_env, request.provider_env);
     }
 
     /// A store that changes during a launch refuses it, because the environment still routes the
