@@ -159,6 +159,7 @@ impl Instance {
             acp_effort: None,
             acp_model_config: std::collections::BTreeMap::new(),
             acp_session_id: None,
+            acp_store_binding: None,
             import_pending: None,
             fork_pending: None,
             terminal_rebind_pending: false,
@@ -1282,24 +1283,29 @@ impl Instance {
         (execution.agent == "claude" && execution.filesystem == "host").then_some((sid, execution))
     }
 
-    /// The host execution whose store the next launch keeps: the selected conversation's, else
-    /// the one observed for a conversation only the structured view knows.
+    /// The host execution whose store the next launch keeps: the one a plugin agent's structured
+    /// conversation opened, else the selected conversation's.
     fn selected_store_execution(&self) -> Option<&ExecutionBinding> {
-        if self.is_sandboxed() || matches!(self.resume_intent, ResumeIntent::Fork { .. }) {
+        if self.is_sandboxed() {
             return None;
         }
-        let binding = match self.conversation_target() {
-            Some((_, binding, _)) => binding?,
-            None => self.agent_session_binding.as_ref().filter(|binding| {
-                matches!(self.resume_intent, ResumeIntent::Default)
-                    && binding.provenance == ConversationProvenance::Observed
-                    && self.acp_session_id.as_ref() == Some(&binding.session_id)
-            })?,
-        };
-        binding
-            .execution
+        let structured = self
+            .acp_store_binding
             .as_ref()
-            .filter(|execution| binding.is_known() && execution.filesystem == "host")
+            .filter(|binding| self.acp_session_id.as_ref() == Some(&binding.session_id));
+        if let Some(binding) = structured {
+            return binding.execution.as_ref();
+        }
+        if matches!(self.resume_intent, ResumeIntent::Fork { .. }) {
+            return None;
+        }
+        let (sid, binding, _) = self.conversation_target()?;
+        let binding = binding.filter(|binding| binding.is_known())?;
+        binding.execution.as_ref().filter(|execution| {
+            // Claude's ACP id is its terminal id. Another agent's names a different conversation.
+            let same = self.acp_session_id.as_deref().is_none_or(|acp| acp == sid);
+            execution.filesystem == "host" && (execution.agent == "claude" || same)
+        })
     }
 
     /// Legacy route markers follow current launch configuration so alias changes stay visible.
@@ -1380,13 +1386,22 @@ impl Instance {
         sid: &str,
         observed: Option<&ExecutionBinding>,
     ) -> bool {
-        // Another agent's ACP id is not its terminal id, so its store is kept only while no
-        // terminal conversation needs the binding.
-        let Some(observed) = observed.filter(|o| {
-            o.filesystem == "host" && (o.agent == "claude" || self.agent_session_id.is_none())
-        }) else {
+        let Some(observed) = observed.filter(|o| o.filesystem == "host") else {
             return false;
         };
+        if observed.agent != "claude" {
+            let binding = ConversationBinding {
+                session_id: sid.to_owned(),
+                execution: Some(observed.clone()),
+                provenance: ConversationProvenance::Observed,
+                transcript_path: None,
+            };
+            if self.is_sandboxed() || self.acp_store_binding.as_ref() == Some(&binding) {
+                return false;
+            }
+            self.acp_store_binding = Some(binding);
+            return true;
+        }
         if self.is_sandboxed()
             || self.agent_session_binding.as_ref().is_some_and(|binding| {
                 binding.session_id == sid

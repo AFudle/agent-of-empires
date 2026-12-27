@@ -1240,6 +1240,11 @@ pub struct Instance {
     /// on acp_disable, session delete, or `session/load` failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_session_id: Option<String>,
+    /// The store a plugin agent's worker opened for the ACP conversation it names, apart from
+    /// `agent_session_binding` because that one can hold a terminal conversation. It counts only
+    /// while `acp_session_id` matches. Additive: absent in older rows, no migration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_store_binding: Option<ConversationBinding>,
 
     /// Set when this session was imported from an existing Claude Code
     /// session on disk, or switched to Structured view with its terminal

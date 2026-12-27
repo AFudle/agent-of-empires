@@ -754,7 +754,13 @@ impl<S: BroadcastSink> Supervisor<S> {
             .and_then(crate::session::capture::store::declared_store)
             .map(|store| store.config_dir_env);
         let mut provider_env = req.provider_env.clone();
-        provider_env.retain(|(key, _)| Some(key) != store_variable.as_ref());
+        provider_env.retain(|(key, _)| {
+            let denied = Some(key) == store_variable.as_ref();
+            if denied {
+                warn!(target: "acp", key = %key, reason = "store routing, pinned by the session", "rejecting provider_env override of protected key");
+            }
+            !denied
+        });
         if let Some(model) = model.clone() {
             provider_env.push(("AOE_AGENT_MODEL".into(), model));
         }
@@ -3174,7 +3180,8 @@ time.sleep(60)
         assert_eq!(config.store_agent(), Some("zeta"));
         assert_eq!(exported(&config), Some(temp.path().join(".zeta")));
 
-        // A structured-only conversation keeps the store its worker observed.
+        // A structured conversation keeps the store its worker observed, never the terminal
+        // conversation's that the row also holds.
         let recorded = temp.path().join("recorded");
         std::fs::create_dir_all(&recorded).unwrap();
         let mut row = crate::session::Instance::new("own-store", "/tmp/x");
@@ -3190,6 +3197,17 @@ time.sleep(60)
             filesystem: "host".into(),
             exported_default_store: Some(false),
         };
+        row.agent_session_id = Some("terminal-sid".into());
+        row.agent_session_binding = Some(crate::session::ConversationBinding {
+            session_id: "terminal-sid".into(),
+            execution: Some(crate::session::ExecutionBinding {
+                stores: vec![temp.path().join("terminal")],
+                ..observed.clone()
+            }),
+            provenance: crate::session::ConversationProvenance::Observed,
+            transcript_path: None,
+        });
+        assert_eq!(row.selected_claude_store_pin(), None);
         assert!(row.record_observed_acp_store("acp-sid", Some(&observed)));
         request.claude_store_pin = row.selected_claude_store_pin();
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
