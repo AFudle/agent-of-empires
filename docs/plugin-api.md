@@ -224,7 +224,7 @@ visible = true
 - `input_box` and `markers` only cut regions. A marker is the last line holding every `contains` and matching any `line_regex`, joining up to `wrap` lines. Each candidate is trimmed and runs of whitespace become one space before matching; `chrome` patterns match the trimmed line.
 - Limits: 32 rules, clauses nested 3 deep, 64 clauses, 128 patterns, 16 markers, `wrap` 1 to 8, and 256 characters per `contains` or 256 bytes per regex, which must compile within 1 MiB (10 MiB for a rule in the form valid below 75). Ids and marker names are 1 to 64 lowercase letters, digits or `_`. The ids `hook`, `ready_prompt`, `live_prompt_box`, `no_rule`, `owned_hook`, `configured_status_rule`, `capture_failed` and `pane_unreadable` are reserved. Rule ids are unique and must not start with `declared_`, which the host uses for unnamed rules. Unknown keys are refused.
 
-`aoe agents detect --manifest aoe-plugin.toml --pane capture.txt` reads a saved pane as a takeover would. `--hook <file>` adds a hook status, and `--tool` picks one of several integrations.
+`aoe agents detect --manifest aoe-plugin.toml --pane capture.txt` reads a saved pane as a takeover would. `--hook <file>` adds a hook status, `--osc-title <text>` a terminal title (without it no title was read; `""` is an empty one), and `--tool` picks one of several integrations.
 
 ### Agent profile (API 35)
 

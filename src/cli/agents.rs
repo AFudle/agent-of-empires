@@ -26,9 +26,9 @@ pub struct DetectArgs {
     /// Hook status file contents (`idle`, `running`, `waiting`, `error`); its mtime sets the age
     #[arg(long)]
     hook: Option<PathBuf>,
-    /// OSC terminal title
-    #[arg(long, default_value = "")]
-    osc_title: String,
+    /// OSC terminal title; without it, a plugin manifest is read as when no title could be read
+    #[arg(long)]
+    osc_title: Option<String>,
     /// Print the verdict as JSON
     #[arg(long)]
     json: bool,
@@ -149,13 +149,15 @@ fn detect(args: &DetectArgs) -> Result<bool> {
             Ok(crate::tmux::detect::HookObservation { status, age })
         })
         .transpose()?;
-    let observation = crate::tmux::detect::Observation::new(&args.osc_title, hook);
     let plugin =
         toml::from_str::<toml::Table>(&source).is_ok_and(|t| t.contains_key("agent_integrations"));
+    let title = args.osc_title.as_deref();
     let report = if plugin {
+        let observation = crate::tmux::detect::Observation::with_title_read(title, hook);
         detect_plugin(&source, args.tool.as_deref(), &pane, &observation)?
     } else {
         anyhow::ensure!(args.tool.is_none(), "--tool needs a plugin manifest");
+        let observation = crate::tmux::detect::Observation::new(title.unwrap_or_default(), hook);
         crate::tmux::detect::detect_with_manifest_source(&source, &pane, &observation)?
     };
     let detection = report.detection;

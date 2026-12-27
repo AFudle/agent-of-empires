@@ -59,19 +59,31 @@ mode = "native_or_pane"
 id = "working"
 status = "running"
 contains = "working"
+[[agent_integrations.detection.pane]]
+id = "done"
+status = "idle"
+contains = "done"
+not = [{ region = "osc_title", contains = "busy" }]
 "#,
     );
+    let done = write("done.txt", "done\n");
     let busy = write("busy.txt", "working\n");
     let quiet = write("quiet.txt", "nothing to see\n");
     let hook = write("hook", "running\n");
-    for (pane, hook, code, rule, status) in [
-        (&busy, Some(&hook), 0, Some("working"), "running"),
-        (&quiet, Some(&hook), 0, Some("owned_hook"), "running"),
-        (&quiet, None, 1, None, "idle"),
+    for (pane, hook, title, code, rule, status) in [
+        (&busy, Some(&hook), None, 0, Some("working"), "running"),
+        (&quiet, Some(&hook), None, 0, Some("owned_hook"), "running"),
+        (&quiet, None, None, 1, None, "idle"),
+        // An omitted title was never read, unlike an empty one.
+        (&done, Some(&hook), None, 0, Some("owned_hook"), "running"),
+        (&done, Some(&hook), Some(""), 0, Some("done"), "idle"),
     ] {
         let mut args = vec!["--manifest", &manifest, "--pane", pane, "--json"];
         if let Some(hook) = hook {
             args.extend(["--hook", hook]);
+        }
+        if let Some(title) = title {
+            args.extend(["--osc-title", title]);
         }
         let (got, stdout, stderr) = run(home, &args);
         assert_eq!(got, Some(code), "{stdout}{stderr}");
