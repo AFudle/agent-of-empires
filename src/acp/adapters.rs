@@ -1164,19 +1164,21 @@ pub fn remove_undeclared_plugin_adapters(app_dir: &Path, plugin_id: &str) {
 
 /// Whether the installed `plugin_id` declares `binary` as `agent_id`'s adapter. Read from disk:
 /// the registry leaves out disabled plugins, and another process may have updated this one.
-/// Without a readable manifest, every adapter of a plugin config lists counts as declared.
+/// Every adapter counts as declared during an update, which can still roll back to the old
+/// manifest, and without a readable manifest while config lists the plugin.
 fn adapter_is_declared(
     app_dir: &Path,
     plugin_id: &str,
     agent_id: &std::ffi::OsStr,
     binary: &std::ffi::OsStr,
 ) -> bool {
-    let path = crate::plugin::plugins_dir_in(app_dir)
-        .join(plugin_id)
-        .join("aoe-plugin.toml");
-    let manifest = std::fs::read_to_string(path)
+    let plugins = crate::plugin::plugins_dir_in(app_dir);
+    let manifest = std::fs::read_to_string(plugins.join(plugin_id).join("aoe-plugin.toml"))
         .ok()
         .and_then(|text| aoe_plugin_api::PluginManifest::from_toml_str(&text).ok());
+    if plugins.join(format!("{plugin_id}.bak")).exists() {
+        return true;
+    }
     let Some(manifest) = manifest else {
         return plugin_is_listed(plugin_id);
     };
@@ -1552,8 +1554,22 @@ mod tests {
         let node_bin = root.join("bin").join("node");
         std::fs::create_dir_all(node_bin.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&pkg_dir).unwrap();
-        // Installed, so the orphan sweep leaves its versions to `remove_unused_versions`.
-        std::fs::create_dir_all(crate::plugin::plugins_dir_in(&app).join("acme")).unwrap();
+        // Declared, so the orphan sweep leaves its versions to `remove_unused_versions`.
+        let installed = crate::plugin::plugins_dir_in(&app).join("acme");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(
+            installed.join("aoe-plugin.toml"),
+            "id = \"acme\"\nname = \"Acme\"\nversion = \"1.0.0\"\napi_version = 37\n\
+             capabilities = [\"acp.agent.provide\"]\n\
+             [[agent_integrations]]\ntool = \"acme-agent\"\n\
+             [agent_integrations.acp]\nid = \"acme-agent\"\ndisplay_name = \"Acme\"\n\
+             failure_policy = \"refuse\"\n\
+             [agent_integrations.acp.proxy]\ncommand = \"bin/proxy\"\n\
+             protocol_version = 2\nprimitive_schema_version = 4\n\
+             [agent_integrations.acp.adapter]\nupstream_package = \"up\"\n\
+             upstream_pin = \"1.0.0\"\npackage_dir = \"adapter\"\n",
+        )
+        .unwrap();
         let fake_npm = "#!/bin/sh\nmkdir -p node_modules/up/dist\ntouch node_modules/up/dist/x.js\n\
             echo '{\"name\":\"up\",\"version\":\"1.0.0\",\"bin\":{\"up\":\"dist/x.js\"}}' > node_modules/up/package.json\n";
         std::fs::write(&node_bin, fake_npm).unwrap();
@@ -1902,7 +1918,13 @@ mod tests {
         assert!(gone.exists(), "a leased orphan stays");
 
         drop(lease);
+        // An update that drops the adapter, before and after it commits.
         crate::session::test_support::install_zeta_acp_plugin("");
+        let backup = crate::plugin::plugins_dir_in(&app_dir).join("aoe.zeta.bak");
+        std::fs::create_dir(&backup).unwrap();
+        sweep_orphaned_plugin_adapters(&app_dir);
+        assert!(declared.exists(), "the update can still roll back");
+        std::fs::remove_dir(&backup).unwrap();
         sweep_orphaned_plugin_adapters(&app_dir);
         assert!(!gone.exists() && !declared.exists() && updating.exists());
     }
