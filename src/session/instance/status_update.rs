@@ -49,13 +49,16 @@ fn owned_input_status(
     height: Option<usize>,
     observation: &tmux::Observation<'_>,
 ) -> Option<(Option<Status>, &'static str)> {
-    // A plugin rule that kept the last status published nothing, so a hook that holds input still
-    // decides. It expires as it does when no rule matches.
+    // When no plugin rule published a status, by keeping the last one or by not matching, a hook
+    // that holds input still decides until it expires.
     let hook = observation.hook().filter(|hook| {
         plan.reads_plugin_rules() && hook.status != Status::Idle && !hook.running_expired()
     });
+    let no_rule = tmux::detect::Detection::idle_by_default().rule;
     let status = match (status, hook) {
-        (Some((None, _)), Some(hook)) => Some((Some(hook.status), Instance::HOOK_RULE)),
+        (Some((read, rule)), Some(hook)) if read.is_none() || rule == no_rule => {
+            Some((Some(hook.status), Instance::HOOK_RULE))
+        }
         _ => status,
     };
     let (frame, lines) = match fresh {
@@ -2029,16 +2032,17 @@ contains = "task failed"
         crate::hooks::cleanup_hook_status_dir(&inst.id);
     }
 
-    /// A plugin's `keep_status` match publishes nothing, so the hook alone can hold input. Core's
-    /// own rules leave the read as it is.
+    /// A plugin's `keep_status` match, or no match, publishes nothing, so the hook alone can hold
+    /// input. Core's own rules leave the read as it is.
     #[test]
     #[serial_test::serial]
-    fn a_hook_holds_input_behind_a_plugins_kept_status() {
+    fn a_hook_holds_input_when_plugin_rules_publish_no_status() {
         use crate::plugin::agent_integration::tests::takeover_plugin;
         use crate::tmux::status_detection::LEGACY_RUNNING_HOOK_MAX_AGE;
         let _home = crate::session::test_support::isolate_app_dir();
         let (fresh, stale) = (Duration::ZERO, LEGACY_RUNNING_HOOK_MAX_AGE);
         let (kept, running) = ((None, "menu"), (Some(Status::Running), "busy"));
+        let unmatched = (Some(Status::Idle), "no_rule");
         let check = |inst: &Instance, owned: bool, plugin_rules: bool| {
             let tool = inst.tool.as_str();
             let plan =
@@ -2050,6 +2054,10 @@ contains = "task failed"
                 (kept, Status::Running, stale, None),
                 (kept, Status::Error, stale, Some(Status::Error)),
                 (kept, Status::Idle, fresh, None),
+                (unmatched, Status::Waiting, stale, Some(Status::Waiting)),
+                (unmatched, Status::Running, fresh, Some(Status::Running)),
+                (unmatched, Status::Running, stale, Some(Status::Idle)),
+                (unmatched, Status::Error, stale, Some(Status::Error)),
                 (running, Status::Waiting, fresh, Some(Status::Running)),
             ] {
                 let observed = tmux::detect::HookObservation {
