@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use super::acp_client::{AcpClient, AcpError, SpawnConfig};
+use super::agent_registry::AgentSpec;
 pub use super::runner_lifecycle::ResumeKind;
 use super::runner_lifecycle::{
     Lease, LifecycleTable, ProcessControl, RunnerIdentity, StopTerminal, SystemProcessControl,
@@ -302,6 +303,22 @@ pub enum ResumeReservationOutcome {
     AlreadyPresent,
 }
 
+/// The adapter a compatibility rejection blamed.
+struct IncompatibleAdapter {
+    spec: AgentSpec,
+    /// A neutral boot ran it in place of the plugin's.
+    fallback: bool,
+}
+
+impl IncompatibleAdapter {
+    fn of(config: &SpawnConfig) -> Self {
+        Self {
+            spec: config.spec.clone(),
+            fallback: config.degraded.is_some() && config.spec.plugin_adapter.is_none(),
+        }
+    }
+}
+
 pub struct Supervisor<S: BroadcastSink> {
     sink: Arc<S>,
     workers: Workers,
@@ -350,8 +367,8 @@ pub struct Supervisor<S: BroadcastSink> {
     claim_reopen_hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Build-stale sessions draining a turn before the reconciler respawns them.
     respawn_pending: SharedSet,
-    /// Sessions parked on a compatibility rejection, keyed to the failing binary.
-    incompatible_binaries: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    /// Sessions parked on a compatibility rejection, keyed to the failing adapter.
+    incompatible_adapters: Arc<std::sync::Mutex<HashMap<String, IncompatibleAdapter>>>,
     /// Sessions the reconciler must fresh-spawn next tick, bypassing its `attempted` guard.
     force_respawn: SharedSet,
     /// Successful restarts reset the reconciler budget without scheduling a launch.
@@ -689,7 +706,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             #[cfg(test)]
             claim_reopen_hook: std::sync::Mutex::new(None),
             respawn_pending: Arc::default(),
-            incompatible_binaries: Arc::default(),
+            incompatible_adapters: Arc::default(),
             force_respawn: Arc::default(),
             restart_budget_resets: Default::default(),
             startup_failures: Arc::default(),
@@ -731,9 +748,17 @@ impl<S: BroadcastSink> Supervisor<S> {
             .and_then(|(_, identity)| identity)
     }
 
-    fn mark_incompatible_binary(&self, session_id: &str, binary: &str) {
-        lock_recover(&self.incompatible_binaries)
-            .insert(session_id.to_string(), binary.to_string());
+    fn mark_incompatible_adapter(&self, session_id: &str, config: &SpawnConfig) {
+        lock_recover(&self.incompatible_adapters)
+            .insert(session_id.to_string(), IncompatibleAdapter::of(config));
+    }
+
+    /// The bundled adapter whose version parked this Session after its plugin's proxy failed.
+    pub fn incompatible_fallback(&self, session_id: &str) -> Option<AgentSpec> {
+        lock_recover(&self.incompatible_adapters)
+            .get(session_id)
+            .filter(|adapter| adapter.fallback)
+            .map(|adapter| adapter.spec.clone())
     }
 
     pub fn request_respawn(&self, session_id: &str) {
@@ -775,9 +800,9 @@ impl<S: BroadcastSink> Supervisor<S> {
 
     /// Sessions parked on a compatibility rejection for `binary` with no live worker.
     pub async fn incompatible_sessions_for_binary(&self, binary: &str) -> Vec<String> {
-        let candidates: Vec<String> = lock_recover(&self.incompatible_binaries)
+        let candidates: Vec<String> = lock_recover(&self.incompatible_adapters)
             .iter()
-            .filter(|(_, b)| b.as_str() == binary)
+            .filter(|(_, adapter)| adapter.spec.command == binary)
             .map(|(id, _)| id.clone())
             .collect();
         let mut out = Vec::new();

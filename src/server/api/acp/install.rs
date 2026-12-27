@@ -134,13 +134,13 @@ pub(super) async fn container_running(session_id: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// Sets `p` to the prefix whose `bin` PATH finds first for `$1`. npm's own prefix stands unless
-/// the copy of `$1` shadows it (the sandbox image links its adapters in /usr/local/bin) or it is
+/// Sets `p` to the prefix whose `bin` PATH finds first for `$1`, or for `$4`, the image's copy,
+/// before a plugin's first install. npm's own prefix stands unless that copy shadows it (the sandbox image links its adapters in /usr/local/bin) or it is
 /// off PATH (the dev image's nvm): then the `bin` dir of that copy, else of `npm`, takes the install.
 macro_rules! container_prefix {
     () => {
         concat!(
-            r#"b=$(command -v "$1"); d=${b%/*}; p=$(npm prefix -g); s=":$PATH:"; "#,
+            r#"b=$(command -v "$1" || command -v "$4"); d=${b%/*}; p=$(npm prefix -g); s=":$PATH:"; "#,
             r#"case "${s%%":$d:"*}:$d:" in *":$p/bin:"*) ;; "#,
             r#"*) [ "$b" ] || { b=$(command -v npm); d=${b%/*}; }; "#,
             r#"case $d in ?*/bin) p=${d%/bin};; esac;; esac; "#,
@@ -158,12 +158,12 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
 );
 
 /// Builds a plugin's adapter in a directory of its own, which nothing runs yet:
-/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path> <version dir>`, with `package.json` on
+/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path> <image binary> <version dir>`, with `package.json` on
 /// the first line of stdin and `package-lock.json` after it.
 const CONTAINER_STAGE_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"case ":$PATH:" in *":$p/bin:"*) ;; *) echo "$p/bin is not on PATH" >&2; exit 1;; esac; "#,
-    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; n="$t/$4"; mkdir -p "$t"; mkdir "$n"; cd "$n"; "#,
+    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; n="$t/$5"; mkdir -p "$t"; mkdir "$n"; cd "$n"; "#,
     r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
     r#"npm ci --ignore-scripts --no-audit --no-fund && chmod +x "$3" "#,
     r#"|| { cd /; rm -rf "$n"; exit 1; }"#,
@@ -175,11 +175,11 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 /// It removes the version it replaces and any an hour old, never one another install just staged.
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
-    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$4"; [ -x "$t/$4/$3" ]; "#,
+    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$5"; [ -x "$t/$5/$3" ]; "#,
     r#"mkdir -p "$p/bin"; o=$(readlink "$p/bin/$1" || :); "#,
-    r#"ln -s "$t/$4/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
+    r#"ln -s "$t/$5/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
     r#"case $o in "$t"/*) o=${o#"$t"/}; rm -rf "$t/${o%%/*}" || :;; esac; "#,
-    r#"find "$t" -mindepth 1 -maxdepth 1 ! -name "$4" -mmin +60 -exec rm -rf {} + || :"#,
+    r#"find "$t" -mindepth 1 -maxdepth 1 ! -name "$5" -mmin +60 -exec rm -rf {} + || :"#,
 );
 
 /// The npm install of a session's adapter.
@@ -198,6 +198,8 @@ struct PluginLock {
     key: String,
     /// The package's bin beneath the install.
     bin: String,
+    /// The binary's plain name, which the image's copy has.
+    image_binary: String,
     /// Where the Daemon reads the two files, for the command to run by hand.
     dir: std::path::PathBuf,
     stdin: Vec<u8>,
@@ -233,6 +235,7 @@ impl NpmInstall {
             plugin: Some(PluginLock {
                 key: format!("{}/{}", adapter.plugin_id, adapter.agent_id),
                 bin,
+                image_binary: adapter.binary.clone(),
                 dir: adapter.plugin_dir.join(&adapter.package_dir),
                 stdin,
             }),
@@ -251,7 +254,7 @@ impl NpmInstall {
         };
         match &self.plugin {
             Some(lock) => [CONTAINER_STAGE_SCRIPT, CONTAINER_PUBLISH_SCRIPT]
-                .map(|script| step(script, &[&lock.key, &lock.bin, version]))
+                .map(|script| step(script, &[&lock.key, &lock.bin, &lock.image_binary, version]))
                 .into(),
             None => vec![step(CONTAINER_INSTALL_SCRIPT, &[&self.package])],
         }
@@ -421,6 +424,17 @@ async fn session_adapter(
             let owner = spec.adapter_ref();
             (spec.command, owner)
         });
+    // After a neutral boot, the copy to update is the image's, not the plugin's.
+    let adapter = match (
+        adapter,
+        state.acp_supervisor.incompatible_fallback(&instance.id),
+    ) {
+        (Ok((_, Some(AdapterRef::Plugin(_)))), Some(spec)) if instance.is_sandboxed() => {
+            let owner = spec.adapter_ref();
+            Ok((spec.command, owner))
+        }
+        (adapter, _) => adapter,
+    };
     (agent, adapter)
 }
 
@@ -877,7 +891,7 @@ package_dir = "adapter"
         let command = body["container_install_command"].as_str().unwrap();
         for part in [
             format!("cat {}; }} | podman exec -i ", lock_path.display()),
-            " acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js \"$v\" && podman exec "
+            " acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js claude-agent-acp \"$v\" && podman exec "
                 .to_string(),
         ] {
             assert!(command.contains(&part), "{part}: {command}");
@@ -1072,6 +1086,7 @@ package_dir = "adapter"
             plugin: Some(PluginLock {
                 key: "acme.zeta/zeta".to_string(),
                 bin: "node_modules/pkg/cli.js".to_string(),
+                image_binary: "zeta".to_string(),
                 dir: Default::default(),
                 stdin: format!("{package_json}\nthe lock\n").into_bytes(),
             }),
@@ -1109,6 +1124,14 @@ package_dir = "adapter"
                 "local/bin/zeta",
                 &["own/bin", "local/bin"],
                 "own",
+            ),
+            (
+                "npm shim, image copy",
+                "asdf/node",
+                "shims/npm",
+                "local/bin/zeta",
+                &["shims", "local/bin"],
+                "local",
             ),
             (
                 "npm shim",
@@ -1165,9 +1188,7 @@ package_dir = "adapter"
                 ),
                 "{layout}"
             );
-            // A plugin's copy has its own name, so no image copy draws it out of npm's prefix. The
-            // second install replaces the first.
-            let want = if layout == "image link" { "usr" } else { want };
+            // The second install replaces the first, and neither the image's copy.
             let image_copy = || std::fs::read_to_string(at(copy)).ok();
             let untouched = image_copy();
             let stdin = &plugin.plugin.as_ref().unwrap().stdin;

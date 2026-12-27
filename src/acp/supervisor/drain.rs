@@ -51,7 +51,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             sink: Arc::clone(&self.sink),
             workers: Arc::clone(&self.workers),
             next_seqs: Arc::clone(&self.next_seqs),
-            incompatible_binaries: Arc::clone(&self.incompatible_binaries),
+            incompatible_adapters: Arc::clone(&self.incompatible_adapters),
             lifecycle: Arc::clone(&self.lifecycle),
             orphan_stops: Arc::clone(&self.orphan_stops),
             process_control: Arc::clone(&self.process_control),
@@ -84,7 +84,7 @@ pub(super) struct Drain<S> {
     sink: Arc<S>,
     workers: Workers,
     next_seqs: Arc<SeqMap>,
-    incompatible_binaries: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    incompatible_adapters: Arc<std::sync::Mutex<HashMap<String, super::IncompatibleAdapter>>>,
     lifecycle: Arc<std::sync::Mutex<LifecycleTable>>,
     orphan_stops: Arc<OrphanStops>,
     process_control: Arc<dyn ProcessControl>,
@@ -1477,7 +1477,7 @@ impl<S: BroadcastSink> Drain<S> {
             session = %session_id,
             "structured view worker respawned"
         );
-        lock_recover(&self.incompatible_binaries).remove(session_id);
+        lock_recover(&self.incompatible_adapters).remove(session_id);
         lock_recover(&self.respawned_in_place).insert(session_id.clone());
         if let Some(name) = &degraded {
             self.publish(proxy_degraded_notice(name));
@@ -1723,8 +1723,8 @@ impl<S: BroadcastSink> Drain<S> {
             if let Ok(last) = self
                 .with_drain_writes(respawn_lease, events.len(), false, |_, enqueue| {
                     if super::launch::blames_adapter_binary(&e) {
-                        lock_recover(&self.incompatible_binaries)
-                            .insert(session_id.clone(), config.spec.command.clone());
+                        lock_recover(&self.incompatible_adapters)
+                            .insert(session_id.clone(), super::IncompatibleAdapter::of(config));
                     }
                     let last = events.len() - 1;
                     events.iter().enumerate().fold(None, |_, (index, event)| {
@@ -4781,7 +4781,7 @@ exit 0
             sink: Arc::clone(&supervisor.sink),
             workers: Arc::clone(&supervisor.workers),
             next_seqs: Arc::clone(&supervisor.next_seqs),
-            incompatible_binaries: Arc::clone(&supervisor.incompatible_binaries),
+            incompatible_adapters: Arc::clone(&supervisor.incompatible_adapters),
             lifecycle: Arc::clone(&supervisor.lifecycle),
             orphan_stops: Arc::clone(&supervisor.orphan_stops),
             process_control: Arc::clone(&supervisor.process_control),

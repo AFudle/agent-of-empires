@@ -500,7 +500,7 @@ impl<S: BroadcastSink> Supervisor<S> {
                     return Err(self.cancelled_spawn(&lease).await);
                 }
                 if blames_adapter_binary(&err) {
-                    self.mark_incompatible_binary(session_id, &config.spec.command);
+                    self.mark_incompatible_adapter(session_id, &config);
                 }
                 let deferred =
                     matches!(err, AcpError::RateLimited(_)) && lease.defers_rate_limit_rejection();
@@ -557,7 +557,7 @@ impl<S: BroadcastSink> Supervisor<S> {
         }
         drop(warmup_guard);
         info!(target: "acp.supervisor", session = %session_id, "structured view worker spawned");
-        lock_recover(&self.incompatible_binaries).remove(session_id);
+        lock_recover(&self.incompatible_adapters).remove(session_id);
 
         let container = enabled_container(config.sandbox_info.as_ref());
         // The runner recorded this execution before its adapter started.
@@ -6504,6 +6504,11 @@ time.sleep(60)
             format!("{}/bin/opencode", data_dir.to_string_lossy())
         );
         assert_eq!(config.spec.args, ["--verbose", "acp"]);
+        // Only the adapter of a neutral boot is the one an update must repair.
+        use super::super::IncompatibleAdapter;
+        assert!(!IncompatibleAdapter::of(&config).fallback);
+        config.degraded = Some("Acme".into());
+        assert!(IncompatibleAdapter::of(&config).fallback);
     }
 
     /// A cold install checks the agent CLI without writing it into the launch env, so a
