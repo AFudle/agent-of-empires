@@ -71,10 +71,13 @@ function paneRuleDetails(rule: PluginAgentPaneRule): string[] {
   const conditions = paneConditions(rule);
   // A rule with only a hook reads no screen.
   if (rule.region === undefined && !(rule.hook && conditions.length === 1)) conditions.unshift("region whole capture");
-  return [
-    `pane rule${id}: ${status}${rule.visible ? ", visible" : ""} when:`,
-    ...conditions.map((line) => `  ${line}`),
-  ];
+  let visible = "";
+  if (rule.visible && rule.status === "waiting") {
+    visible = ", shown at once and without checking whether the agent exited to a shell,";
+  } else if (rule.visible && rule.status !== undefined) {
+    visible = ", shown at once,";
+  }
+  return [`pane rule${id}: ${status}${visible} when:`, ...conditions.map((line) => `  ${line}`)];
 }
 
 /**

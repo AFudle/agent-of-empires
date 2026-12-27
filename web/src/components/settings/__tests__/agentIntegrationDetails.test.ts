@@ -148,7 +148,7 @@ describe("agentIntegrationDetails", () => {
             { status: "running", regex: "a\u202eb" },
             {
               id: "menu_open",
-              keep_status: true,
+              status: "waiting",
               visible: true,
               region: "after(menu)",
               not: [{ any: [{ contains_any: "esc" }] }],
@@ -164,7 +164,7 @@ describe("agentIntegrationDetails", () => {
       'pane rule: running when it matches contains "Working"',
       "pane rule: waiting when it matches regex ^proceed\\?",
       "pane rule: running when it matches regex a\\u{202e}b",
-      "pane rule menu_open: keeps the last status, visible when:",
+      "pane rule menu_open: waiting, shown at once and without checking whether the agent exited to a shell, when:",
       "  region after(menu)",
       "  none of:",
       "    - any of:",

@@ -1585,7 +1585,13 @@ pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution
                 .id
                 .as_ref()
                 .map_or_else(String::new, |id| format!(" {}", display_command(id)));
-            let visible = if rule.visible { ", visible" } else { "" };
+            let visible = match rule.status {
+                Some(AgentIntegrationStatus::Waiting) if rule.visible => {
+                    ", shown at once and without checking whether the agent exited to a shell,"
+                }
+                Some(_) if rule.visible => ", shown at once,",
+                _ => "",
+            };
             lines.push(format!("    pane rule{id}: {status}{visible} when:"));
             if rule.region.is_none() && !rule.is_hook_only() {
                 lines.push("      region whole capture".to_string());
@@ -3355,7 +3361,7 @@ input_box = { prompt = "^>", chrome = ["^hint"] }
 markers = { menu = { contains = "pick", wrap = 2 } }
 [[detection.pane]]
 id = "menu_open"
-keep_status = true
+status = "waiting"
 visible = true
 region = "after(menu)"
 not = [{ any = [{ contains_any = "esc" }] }]
@@ -3372,7 +3378,7 @@ hook = { status = "idle", max_age_secs = 30 }
         assert_eq!(
             lines,
             [
-                "    pane rule menu_open: keeps the last status, visible when:",
+                "    pane rule menu_open: waiting, shown at once and without checking whether the agent exited to a shell, when:",
                 "      region after(menu)",
                 "      none of:",
                 "        - any of:",
