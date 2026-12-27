@@ -3095,11 +3095,10 @@ mod dead_pane_tests {
         crate::tmux::detect::install_declared_pane_rules(vec![(
             "hookprobe".into(),
             "test.hookprobe".into(),
-            vec![crate::tmux::detect::DeclaredRule {
-                status: Status::Waiting,
-                contains: Some("proceed?".into()),
-                regex: None,
-            }],
+            toml::from_str(
+                "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"waiting\"\ncontains = \"proceed?\"",
+            )
+            .unwrap(),
         )]);
         // (agent, last frame, status before, dead, want); kiro has no manifest.
         for (tool, screen, before, dead, want) in [

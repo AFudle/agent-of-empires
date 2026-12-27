@@ -209,6 +209,7 @@ impl Region {
                 .map(Region::BottomLines);
         }
         Some(match raw {
+            "whole_capture" => Region::WholeCapture,
             "whole_recent" => Region::WholeRecent,
             "collapsed_recent" => Region::CollapsedRecent,
             "unstacked_recent" => Region::UnstackedRecent,

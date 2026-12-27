@@ -1,8 +1,12 @@
 //! Manifest schema, compilation, and evaluation.
 
+use aoe_plugin_api::agent_integration::{
+    AgentDetectionDeclaration, AgentIntegrationStatus, AgentPaneRuleDeclaration,
+};
 use serde::Deserialize;
 
 use super::region::{InputBox, Marker, Region, Screen};
+use crate::plugin::agent_integration::session_status;
 use crate::session::Status;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -14,7 +18,7 @@ pub(super) struct RawRule {
     #[serde(default)]
     pub(super) extends: Option<String>,
     #[serde(default)]
-    pub(super) state: Option<String>,
+    pub(super) state: Option<AgentIntegrationStatus>,
     #[serde(default)]
     pub(super) priority: i32,
     #[serde(default)]
@@ -70,9 +74,9 @@ pub(super) struct RawMatcher {
     /// No clause may match.
     #[serde(default)]
     pub(super) not: Vec<RawMatcher>,
-    /// For `region = "hook"`: the status the hook file must carry.
+    /// On a rule: the status the hook file must carry, whatever the region.
     #[serde(default)]
-    pub(super) hook_status: Option<String>,
+    pub(super) hook_status: Option<AgentIntegrationStatus>,
     /// Evaluate this clause against a different region than the rule's own.
     #[serde(default)]
     pub(super) region: Option<String>,
@@ -209,16 +213,6 @@ pub struct HookObservation {
     pub age: Option<std::time::Duration>,
 }
 
-fn parse_status(raw: &str) -> Option<Status> {
-    Some(match raw {
-        "idle" => Status::Idle,
-        "running" => Status::Running,
-        "waiting" => Status::Waiting,
-        "error" => Status::Error,
-        _ => return None,
-    })
-}
-
 impl Matcher {
     fn compile(raw: &RawMatcher, rule_id: &str, evidence_names: &[&str]) -> anyhow::Result<Self> {
         let compile_all = |patterns: &[String]| -> anyhow::Result<Vec<regex::Regex>> {
@@ -263,14 +257,7 @@ impl Matcher {
                 .iter()
                 .map(|m| Matcher::compile(m, rule_id, evidence_names))
                 .collect::<anyhow::Result<_>>()?,
-            hook_status: match &raw.hook_status {
-                Some(s) => {
-                    Some(parse_status(s).ok_or_else(|| {
-                        anyhow::anyhow!("rule {rule_id}: unknown hook_status {s:?}")
-                    })?)
-                }
-                None => None,
-            },
+            hook_status: raw.hook_status.map(session_status),
         })
     }
 
@@ -331,13 +318,7 @@ impl Rule {
                 anyhow::anyhow!("rule {}: unknown region {:?}", raw.id, region_name)
             })?
         };
-        let state = match &raw.state {
-            Some(s) => Some(
-                parse_status(s)
-                    .ok_or_else(|| anyhow::anyhow!("rule {}: unknown state {:?}", raw.id, s))?,
-            ),
-            None => None,
-        };
+        let state = raw.state.map(session_status);
         if state.is_none() && !raw.skip_state_update {
             anyhow::bail!("rule {}: needs a state or skip_state_update", raw.id);
         }
@@ -358,6 +339,10 @@ impl Rule {
         })
     }
 
+    fn reads_hook(&self) -> bool {
+        self.is_hook || self.matcher.hook_status.is_some()
+    }
+
     fn uses_input_box(&self) -> bool {
         self.region.needs_input_box() || self.matcher.uses_input_box()
     }
@@ -376,7 +361,7 @@ impl Rule {
             input_box,
             markers,
         };
-        if self.is_hook {
+        if self.reads_hook() {
             let Some(hook) = hook else {
                 return false;
             };
@@ -390,7 +375,12 @@ impl Rule {
                 (Some(_), None) => true,
                 (None, _) => true,
             };
-            return fresh && self.matcher.matches("", "", &ctx);
+            if !fresh {
+                return false;
+            }
+        }
+        if self.is_hook {
+            return self.matcher.matches("", "", &ctx);
         }
         let text = screen.region_text(self.region, prompt_marker, input_box, markers);
         if text.is_empty() {
@@ -409,9 +399,40 @@ struct RawTemplates {
 }
 
 impl RawRule {
+    fn declared(index: usize, count: usize, rule: AgentPaneRuleDeclaration) -> Self {
+        let region = match &rule.region {
+            _ if rule.is_hook_only() => "hook",
+            Some(region) => region,
+            None => "whole_capture",
+        }
+        .to_string();
+        let hook = rule.hook.clone();
+        Self {
+            id: rule
+                .id
+                .clone()
+                .unwrap_or_else(|| format!("declared_{index}")),
+            extends: None,
+            state: rule.status,
+            priority: (count - index) as i32,
+            region: Some(region),
+            visible: rule.visible,
+            skip_state_update: rule.keep_status,
+            max_age_secs: hook.as_ref().and_then(|hook| hook.max_age_secs),
+            positional: false,
+            wrap: 1,
+            max_position: None,
+            matcher: RawMatcher {
+                hook_status: hook.map(|hook| hook.status),
+                region: None,
+                ..RawMatcher::from(rule)
+            },
+        }
+    }
+
     /// Fold a template in: scalars set here win, lists concatenate.
     fn inherit(&mut self, base: &RawRule) {
-        self.state = self.state.take().or_else(|| base.state.clone());
+        self.state = self.state.or(base.state);
         self.region = self.region.take().or_else(|| base.region.clone());
         self.visible |= base.visible;
         self.skip_state_update |= base.skip_state_update;
@@ -422,6 +443,26 @@ impl RawRule {
             self.wrap = base.wrap;
         }
         self.matcher.inherit(&base.matcher);
+    }
+}
+
+impl From<AgentPaneRuleDeclaration> for RawMatcher {
+    fn from(clause: AgentPaneRuleDeclaration) -> Self {
+        let clauses =
+            |list: Vec<AgentPaneRuleDeclaration>| list.into_iter().map(Self::from).collect();
+        Self {
+            contains: clause.contains.into(),
+            contains_any: clause.contains_any.into(),
+            regex: clause.regex.into(),
+            line_regex: clause.line_regex.into(),
+            line: None,
+            any: clauses(clause.any),
+            all: clauses(clause.all),
+            not: clauses(clause.not),
+            hook_status: None,
+            region: clause.region,
+            min_lines: clause.min_lines,
+        }
     }
 }
 
@@ -437,7 +478,7 @@ impl RawMatcher {
         if self.line.is_none() {
             self.line = base.line.clone();
         }
-        self.hook_status = self.hook_status.take().or_else(|| base.hook_status.clone());
+        self.hook_status = self.hook_status.or(base.hook_status);
         self.min_lines = self.min_lines.or(base.min_lines);
     }
 }
@@ -547,7 +588,7 @@ impl Manifest {
     pub(super) fn hook_age_bounds(&self) -> impl Iterator<Item = std::time::Duration> + '_ {
         self.rules
             .iter()
-            .filter(|rule| rule.is_hook)
+            .filter(|rule| rule.reads_hook())
             .filter_map(|rule| rule.max_age)
     }
 
@@ -591,10 +632,14 @@ impl Manifest {
             .into_iter()
             .filter(|r| !declared.contains(r.id.as_str()))
             .collect();
+        raw.rules.extend(inherited);
+        Self::compile(raw, evidence_names)
+    }
+
+    fn compile(raw: RawManifest, evidence_names: &[&str]) -> anyhow::Result<Self> {
         let mut rules = raw
             .rules
             .into_iter()
-            .chain(inherited)
             .map(|rule| Rule::compile(rule, evidence_names))
             .collect::<anyhow::Result<Vec<_>>>()?;
         rules.sort_by_key(|rule| std::cmp::Reverse(rule.priority));
@@ -710,57 +755,43 @@ impl Manifest {
         })
     }
 
-    /// A manifest carrying a plugin's declared pane rules: each matches the
-    /// whole capture that configured status rules also read, and declaration
-    /// order decides, so an earlier rule outranks a later one whatever status
-    /// the later one names.
-    ///
-    /// No rule is marked `visible`. That flag means "read off the state's own
-    /// chrome", and a whole-capture match may instead be scrollback an agent
-    /// that has since exited left behind. Claiming it would skip the shell check
-    /// `status_update` applies to an inferred Waiting, so the session would read
-    /// Waiting off that scrollback while a live shell owns the pane. Built-in
-    /// manifests mark only rules reading the recent window visible, for the same
-    /// reason.
-    pub(super) fn declared(
-        id: &str,
-        rules: &[super::declared::DeclaredRule],
-    ) -> anyhow::Result<Self> {
-        let compiled = rules
-            .iter()
+    /// A manifest carrying a plugin's declared pane rules, without the shared hook rules.
+    /// Declaration order decides, so an earlier rule outranks a later one whatever status the
+    /// later one names.
+    pub(super) fn declared(id: &str, detection: AgentDetectionDeclaration) -> anyhow::Result<Self> {
+        let pane = detection.pane.unwrap_or_default();
+        let count = pane.len();
+        let rules = pane
+            .into_iter()
             .enumerate()
-            .map(|(i, rule)| {
-                let raw = RawMatcher {
-                    contains: rule.contains.iter().cloned().collect(),
-                    regex: rule.regex.iter().cloned().collect(),
-                    ..RawMatcher::default()
+            .map(|(i, rule)| RawRule::declared(i, count, rule))
+            .collect();
+        let markers = detection
+            .markers
+            .into_iter()
+            .map(|(name, marker)| {
+                let raw = RawMarker {
+                    contains: marker.contains.into(),
+                    line_regex: marker.line_regex.into(),
+                    wrap: marker.wrap.unwrap_or(1),
+                    ..RawMarker::default()
                 };
-                let rule_id = format!("declared_{i}");
-                Ok(Rule {
-                    matcher: Matcher::compile(&raw, &rule_id, &[])?,
-                    id: rule_id,
-                    positional: false,
-                    wrap: 1,
-                    max_position: None,
-                    state: Some(rule.status),
-                    priority: (rules.len() - i) as i32,
-                    region: Region::WholeCapture,
-                    visible: false,
-                    skip_state_update: false,
-                    max_age: None,
-                    is_hook: false,
-                })
+                (name, raw)
             })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        Ok(Self {
+            .collect();
+        let raw = RawManifest {
             id: id.to_string(),
+            markers,
             prompt_marker: Vec::new(),
-            markers: std::collections::HashMap::new(),
-            rules: compiled,
             input_line: None,
-            input_box: None,
+            input_box: detection.input_box.map(|input_box| RawInputBox {
+                prompt: input_box.prompt,
+                chrome: input_box.chrome,
+            }),
             mode: None,
-        })
+            rules,
+        };
+        Self::compile(raw, &[])
     }
 
     #[cfg(test)]

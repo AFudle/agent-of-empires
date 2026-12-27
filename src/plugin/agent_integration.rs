@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 use aoe_plugin_api::agent_integration::{
-    AcpDeclaration, AcpDigestSource, AcpEnv, AcpFailurePolicy, AgentHookStatus,
-    AgentIntegrationContribution, AgentKeyDeclaration, AgentProfileDeclaration,
+    AcpDeclaration, AcpDigestSource, AcpEnv, AcpFailurePolicy, AgentDetectionDeclaration,
+    AgentHookStatus, AgentIntegrationContribution, AgentKeyDeclaration, AgentProfileDeclaration,
     AgentResumeDeclaration, AgentTrustValue, AgentYoloDeclaration,
 };
 use aoe_plugin_api::agent_integration::{
@@ -2002,7 +2002,7 @@ pub fn hook_declaring_tools(registry: &super::PluginRegistry) -> Vec<String> {
 /// makes the name ambiguous.
 pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
     let mut claims: HashMap<&str, usize> = HashMap::new();
-    let mut declared: Vec<(&str, &str, Vec<crate::tmux::detect::DeclaredRule>)> = Vec::new();
+    let mut declared: Vec<(&str, &str, &AgentDetectionDeclaration)> = Vec::new();
     for plugin in registry.active() {
         for entry in &plugin.manifest.agent_integrations {
             if entry.command.is_none()
@@ -2012,34 +2012,20 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
                 continue;
             }
             *claims.entry(entry.tool.as_str()).or_default() += 1;
-            let Some(pane) = entry
-                .detection
-                .as_ref()
-                .and_then(|detection| detection.pane.as_ref())
-            else {
-                continue;
-            };
-            let rules = pane.iter().filter_map(pane_rule).collect();
-            declared.push((entry.tool.as_str(), plugin.id(), rules));
+            if let Some(detection) = &entry.detection {
+                declared.push((entry.tool.as_str(), plugin.id(), detection));
+            }
         }
     }
     crate::tmux::detect::install_declared_pane_rules(
         declared
             .into_iter()
             .filter(|(tool, _, _)| claims[tool] == 1)
-            .map(|(tool, plugin, rules)| (tool.to_string(), plugin.to_string(), rules))
+            .map(|(tool, plugin, detection)| {
+                (tool.to_string(), plugin.to_string(), detection.clone())
+            })
             .collect(),
     );
-}
-
-fn pane_rule(
-    rule: &aoe_plugin_api::agent_integration::AgentPaneRuleDeclaration,
-) -> Option<crate::tmux::detect::DeclaredRule> {
-    Some(crate::tmux::detect::DeclaredRule {
-        status: session_status(rule.status?),
-        contains: rule.contains.as_slice().first().cloned(),
-        regex: rule.regex.as_slice().first().cloned(),
-    })
 }
 
 /// Resolve a unique plugin-provided agent launch command.

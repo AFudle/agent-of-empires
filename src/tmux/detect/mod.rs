@@ -9,10 +9,10 @@ mod manifest;
 mod omp;
 mod region;
 
-pub use declared::DeclaredRule;
-
 use std::collections::HashMap;
 use std::sync::LazyLock;
+
+use aoe_plugin_api::agent_integration::AgentDetectionDeclaration;
 
 use crate::session::Status;
 use adapter::Adapter;
@@ -220,7 +220,7 @@ pub(super) fn declared_detector_of(agent: &str, owner: &str) -> Option<&'static 
 
 /// Replaces the pane rules plugins declared for their agents. An agent left out
 /// stops being read from its pane.
-pub fn install_declared_pane_rules(declarations: Vec<(String, String, Vec<DeclaredRule>)>) {
+pub fn install_declared_pane_rules(declarations: Vec<(String, String, AgentDetectionDeclaration)>) {
     declared::install(declarations);
 }
 
@@ -272,10 +272,11 @@ pub fn input_line(agent: &str, capture: &str) -> InputLine {
     }
 }
 
-/// The text after the `[input_box]` prompt glyph on `line`; `None` when the agent's manifest
-/// declares no input box or the line does not start with the prompt.
+/// The text after the `[input_box]` prompt glyph on `line`; `None` when the agent's built-in
+/// manifest declares no input box or the line does not start with the prompt. A plugin's
+/// declared box only cuts regions.
 pub fn submitted_prompt<'a>(agent: &str, line: &'a str) -> Option<&'a str> {
-    strip_prompt(&detector(agent)?.manifest, line)
+    strip_prompt(&MANIFESTS.get(agent)?.manifest, line)
 }
 
 fn strip_prompt<'a>(manifest: &Manifest, line: &'a str) -> Option<&'a str> {

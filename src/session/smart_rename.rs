@@ -2172,7 +2172,7 @@ claude = "repo-wrapper"
     #[test]
     #[serial_test::serial]
     fn terminal_rename_refuses_a_running_pane_despite_an_idle_hook() {
-        use crate::session::{Instance, Status, Storage};
+        use crate::session::{Instance, Storage};
         use crate::tmux::test_helpers::{only_pane_id, wait_for_pane_command, TmuxTestSession};
         crate::tmux::test_helpers::require_tmux!();
         let _home = crate::session::test_support::isolate_app_dir();
@@ -2205,11 +2205,10 @@ claude = "repo-wrapper"
         crate::tmux::detect::install_declared_pane_rules(vec![(
             "hookprobe".into(),
             "test.hookprobe".into(),
-            vec![crate::tmux::detect::DeclaredRule {
-                status: Status::Running,
-                contains: Some("work in progress".into()),
-                regex: None,
-            }],
+            toml::from_str(
+                "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"running\"\ncontains = \"work in progress\"",
+            )
+            .unwrap(),
         )]);
         let work = prepare_terminal_rename("default", &id, true).unwrap();
         crate::hooks::cleanup_hook_status_dir(&id);

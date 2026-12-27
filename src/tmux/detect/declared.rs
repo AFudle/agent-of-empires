@@ -3,17 +3,11 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
+use aoe_plugin_api::agent_integration::AgentDetectionDeclaration;
+
 use super::adapter;
 use super::manifest::Manifest;
 use super::Detector;
-
-/// One declared rule: a status and the single matcher that reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeclaredRule {
-    pub status: crate::session::Status,
-    pub contains: Option<String>,
-    pub regex: Option<String>,
-}
 
 /// The declaring plugin and the detector of its rules.
 struct DeclaredAgent {
@@ -28,19 +22,19 @@ struct DeclaredAgent {
 #[derive(Default)]
 struct Registry {
     agents: HashMap<String, DeclaredAgent>,
-    compiled: Vec<((String, Vec<DeclaredRule>), &'static Detector)>,
+    compiled: Vec<((String, AgentDetectionDeclaration), &'static Detector)>,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(Registry::default()));
 
-/// Replaces every declared agent's detector, each as `(agent, plugin id, rules)`. An agent
+/// Replaces every declared agent's detector, each as `(agent, plugin id, detection)`. An agent
 /// left out stops being read from its pane, and one whose rules do not compile keeps no
 /// detector.
-pub fn install(declarations: Vec<(String, String, Vec<DeclaredRule>)>) {
+pub fn install(declarations: Vec<(String, String, AgentDetectionDeclaration)>) {
     let mut registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
     let mut next = HashMap::with_capacity(declarations.len());
     for (agent, plugin, rules) in declarations {
-        if rules.is_empty() {
+        if rules.pane.as_deref().unwrap_or_default().is_empty() {
             continue;
         }
         let detector = match registry
@@ -84,9 +78,9 @@ pub fn install(declarations: Vec<(String, String, Vec<DeclaredRule>)>) {
     }
 }
 
-fn compile(agent: &str, rules: &[DeclaredRule]) -> anyhow::Result<Detector> {
+fn compile(agent: &str, rules: &AgentDetectionDeclaration) -> anyhow::Result<Detector> {
     Ok(Detector {
-        manifest: Manifest::declared(agent, rules)?,
+        manifest: Manifest::declared(agent, rules.clone())?,
         adapter: &adapter::PLAIN,
     })
 }
@@ -111,12 +105,12 @@ mod tests {
     use super::*;
     use crate::session::Status;
 
-    fn contains(status: Status, text: &str) -> DeclaredRule {
-        DeclaredRule {
-            status,
-            contains: Some(text.to_string()),
-            regex: None,
-        }
+    fn contains(rules: &[(&str, &str)]) -> AgentDetectionDeclaration {
+        let rules: String = rules
+            .iter()
+            .map(|(status, text)| format!("[[pane]]\nstatus = {status:?}\ncontains = {text:?}\n"))
+            .collect();
+        toml::from_str(&format!("mode = \"native_or_pane\"\n{rules}")).unwrap()
     }
 
     // These tests replace the process-wide registry, so they share the `hook_base` key
@@ -127,10 +121,7 @@ mod tests {
         install(vec![(
             "declared-agent".to_string(),
             "test.plugin".to_string(),
-            vec![
-                contains(Status::Waiting, "proceed?"),
-                contains(Status::Running, "working"),
-            ],
+            contains(&[("waiting", "proceed?"), ("running", "working")]),
         )]);
         let declared = detector("declared-agent").expect("declared agent has a detector");
         let detect = |screen: &str| {
@@ -158,7 +149,7 @@ mod tests {
         install(vec![(
             "declared-window".to_string(),
             "test.plugin".to_string(),
-            vec![contains(Status::Waiting, "proceed?")],
+            contains(&[("waiting", "proceed?")]),
         )]);
         let declared = detector("declared-window").expect("detector");
         let mut screen = String::from("proceed?\n");
@@ -184,7 +175,7 @@ mod tests {
         install(vec![(
             "declared-not-chrome".to_string(),
             "test.plugin".to_string(),
-            vec![contains(Status::Waiting, "proceed?")],
+            contains(&[("waiting", "proceed?")]),
         )]);
         let declared = detector("declared-not-chrome").expect("detector");
         let mut screen = String::from("proceed?\n");
@@ -210,7 +201,7 @@ mod tests {
             vec![(
                 "declared-gen".to_string(),
                 "plugin".to_string(),
-                vec![contains(Status::Running, "working")],
+                contains(&[("running", "working")]),
             )]
         };
         install(rules());
@@ -242,14 +233,14 @@ mod tests {
         install(vec![(
             "declared-cache".to_string(),
             "test.plugin".to_string(),
-            vec![contains(Status::Running, "working")],
+            contains(&[("running", "working")]),
         )]);
         let before = key("declared-cache");
         assert!(before.is_some(), "a declared detector has a cache identity");
         install(vec![(
             "declared-cache".to_string(),
             "test.plugin".to_string(),
-            vec![contains(Status::Running, "busy")],
+            contains(&[("running", "busy")]),
         )]);
         assert_ne!(before, key("declared-cache"));
         install(Vec::new());

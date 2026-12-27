@@ -1100,7 +1100,8 @@ pub struct AgentPaneRuleDeclaration {
     /// a clause, its parent's slice. A rule never matches an empty slice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
-    /// The match is the agent's live chrome, so the status publishes without a second poll.
+    /// The match is the agent's live chrome, so the status publishes without a second poll and
+    /// a `waiting` skips the check for a shell left behind by an agent that exited.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub visible: bool,
     /// Case-insensitive substrings, all of which must appear.
@@ -1193,6 +1194,15 @@ pub enum PanePatterns {
 impl Default for PanePatterns {
     fn default() -> Self {
         Self::Many(Vec::new())
+    }
+}
+
+impl From<PanePatterns> for Vec<String> {
+    fn from(patterns: PanePatterns) -> Self {
+        match patterns {
+            PanePatterns::One(pattern) => vec![pattern],
+            PanePatterns::Many(patterns) => patterns,
+        }
     }
 }
 
