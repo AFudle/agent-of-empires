@@ -5003,6 +5003,7 @@ fn a_structured_fork_runs_the_parents_agent() {
         row("claude", Some("claude-acct"), "named-first"),
         row("claude-acct", None, "named-first"),
     ];
+    let path = rows[0].repo_config_path();
     let ok = |agent: Option<&str>| Ok(agent.map(str::to_string));
     for (parent, tool, agent_name, want) in [
         ("tool-only", "claude-acct", None, ok(None)),
@@ -5028,7 +5029,7 @@ fn a_structured_fork_runs_the_parents_agent() {
         ("unrecorded", "claude", Some("x"), ok(Some("x"))),
     ] {
         assert_eq!(
-            create::structured_fork_agent_name(&rows, parent, "work", tool, agent_name)
+            create::structured_fork_agent_name(&rows, parent, ("work", path), tool, agent_name)
                 .map_err(|_| ()),
             want,
             "{parent} / {tool} / {agent_name:?}"
@@ -5037,14 +5038,14 @@ fn a_structured_fork_runs_the_parents_agent() {
     // Two profiles can share a custom alias with different commands and stores,
     // so only a built-in parent forks into another profile.
     for (parent, tool) in [("tool-only", "claude-acct"), ("named", "claude")] {
-        let refused = create::structured_fork_agent_name(&rows, parent, "home", tool, None);
+        let refused = create::structured_fork_agent_name(&rows, parent, ("home", path), tool, None);
         assert!(
             refused.is_err_and(|message| message.contains("profile")),
             "{parent}"
         );
     }
     assert_eq!(
-        create::structured_fork_agent_name(&rows, "builtin", "home", "claude", None),
+        create::structured_fork_agent_name(&rows, "builtin", ("home", path), "claude", None),
         Ok(None)
     );
 }

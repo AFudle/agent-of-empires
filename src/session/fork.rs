@@ -254,16 +254,19 @@ pub fn structured_fork_capable_with(
     let name = spawn_name(registry, session, tool, agent_name);
     let resolved = name.as_str();
     let native = bundled_name(registry, resolved);
+    // A takeover never adds a fork: the parent conversation may be the built-in agent's own.
+    if builtin_acp_registry().get(native).is_some()
+        && registry.builtin_row(native).is_none()
+        && !structured_fork_capable(native, None)
+    {
+        return false;
+    }
     let own_cmd = session.agent_acp_cmd.contains_key(resolved);
     // A name that only a takeover declares still runs the user's own command when there is one.
     let builtin = builtin_acp_registry().get(native).is_some() && (native == resolved || !own_cmd);
     if builtin {
         if registry.builtin_row(native).is_some() {
             return structured_fork_capable(tool, agent_name);
-        }
-        // A takeover never adds a fork: the parent conversation may be the built-in agent's own.
-        if !structured_fork_capable(native, None) {
-            return false;
         }
         if !own_cmd {
             let base = registry.inherited_base(resolved, &session.agent_detect_as);
@@ -288,39 +291,45 @@ pub fn structured_fork_capable_with(
             .is_some_and(|base| structured_fork_capable(base, None))
 }
 
-/// Whether a structured fork of a parent running `tool`/`agent_name` in
-/// `parent_profile` may run in `profile`. A built-in launches the same adapter
-/// everywhere. A taken-over agent may cross only when both profiles launch its own
-/// row: no command of the user's, and any `agent_detect_as` resolving back to it.
+/// Whether a structured fork of a parent running `tool`/`agent_name` in the `parent`
+/// profile and project may run in the `child` ones. The same profile must launch the same
+/// thing in both projects, whose repositories may redirect the agent. Across profiles only
+/// a built-in, or a takeover launching its own row in both, may go: a custom agent launches
+/// what its profile declares.
 pub fn structured_fork_profile_compatible(
     tool: &str,
     agent_name: Option<&str>,
-    project_path: &std::path::Path,
-    parent_profile: &str,
-    profile: &str,
+    parent: (&str, &std::path::Path),
+    child: (&str, &std::path::Path),
 ) -> bool {
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
-    if crate::session::config::effective_profile(parent_profile)
-        == crate::session::config::effective_profile(profile)
-    {
+    let same_profile = crate::session::config::effective_profile(parent.0)
+        == crate::session::config::effective_profile(child.0);
+    if same_profile && parent.1 == child.1 {
         return true;
     }
     let registry = crate::acp::AgentRegistry::with_defaults();
-    let row = registry.resolved(resolved).map(|row| &row.id);
-    let launches_row = |profile: &&str| {
+    let launch = |(profile, project_path): (&str, &std::path::Path)| {
         let session = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
             profile,
             project_path,
         )
         .session;
-        registry
-            .launched_row(&spawn_name(&registry, &session, tool, agent_name), &session)
-            .map(|row| &row.id)
-            == row
+        let name = spawn_name(&registry, &session, tool, agent_name);
+        let row = registry
+            .launched_row(&name, &session)
+            .map(|row| row.id.clone());
+        (name, row)
     };
+    if same_profile {
+        return launch(parent) == launch(child);
+    }
+    let row = registry.resolved(resolved).map(|row| row.id.clone());
     structured_fork_capable(bundled_name(&registry, resolved), None)
         && (registry.builtin_row(resolved).is_some()
-            || [parent_profile, profile].iter().all(launches_row))
+            || [parent, child]
+                .into_iter()
+                .all(|side| launch(side).1 == row))
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
@@ -726,8 +735,9 @@ mod tests {
         crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
         let path = std::path::Path::new("/nonexistent");
         let forks = || structured_fork_capable_in("default", path, "claude", None);
-        let forks_elsewhere =
-            || structured_fork_profile_compatible("claude", None, path, "default", "other");
+        let forks_elsewhere = || {
+            structured_fork_profile_compatible("claude", None, ("default", path), ("other", path))
+        };
         assert!(forks() && forks_elsewhere());
         // Reached through its own alias, the takeover still launches the same adapter.
         let manifest = crate::plugin::plugins_dir()
@@ -752,7 +762,10 @@ mod tests {
         let alias = Some("claude-alias");
         assert!(structured_fork_capable_in("default", path, "claude", alias));
         assert!(structured_fork_profile_compatible(
-            "claude", alias, path, "default", "other"
+            "claude",
+            alias,
+            ("default", path),
+            ("other", path)
         ));
         crate::session::config::update_config(|config| {
             config
@@ -781,13 +794,14 @@ mod tests {
             "[session.agent_detect_as]\nclaude = \"claude-alias\"\n",
         )
         .unwrap();
-        assert!(!structured_fork_profile_compatible(
-            "claude",
-            None,
-            repo.path(),
-            "default",
-            "other"
-        ));
+        for profile in ["default", "other"] {
+            assert!(!structured_fork_profile_compatible(
+                "claude",
+                None,
+                ("default", path),
+                (profile, repo.path()),
+            ));
+        }
         crate::session::config::update_config(|config| {
             config.session.agent_acp_cmd.clear();
             config
@@ -834,6 +848,28 @@ mod tests {
         })
         .unwrap();
         assert!(!structured_fork_capable_in("default", path, "omp", None));
+        // Nor through its own alias with a command that declares it forks.
+        let manifest = crate::plugin::plugins_dir()
+            .unwrap()
+            .join("aoe.omp/aoe-plugin.toml");
+        let aliased = std::fs::read_to_string(manifest)
+            .unwrap()
+            .replace("display_name", "aliases = [\"omp-alias\"]\ndisplay_name");
+        crate::session::test_support::install_agent_plugin("aoe.omp", &aliased);
+        crate::session::config::update_config(|config| {
+            let session = &mut config.session;
+            let alias = || "omp-alias".to_string();
+            session.agent_detect_as.insert("omp".into(), alias());
+            session.agent_acp_cmd.insert(alias(), "my-omp --acp".into());
+            session.agent_execution_as.insert(alias(), "claude".into());
+            session
+                .agent_config_dir
+                .insert(alias(), "~/.claude-acct".into());
+        })
+        .unwrap();
+        for stored in [None, Some("omp-alias")] {
+            assert!(!structured_fork_capable_in("default", path, "omp", stored));
+        }
     }
 
     #[test]

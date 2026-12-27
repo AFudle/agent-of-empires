@@ -340,14 +340,13 @@ pub(super) async fn resolve_canonical_fork_seed(
         if !crate::session::fork::structured_fork_profile_compatible(
             &source.tool,
             source.agent_name.as_deref(),
-            source.repo_config_path(),
-            &source.source_profile,
-            &profile,
+            (&source.source_profile, source.repo_config_path()),
+            (&profile, std::path::Path::new(&body.path)),
         ) {
             return Err(api_error(
                 StatusCode::CONFLICT,
                 "fork_unsupported",
-                "A fork of this custom agent must stay in the source session's profile",
+                FORK_PROFILE_MISMATCH,
             ));
         }
         source.acp_session_id.as_deref()
@@ -392,7 +391,7 @@ fn acp_agent_key<'a>(tool: &'a str, agent_name: Option<&'a str>) -> &'a str {
 pub(super) fn structured_fork_agent_name(
     rows: &[crate::session::Instance],
     parent_id: &str,
-    profile: &str,
+    (profile, path): (&str, &std::path::Path),
     tool: &str,
     agent_name: Option<&str>,
 ) -> Result<Option<String>, &'static str> {
@@ -426,9 +425,8 @@ pub(super) fn structured_fork_agent_name(
         crate::session::fork::structured_fork_profile_compatible(
             &row.tool,
             row.agent_name.as_deref(),
-            row.repo_config_path(),
-            &row.source_profile,
-            profile,
+            (&row.source_profile, row.repo_config_path()),
+            (profile, path),
         )
     }) {
         return Err(FORK_PROFILE_MISMATCH);
@@ -437,8 +435,8 @@ pub(super) fn structured_fork_agent_name(
 }
 
 const FORK_AGENT_MISMATCH: &str = "A structured fork must run the agent of the session it forks";
-const FORK_PROFILE_MISMATCH: &str =
-    "A structured fork of a custom agent must stay in the profile of the session it forks";
+const FORK_PROFILE_MISMATCH: &str = "This fork would start a different agent than the source \
+     session runs. Fork it in the source session's profile and project.";
 
 /// The view a create that names none opens in: the Agent's configured default view when
 /// that Agent can run Structured view at all, else terminal. Reads the config the Daemon
@@ -2106,7 +2104,7 @@ pub(crate) async fn create_session_with(
             match structured_fork_agent_name(
                 &instances,
                 parent_id,
-                validation_profile,
+                (validation_profile, std::path::Path::new(&body.path)),
                 &body.tool,
                 body.agent_name.as_deref(),
             ) {
