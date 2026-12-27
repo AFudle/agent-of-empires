@@ -2222,6 +2222,7 @@ mod tests {
     struct Relaunch {
         plugin: &'static str,
         tool: &'static str,
+        worker: bool,
         sandboxed: bool,
         restart: bool,
         lives: &'static str,
@@ -2230,10 +2231,26 @@ mod tests {
     const RELAUNCH: Relaunch = Relaunch {
         plugin: "acme.capture",
         tool: "capture-helper",
+        worker: true,
         sandboxed: false,
         restart: true,
         lives: "*--session-id*) exec sleep 60 ;;",
     };
+
+    /// Reinstall `plugin` without the worker method that reports session ids.
+    fn drop_worker(plugin: &str, tool: &str) {
+        let path = crate::plugin::plugins_dir()
+            .unwrap()
+            .join(plugin)
+            .join("aoe-plugin.toml");
+        let manifest = std::fs::read_to_string(path).unwrap();
+        let method = format!("[agent_integrations.session_id]\nmethod = \"{tool}.session_id\"\n");
+        assert!(manifest.contains(&method));
+        crate::plugin::host_api::tests::install_plugin_manifest(
+            plugin,
+            &manifest.replace(&method, ""),
+        );
+    }
 
     /// Run `relaunch` after `edit` of the stored row. Returns the outcome, both copies of the row,
     /// and each launch's arguments.
@@ -2245,12 +2262,16 @@ mod tests {
         let Relaunch {
             plugin,
             tool,
+            worker,
             sandboxed,
             restart,
             lives,
         } = relaunch;
         let tmp = tempfile::tempdir().unwrap();
         let (_guards, id) = preassigned_row(tmp.path(), plugin, tool, sandboxed);
+        if !worker {
+            drop_worker(plugin, tool);
+        }
         crate::session::config::update_config(|config| config.systemd.enabled = false).unwrap();
         let log = tmp.path().join("launches");
         let _agent = install_login_shell_path_command(
@@ -2453,6 +2474,44 @@ mod tests {
         assert!(stored.agent_session_id.is_some());
         for row in [&row, &stored] {
             assert_eq!(row.resume_probe_failed_sid, None);
+        }
+    }
+
+    /// A declaration may preassign without a worker that reports: its unresolved launch is still
+    /// on record, so the next one resumes, and an unwritten id is still started again.
+    #[test]
+    #[serial_test::serial]
+    fn a_workerless_preassigned_id_resumes_and_is_started_again() {
+        crate::tmux::test_helpers::require_tmux!();
+        let takeover = ("aoe.capture", "claude");
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let (_guards, id) = preassigned_row(tmp.path(), takeover.0, takeover.1, true);
+            drop_worker(takeover.0, takeover.1);
+            let (_, first) = publish_start(&id, true);
+            assert_eq!(first.unresolved_launch.unwrap().plugin, takeover.0);
+            assert!(publish_start(&id, true).0.is_existing);
+        }
+        for ((plugin, tool), sandboxed) in [
+            ((RELAUNCH.plugin, RELAUNCH.tool), false),
+            ((RELAUNCH.plugin, RELAUNCH.tool), true),
+            (takeover, false),
+        ] {
+            let (outcome, _, launches) = relaunch_unwritten(
+                Relaunch {
+                    plugin,
+                    tool,
+                    worker: false,
+                    sandboxed,
+                    ..RELAUNCH
+                },
+                |_| {},
+            );
+            assert_eq!(
+                (outcome, launches.len()),
+                (StartOutcome::Fresh, 2),
+                "{tool} sandboxed={sandboxed} {launches:?}"
+            );
         }
     }
 

@@ -1631,9 +1631,10 @@ impl Instance {
             })
             .context("invalid agent declaration")??;
         parts.launch_declaration = self.launch_owner(declared);
-        // A launch that cannot carry an id has nothing for the plugin to report on.
+        // Only a launch that can carry an id needs a record of the one it ran with.
         parts.unresolved_launch = (execution.is_none()
-            && declared.contribution().session_id.is_some()
+            && (declared.contribution().session_id.is_some()
+                || declared.preassigns_in(self.is_sandboxed()))
             && self.supports_native_resume())
         .then(|| super::UnresolvedLaunch {
             launch_id: parts.launch_id.clone(),
