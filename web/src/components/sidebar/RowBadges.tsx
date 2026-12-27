@@ -169,7 +169,8 @@ export function RowTrailingBadges({ workspace, model }: { workspace: Workspace; 
         </span>
       )}
       {imageError && (
-        <span title={imageError} className={`${CHIP} ${AMBER}`}>
+        // Touch shows the reason as a line under the label, so the chip is for screen readers only there.
+        <span title={imageError} className={`${CHIP} ${AMBER} pointer-coarse:sr-only`}>
           <span aria-hidden="true">base image</span>
           <span className="sr-only">{imageError}</span>
         </span>
