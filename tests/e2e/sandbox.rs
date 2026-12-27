@@ -610,7 +610,7 @@ impl Drop for EnvOverride {
 #[test]
 #[serial]
 fn declared_image_layers_build_on_each_runtime() {
-    use agent_of_empires::containers::ContainerRuntime;
+    use agent_of_empires::containers::{derived_image::LayeredImageStatus, ContainerRuntime};
     use agent_of_empires::session::ContainerRuntimeName;
     use aoe_plugin_api::agent_integration::AgentSandboxLayer;
 
@@ -667,8 +667,10 @@ fn declared_image_layers_build_on_each_runtime() {
                     .to_vec()],
                 env: [("LAYER".to_string(), id.clone())].into(),
             }];
-            let (tag, exists) = runtime.layered_image_status(&base, &layers).unwrap();
-            assert!(!exists, "{binary}");
+            let status = runtime.layered_image_status(&base, &layers).unwrap();
+            let LayeredImageStatus::Missing(tag) = status else {
+                panic!("{binary}: {status:?}");
+            };
             let cleanup = ImageCleanup { binary, image: tag };
             let built = runtime
                 .ensure_layered_image(&base, &layers, &cancel, &|_| {})
@@ -680,7 +682,7 @@ fn declared_image_layers_build_on_each_runtime() {
             assert_eq!(built.image, cleanup.image, "{binary}");
             assert_eq!(
                 runtime.layered_image_status(&base, &layers).unwrap(),
-                (built.image.clone(), true),
+                LayeredImageStatus::Built(built.image.clone()),
                 "{binary}"
             );
             let base_tags = run(&["image", "inspect", "--format", "{{.RepoTags}}", &base]);

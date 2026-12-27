@@ -78,7 +78,7 @@ pub async fn run(profile: &str, command: SandboxCommands) -> Result<()> {
 }
 
 fn run_doctor(profile: &str) {
-    use crate::containers::{error::DockerError, RuntimeKind};
+    use crate::containers::{derived_image::LayeredImageStatus, error::DockerError};
 
     let config = crate::session::config::profile_config::resolve_config_or_warn(profile);
     let runtime = crate::containers::get_container_runtime();
@@ -113,12 +113,15 @@ fn run_doctor(profile: &str) {
             let used = declared_sandbox_layers(&entry.tool, None, &config.session) == *layers;
             let status = if !used {
                 "not used: another agent or command provides this tool".to_string()
-            } else if runtime.kind == RuntimeKind::AppleContainer {
-                "not built: Apple Container can't build it, sandboxes use the base image".into()
             } else {
                 match runtime.layered_image_status(&base, layers) {
-                    Ok((tag, true)) => format!("{tag} (built)"),
-                    Ok((tag, false)) => format!("{tag} (built on the next sandbox start)"),
+                    Ok(LayeredImageStatus::Built(tag)) => format!("{tag} (built)"),
+                    Ok(LayeredImageStatus::Missing(tag)) => {
+                        format!("{tag} (built on the next sandbox start)")
+                    }
+                    Ok(LayeredImageStatus::Refused(reason)) => {
+                        format!("not built: {reason}, sandboxes use the base image")
+                    }
                     Err(DockerError::ImageNotFound(_)) => {
                         "not built: the base image is not on this host yet".into()
                     }

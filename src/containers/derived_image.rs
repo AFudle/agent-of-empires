@@ -26,6 +26,17 @@ pub struct LayeredImage {
     pub error: Option<SandboxImageError>,
 }
 
+/// What the next sandbox start does about an image with layers.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LayeredImageStatus {
+    /// The tag it uses.
+    Built(String),
+    /// The tag it builds.
+    Missing(String),
+    /// Why it uses the base image without a build.
+    Refused(&'static str),
+}
+
 /// Where images are found and built; the container runtime in production.
 trait ImageBuilder {
     fn image_id(&self, image: &str) -> Result<String>;
@@ -174,14 +185,18 @@ impl RuntimeBuilder<'_> {
             .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"false")
     }
 
-    fn run_build(&self, tag: &str, base_id: &str, layers: &[AgentSandboxLayer]) -> Result<()> {
+    /// Why no layers are built on this base image.
+    fn refusal(&self, base_id: &str) -> Result<Option<&'static str>> {
         let inspect = inspect_image(&self.runtime.base, &[], base_id, self.cancel)?;
-        let refusal = match has_onbuild(&inspect) {
+        Ok(match has_onbuild(&inspect) {
             Some(false) => None,
             Some(true) => Some("the base image declares ONBUILD steps"),
             None => Some("could not tell whether the base image declares ONBUILD steps"),
-        };
-        if let Some(reason) = refusal {
+        })
+    }
+
+    fn run_build(&self, tag: &str, base_id: &str, layers: &[AgentSandboxLayer]) -> Result<()> {
+        if let Some(reason) = self.refusal(base_id)? {
             tracing::warn!(target: "containers.image", runtime = %self.runtime.base.name, %tag, base = %base_id, "sandbox image layers not built: {reason}");
             return Err(DockerError::LayerBuildFailed(
                 SandboxImageError::BuildFailed,
@@ -408,19 +423,31 @@ impl ContainerRuntime {
         })
     }
 
-    /// The tag `base` with `layers` has on this host, and whether it is built. Builds nothing.
+    /// What [`Self::ensure_layered_image`] would do with `base` and `layers`. Builds and tags
+    /// nothing.
     pub fn layered_image_status(
         &self,
         base: &str,
         layers: &[AgentSandboxLayer],
-    ) -> Result<(String, bool)> {
+    ) -> Result<LayeredImageStatus> {
+        if self.kind == RuntimeKind::AppleContainer {
+            return Ok(LayeredImageStatus::Refused(
+                "Apple Container can't build image layers",
+            ));
+        }
         let builder = RuntimeBuilder {
             runtime: self,
             cancel: &CancellationToken::new(),
         };
-        let tag = layered_tag(&builder.image_id(base)?, layers);
-        let built = builder.exists_locally(&tag)?;
-        Ok((tag, built))
+        let base_id = builder.image_id(base)?;
+        let tag = layered_tag(&base_id, layers);
+        Ok(if builder.exists_locally(&tag)? {
+            LayeredImageStatus::Built(tag)
+        } else if let Some(reason) = builder.refusal(&base_id)? {
+            LayeredImageStatus::Refused(reason)
+        } else {
+            LayeredImageStatus::Missing(tag)
+        })
     }
 }
 
@@ -508,7 +535,7 @@ mod tests {
     }
 
     /// A `docker` in `root` that logs its calls. A build ends once `go` exists, and fails if
-    /// `fail` does.
+    /// `fail` does. The base image has an ONBUILD step if `onbuild` exists.
     #[cfg(unix)]
     fn fake_docker(root: &std::path::Path) -> crate::session::test_support::EnvGuard {
         use std::os::unix::fs::PermissionsExt;
@@ -519,7 +546,7 @@ echo "$*" >> log
 case "$*" in
     "image inspect aoe-sandbox:"*) [ -e built ] || { echo "Error: No such image" >&2; exit 1; } ;;
     "image inspect --format"*) echo sha256:0123456789abcdef ;;
-    "image inspect"*) echo '[{"Config":{}}]' ;;
+    "image inspect"*) [ -e onbuild ] && steps='"RUN x"'; echo "[{\"Config\":{\"OnBuild\":[$steps]}}]" ;;
     build*) cat >> log; while [ ! -e go ]; do sleep 0.05; done; [ ! -e fail ] && touch built ;;
 esac
 "#;
@@ -546,6 +573,25 @@ esac
         for removal in ["rmi", "untag", " rm ", "prune"] {
             assert!(!log.contains(removal), "{removal}: {log}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn the_status_and_the_start_refuse_the_same_base_image() {
+        let root = tempfile::tempdir().unwrap();
+        let _path = fake_docker(root.path());
+        let docker = ContainerRuntime::docker();
+        let status = || docker.layered_image_status("base", &layers()).unwrap();
+        assert!(matches!(status(), LayeredImageStatus::Missing(_)));
+        std::fs::write(root.path().join("onbuild"), "").unwrap();
+        assert!(matches!(status(), LayeredImageStatus::Refused(_)));
+        let started = docker
+            .ensure_layered_image("base", &layers(), &CancellationToken::new(), &|_| {})
+            .unwrap();
+        assert_eq!(started.error, Some(SandboxImageError::BuildFailed));
+        let log = std::fs::read_to_string(root.path().join("log")).unwrap();
+        assert!(!log.contains("tag ") && !log.contains("build"), "{log}");
     }
 
     #[cfg(unix)]
