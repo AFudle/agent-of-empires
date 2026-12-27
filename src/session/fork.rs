@@ -272,9 +272,8 @@ pub fn structured_fork_capable_with(
 
 /// Whether a structured fork of a parent running `tool`/`agent_name` in
 /// `parent_profile` may run in `profile`. A built-in launches the same adapter
-/// everywhere, but a custom or taken-over agent launches what its profile declares,
-/// and a repository cannot override its command or store keys, so the profile
-/// fixes them.
+/// everywhere. A taken-over agent may cross only when both profiles launch its own
+/// row: no command of the user's, and any `agent_detect_as` resolving back to it.
 pub fn structured_fork_profile_compatible(
     tool: &str,
     agent_name: Option<&str>,
@@ -287,17 +286,16 @@ pub fn structured_fork_profile_compatible(
     {
         return true;
     }
-    let own_launch = || {
-        [parent_profile, profile].iter().any(|profile| {
-            let session =
-                crate::session::config::profile_config::resolve_config_or_warn(profile).session;
-            session.agent_acp_cmd.contains_key(resolved)
-                || session.agent_detect_as.contains_key(resolved)
-        })
-    };
     let registry = crate::acp::AgentRegistry::with_defaults();
+    let row = registry.resolved(resolved).map(|row| &row.id);
+    let launches_row = |profile: &&str| {
+        let session =
+            crate::session::config::profile_config::resolve_config_or_warn(profile).session;
+        registry.launched_row(resolved, &session).map(|row| &row.id) == row
+    };
     structured_fork_capable(bundled_name(&registry, resolved), None)
-        && (registry.builtin_row(resolved).is_some() || !own_launch())
+        && (registry.builtin_row(resolved).is_some()
+            || [parent_profile, profile].iter().all(launches_row))
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
@@ -723,7 +721,7 @@ mod tests {
         assert!(crate::acp::AgentRegistry::with_defaults()
             .builtin_row("claude")
             .is_none());
-        assert!(forks());
+        assert!(forks() && forks_elsewhere());
         // A session that stored the alias itself is the same takeover.
         let alias = Some("claude-alias");
         assert!(structured_fork_capable_in("default", path, "claude", alias));
