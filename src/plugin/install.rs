@@ -600,13 +600,13 @@ fn check_not_fenced_by_this_process(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_recovery_evidence_inner(allow_live_staging: bool) -> Result<()> {
+pub(crate) fn check_recovery_evidence_inner(allow_live_staging: bool) -> Result<()> {
     let root = crate::session::get_app_dir()?;
     check_not_fenced_by_this_process(&root)?;
-    let live = LIVE_STAGING.lock();
+    let live = allow_live_staging.then(|| LIVE_STAGING.lock());
     for name in [RECOVERY_MARKER, STAGING_MARKER, publication::MARKER] {
         let evidence = root.join(name);
-        if name == STAGING_MARKER && allow_live_staging && live.contains(&evidence) {
+        if name == STAGING_MARKER && live.as_ref().is_some_and(|live| live.contains(&evidence)) {
             continue;
         }
         match std::fs::symlink_metadata(&evidence) {

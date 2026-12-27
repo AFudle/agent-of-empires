@@ -820,12 +820,6 @@ fn approved_digest(plugin_id: &str, agent_id: &str) -> Option<String> {
     grant.adapter_digests.get(agent_id).cloned()
 }
 
-/// Whether config still lists `plugin_id`. An update moves its tree aside first; an
-/// unreadable config counts as listed.
-fn plugin_is_listed(plugin_id: &str) -> bool {
-    crate::session::Config::load().map_or(true, |config| config.plugins.contains_key(plugin_id))
-}
-
 /// One version of an adapter to build from `files`, staged side by side.
 struct VersionBuild<'a> {
     binary: &'a str,
@@ -1348,24 +1342,30 @@ fn remove_orphaned_plugin_adapters<G>(
 /// Whether the installed `plugin_id` declares `binary` as `agent_id`'s adapter. Read from disk:
 /// the registry leaves out disabled plugins, and another process may have updated this one.
 /// Every adapter counts as declared while an update, also an interrupted one, can still roll back
-/// to the old manifest, and without a readable manifest while config lists the plugin.
+/// to the old manifest, without a readable manifest while config lists the plugin, and without a
+/// readable config.
 fn adapter_is_declared(
     app_dir: &Path,
     plugin_id: &str,
     agent_id: &std::ffi::OsStr,
     binary: &std::ffi::OsStr,
 ) -> bool {
+    // Without a readable config, a backup can't be told from a plugin.
+    let Ok(config) = crate::session::Config::load() else {
+        return true;
+    };
+    let is_listed = |id: &str| config.plugins.contains_key(id);
     let plugins = crate::plugin::plugins_dir_in(app_dir);
     // `<id>.bak` can also be an installed plugin of its own.
     let backup = format!("{plugin_id}.bak");
-    if plugins.join(&backup).exists() && !plugin_is_listed(&backup) {
+    if plugins.join(&backup).exists() && !is_listed(&backup) {
         return true;
     }
     let manifest = std::fs::read_to_string(plugins.join(plugin_id).join("aoe-plugin.toml"))
         .ok()
         .and_then(|text| aoe_plugin_api::PluginManifest::from_toml_str(&text).ok());
     let Some(manifest) = manifest else {
-        return plugin_is_listed(plugin_id);
+        return is_listed(plugin_id);
     };
     manifest
         .agent_integrations
@@ -1400,7 +1400,8 @@ fn clean_locked_binary_dir<G>(parent: &Path, lock: &std::fs::File, guard: G) -> 
 
 /// Remove the adapter installs no plugin declares any more, which an update or an uninstall left.
 /// Each decision holds the plugin operation lock until the versions are moved aside, so an update
-/// can't take the manifest back in between; while one runs, everything stays for a later sweep.
+/// can't take the manifest back in between; while one runs or waits for recovery, everything stays
+/// for a later sweep.
 pub fn sweep_orphaned_plugin_adapters(app_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(app_dir.join("acp-worker").join("plugin-adapters")) else {
         return;
@@ -1414,6 +1415,7 @@ pub fn sweep_orphaned_plugin_adapters(app_dir: &Path) {
                 )
                 .ok()
                 .flatten()?;
+                crate::plugin::install::check_recovery_evidence_inner(false).ok()?;
                 (!adapter_is_declared(app_dir, id, agent_id, binary)).then_some(operation)
             });
         }
@@ -2150,7 +2152,18 @@ mod tests {
         std::fs::create_dir(&backup).unwrap();
         sweep_orphaned_plugin_adapters(&app_dir);
         assert!(declared.exists(), "the update can still roll back");
+        let config = app_dir.join("config.toml");
+        let saved = std::fs::read(&config).unwrap();
+        std::fs::write(&config, "not toml [").unwrap();
+        sweep_orphaned_plugin_adapters(&app_dir);
+        assert!(declared.exists(), "an unreadable config hides the rollback");
+        std::fs::write(&config, saved).unwrap();
         std::fs::remove_dir(&backup).unwrap();
+        let marker = app_dir.join(crate::plugin::install::RECOVERY_MARKER);
+        std::fs::write(&marker, "").unwrap();
+        sweep_orphaned_plugin_adapters(&app_dir);
+        assert!(declared.exists(), "a pending recovery");
+        std::fs::remove_file(&marker).unwrap();
         let operation = crate::session::try_acquire_storage_flock(
             &app_dir,
             crate::plugin::install::OPERATION_LOCK,
