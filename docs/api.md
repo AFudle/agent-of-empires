@@ -1825,9 +1825,10 @@ after permitted discovery. Neither cause identifies a missing file on disk or
 another failed attestation. `codex_conversation_unverified` identifies a Codex
 context AoE cannot attest whose conversation could not be verified from its
 local rollout either. `fork_parent_missing` identifies a fork with no
-conversation of its own whose parent conversation is gone. Missing, unknown, or ambiguous cause metadata keeps
-the refusal generic; native clients do not read response bodies to derive that
-reason. See
+conversation of its own whose parent conversation is gone. `plugin_replaced`
+identifies a conversation whose plugin no longer provides the agent.
+Missing, unknown, or ambiguous cause metadata keeps the refusal generic; native
+clients do not read response bodies to derive that reason. See
 [managed resume recovery](guides/session-resume.md#common-managed-resume-and-fork-refusals).
 
 Sandbox preparation failures use `409 sandbox_migration_deferred` or

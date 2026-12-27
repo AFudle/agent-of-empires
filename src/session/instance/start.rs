@@ -2263,7 +2263,11 @@ mod tests {
             super::super::execution::FAIL_NEXT_NATIVE_RESOLUTION
                 .with(|fail| fail.set(!sandboxed && !resolves));
             match row.prepare_launch_command(row.conversation_state()) {
-                Err(error) => assert!(error.is::<ManagedResumeRefused>(), "{case}: {error:#}"),
+                Err(error) => assert_eq!(
+                    error.downcast_ref::<ManagedResumeRefused>().unwrap().0,
+                    ManagedResumeCause::PluginReplaced,
+                    "{case}: {error:#}"
+                ),
                 Ok(prepared) => {
                     // Nothing that takes an id provides the tool any more.
                     assert!(tool == declared && next.is_none(), "{case}: handed over");

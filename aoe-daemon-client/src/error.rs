@@ -714,6 +714,7 @@ fn managed_resume_cause(headers: &HeaderMap) -> ManagedResumeCause {
             b"omp_transcript_binding_required" => ManagedResumeCause::OmpTranscriptBindingRequired,
             b"codex_conversation_unverified" => ManagedResumeCause::CodexConversationUnverified,
             b"fork_parent_missing" => ManagedResumeCause::ForkParentMissing,
+            b"plugin_replaced" => ManagedResumeCause::PluginReplaced,
             _ => ManagedResumeCause::ExecutionContextUnattested,
         },
         _ => ManagedResumeCause::ExecutionContextUnattested,
@@ -840,6 +841,8 @@ pub enum ManagedResumeCause {
     CodexConversationUnverified,
     #[error("the parent of a fork with no conversation of its own is missing")]
     ForkParentMissing,
+    #[error("the plugin that ran this conversation no longer provides its agent")]
+    PluginReplaced,
     #[error("native execution context cannot be attested")]
     ExecutionContextUnattested,
 }
@@ -855,6 +858,7 @@ impl ManagedResumeCause {
             Self::OmpTranscriptBindingRequired => "omp_transcript_binding_required",
             Self::CodexConversationUnverified => "codex_conversation_unverified",
             Self::ForkParentMissing => "fork_parent_missing",
+            Self::PluginReplaced => "plugin_replaced",
             Self::ExecutionContextUnattested => "execution_context_unattested",
         }
     }
@@ -893,6 +897,12 @@ impl ManagedResumeCause {
             Self::ForkParentMissing => concat!(
                 "Managed resume refused: this fork has no conversation of its own and\n",
                 "its parent conversation is gone. Restore the parent, then retry.\n",
+                fresh_recovery_footer!()
+            ),
+            Self::PluginReplaced => concat!(
+                "Managed resume refused: the plugin that ran this conversation no longer\n",
+                "provides this agent. The AoE log names the plugin.\n",
+                "Conversation preserved. Restore that plugin, then retry.\n",
                 fresh_recovery_footer!()
             ),
             Self::ExecutionContextUnattested => recovery_message!(
@@ -1003,6 +1013,7 @@ mod tests {
             ("pi_pinned_fork_unsupported", PiPinnedForkUnsupported),
             ("codex_conversation_unverified", CodexConversationUnverified),
             ("fork_parent_missing", ForkParentMissing),
+            ("plugin_replaced", PluginReplaced),
             ("execution_context_unattested", ExecutionContextUnattested),
             ("secret-token", ExecutionContextUnattested),
             (
