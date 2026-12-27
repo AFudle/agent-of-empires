@@ -1302,14 +1302,11 @@ fn session_aliases(
             .is_some_and(|row| row.id == id)
     };
     // The user's own command for the id takes the row's place.
-    let Some(row) = registry.agents.get(id).filter(|_| runs_this(id)) else {
+    if !runs_this(id) {
         return Vec::new();
-    };
-    let mut aliases: Vec<String> = row
-        .aliases
-        .iter()
-        .map(String::as_str)
-        .chain(row.paired_tool.as_deref())
+    }
+    let mut aliases: Vec<String> = registry
+        .aliases_of(id)
         .filter(|name| *name != id && runs_this(name))
         .map(str::to_string)
         .collect();

@@ -84,10 +84,8 @@ impl ResolvedAcpAgent {
             .iter()
             .map(|key| key.to_string())
             .collect();
-        let (display_name, paired_tool) = match id {
-            "claude-code" => (crate::acp::display_name_for(id), Some("claude")),
-            _ => (crate::acp::display_name_for(id), Some(id)),
-        };
+        let display_name = crate::acp::display_name_for(id);
+        let paired_tool = Some(super::agent_registry::current_tool_name(id));
         ResolvedAcpAgent {
             id: id.into(),
             aliases: Vec::new(),
