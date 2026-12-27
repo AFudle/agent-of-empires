@@ -938,7 +938,10 @@ async fn observe_creation(
     loop {
         poll.tick().await;
         if let Ok(progress) = client.creation_progress(key).await {
-            let message = progress.hook.as_deref().unwrap_or(&progress.stage);
+            let message = progress
+                .hook
+                .as_deref()
+                .unwrap_or_else(|| aoe_daemon_client::create_stage_label(&progress.stage));
             if message != previous {
                 eprintln!("{message}");
                 previous = message.to_owned();

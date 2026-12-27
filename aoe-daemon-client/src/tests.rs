@@ -147,12 +147,17 @@ fn creation_failure_discloses_only_the_public_contract_remotely() {
         (
             r#"{"error":"hook_failed","message":"An on_create hook exited with code 7.","stage":"running_hooks","reference":"creation-ref"}"#,
             "exited with code 7",
-            "running_hooks",
+            "Running on_create hooks",
         ),
         (
             r#"{"error":"sandbox_image_update_failed","message":"Couldn't download the sandbox image: not enough disk space.","stage":"pulling_image","reference":"creation-ref"}"#,
             "Couldn't download the sandbox image: not enough disk space.",
-            "pulling_image",
+            "Pulling latest image",
+        ),
+        (
+            r#"{"error":"create_failed","message":"failed","stage":"building_image","reference":"creation-ref"}"#,
+            "failed",
+            "Building the sandbox image",
         ),
     ] {
         let rendered = public_creation_failure(public, false);

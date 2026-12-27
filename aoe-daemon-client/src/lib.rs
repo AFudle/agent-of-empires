@@ -286,6 +286,19 @@ fn daemon_status_message(status: StatusCode, code: Option<ApiErrorCode>, body: &
     }
 }
 
+/// What a user reads for a create-progress `stage`; an unknown one is shown as sent.
+pub fn create_stage_label(stage: &str) -> &str {
+    match stage {
+        "preparing" => "Setting up workspace",
+        "pulling_image" => "Pulling latest image",
+        "building_image" => "Building the sandbox image",
+        "starting_container" => "Starting container",
+        "running_hooks" => "Running on_create hooks",
+        "starting" => "Starting session",
+        other => other,
+    }
+}
+
 fn public_creation_failure(body: &str, local_owner: bool) -> String {
     #[derive(serde::Deserialize)]
     struct Failure {
@@ -318,7 +331,7 @@ fn public_creation_failure(body: &str, local_owner: bool) -> String {
     }
     let mut message = failure.message;
     if let Some(stage) = failure.stage {
-        message.push_str(&format!(" [stage: {stage}]"));
+        message.push_str(&format!(" [stage: {}]", create_stage_label(&stage)));
     }
     if let Some(reference) = failure.reference {
         message.push_str(&format!(" [reference: {reference}]"));
