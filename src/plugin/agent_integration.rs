@@ -10,8 +10,9 @@ use std::{
 use anyhow::{bail, ensure, Context, Result};
 use aoe_plugin_api::agent_integration::{
     AcpDeclaration, AcpDigestSource, AcpEnv, AcpFailurePolicy, AgentDetectionDeclaration,
-    AgentHookStatus, AgentIntegrationContribution, AgentKeyDeclaration, AgentProfileDeclaration,
-    AgentResumeDeclaration, AgentTrustValue, AgentYoloDeclaration,
+    AgentHookStatus, AgentIntegrationContribution, AgentKeyDeclaration, AgentPaneRuleDeclaration,
+    AgentProfileDeclaration, AgentResumeDeclaration, AgentTrustValue, AgentYoloDeclaration,
+    PanePatterns,
 };
 use aoe_plugin_api::agent_integration::{
     AgentIntegrationPrompt, AgentIntegrationReply, AgentIntegrationResponse,
@@ -1344,6 +1345,64 @@ pub fn host_terminal_consent_line(
     })
 }
 
+fn quoted_patterns(patterns: &PanePatterns) -> String {
+    let quoted = patterns
+        .as_slice()
+        .iter()
+        .map(|text| format!("{:?}", display_command(text)));
+    quoted.collect::<Vec<_>>().join(", ")
+}
+
+/// What one pane rule or clause requires, all of it, one condition a line.
+fn pane_condition_lines(node: &AgentPaneRuleDeclaration) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(region) = &node.region {
+        lines.push(format!("region {}", display_command(region)));
+    }
+    if !node.contains.is_empty() {
+        lines.push(format!(
+            "contains all of {}",
+            quoted_patterns(&node.contains)
+        ));
+    }
+    if !node.contains_any.is_empty() {
+        let texts = quoted_patterns(&node.contains_any);
+        lines.push(format!("contains any of {texts}"));
+    }
+    for (key, patterns) in [("regex", &node.regex), ("line_regex", &node.line_regex)] {
+        for pattern in patterns.as_slice() {
+            lines.push(format!("{key} {}", display_command(pattern)));
+        }
+    }
+    if let Some(min) = node.min_lines {
+        lines.push(format!("each line_regex on at least {min} lines"));
+    }
+    for (label, clauses) in [
+        ("any of", &node.any),
+        ("all of", &node.all),
+        ("none of", &node.not),
+    ] {
+        if clauses.is_empty() {
+            continue;
+        }
+        lines.push(format!("{label}:"));
+        for clause in clauses {
+            for (i, line) in pane_condition_lines(clause).into_iter().enumerate() {
+                let indent = if i == 0 { "  - " } else { "    " };
+                lines.push(format!("{indent}{line}"));
+            }
+        }
+    }
+    if let Some(hook) = &node.hook {
+        let status = format!("{:?}", hook.status).to_lowercase();
+        let age = hook
+            .max_age_secs
+            .map_or_else(String::new, |secs| format!(", at most {secs}s old"));
+        lines.push(format!("hook says {status}{age}"));
+    }
+    lines
+}
+
 /// Display every declaration without interpreting its contents as terminal control sequences.
 pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution) -> Vec<String> {
     let mut lines = vec![format!(
@@ -1501,16 +1560,60 @@ pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution
         lines.push(format!("  detection: {:?}", detection.mode));
         // A rule can pin a status, so the prompt names every rule and not a count.
         for rule in detection.pane.iter().flatten() {
-            let matcher = match rule.single_pattern() {
-                Some(("contains", text)) => format!("contains {:?}", display_command(text)),
-                Some((_, text)) => format!("regex {}", display_command(text)),
-                None => display_command(&serde_json::to_string(rule).unwrap_or_default()),
-            };
             let status = rule.status.map_or_else(
                 || "keeps the last status".to_string(),
                 |status| format!("{status:?}").to_lowercase(),
             );
-            lines.push(format!("    pane rule: {status} when it matches {matcher}"));
+            if let Some((key, text)) = rule.single_pattern() {
+                let text = display_command(text);
+                let matcher = if key == "contains" {
+                    format!("contains {text:?}")
+                } else {
+                    format!("regex {text}")
+                };
+                lines.push(format!("    pane rule: {status} when it matches {matcher}"));
+                continue;
+            }
+            let id = rule
+                .id
+                .as_ref()
+                .map_or_else(String::new, |id| format!(" {}", display_command(id)));
+            let visible = if rule.visible { ", visible" } else { "" };
+            lines.push(format!("    pane rule{id}: {status}{visible} when:"));
+            if rule.region.is_none() && !rule.is_hook_only() {
+                lines.push("      region whole capture".to_string());
+            }
+            lines.extend(
+                pane_condition_lines(rule)
+                    .into_iter()
+                    .map(|line| format!("      {line}")),
+            );
+        }
+        if let Some(input_box) = &detection.input_box {
+            let prompt = display_command(&input_box.prompt);
+            lines.push(format!("    pane input box: prompt regex {prompt}"));
+            for chrome in &input_box.chrome {
+                let chrome = display_command(chrome);
+                lines.push(format!("    pane input box skips: regex {chrome}"));
+            }
+        }
+        for (name, marker) in &detection.markers {
+            let mut parts = Vec::new();
+            if !marker.contains.is_empty() {
+                parts.push(format!(
+                    "contains all of {}",
+                    quoted_patterns(&marker.contains)
+                ));
+            }
+            if !marker.line_regex.is_empty() {
+                let regexes = quoted_patterns(&marker.line_regex);
+                parts.push(format!("line_regex any of {regexes}"));
+            }
+            if let Some(wrap) = marker.wrap {
+                parts.push(format!("joining up to {wrap} lines"));
+            }
+            let name = display_command(name);
+            lines.push(format!("    pane marker {name}: {}", parts.join(", ")));
         }
     }
     // A host-only declaration has no sandbox to report from.

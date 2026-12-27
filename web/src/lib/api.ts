@@ -1185,10 +1185,26 @@ export interface PluginAcpDeclaration {
   failure_policy: "neutral_boot" | "refuse";
 }
 
-export interface PluginAgentPaneRule {
-  status: "running" | "waiting" | "idle" | "error";
-  contains?: string;
-  regex?: string;
+type PluginAgentPaneStatus = "running" | "waiting" | "idle" | "error";
+
+export interface PluginAgentPaneMatcher {
+  region?: string;
+  contains?: string | string[];
+  contains_any?: string | string[];
+  regex?: string | string[];
+  line_regex?: string | string[];
+  min_lines?: number;
+  any?: PluginAgentPaneMatcher[];
+  all?: PluginAgentPaneMatcher[];
+  not?: PluginAgentPaneMatcher[];
+}
+
+export interface PluginAgentPaneRule extends PluginAgentPaneMatcher {
+  id?: string;
+  status?: PluginAgentPaneStatus;
+  keep_status?: boolean;
+  visible?: boolean;
+  hook?: { status: PluginAgentPaneStatus; max_age_secs?: number };
 }
 
 export interface PluginAgentSandboxMount {
@@ -1208,7 +1224,12 @@ export interface PluginAgentIntegration {
   provider_versions?: string[];
   replies?: boolean;
   launch?: PluginAgentLaunch;
-  detection?: { mode: "native_only" | "native_or_pane"; pane?: PluginAgentPaneRule[] };
+  detection?: {
+    mode: "native_only" | "native_or_pane";
+    pane?: PluginAgentPaneRule[];
+    input_box?: { prompt: string; chrome?: string[] };
+    markers?: Record<string, { contains?: string | string[]; line_regex?: string | string[]; wrap?: number }>;
+  };
   profile?: PluginAgentProfile;
   reply_fallback?: { allow: PluginAgentKey[]; deny: PluginAgentKey[]; allow_always?: PluginAgentKey[] };
   sandbox_mounts?: PluginAgentSandboxMount[];
