@@ -223,6 +223,40 @@ if (args[0] === "container" && args[1] === "inspect" && args.at(-1) === fixture.
     ])
 }
 
+/// A sandboxed `tool` row on an Apple Container runtime that answers every probe, so only the
+/// missing container identity keeps its launch from resolving an execution.
+#[cfg(test)]
+pub(super) fn apple_container_instance(
+    root: &std::path::Path,
+    tool: &str,
+) -> (crate::session::test_support::EnvGuard, Instance) {
+    crate::session::config::update_config(|config| {
+        config.sandbox.container_runtime = crate::session::ContainerRuntimeName::AppleContainer;
+    })
+    .unwrap();
+    let path = crate::session::test_support::install_login_shell_path_command(
+        root,
+        "container",
+        r#"#!/bin/sh
+if [ "$1" = inspect ]; then
+  printf '[{"id":"aoe-apple","configuration":{"mounts":[]}}]'
+  exit
+fi
+for last; do :; done
+case "$last" in
+  -0) printf 'HOME=/root\0PATH=/usr/bin:/bin\0' ;;
+  *) printf '%s\n' "$last" ;;
+esac
+"#,
+    );
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut inst = tool_instance(tool, project.to_str().unwrap());
+    inst.sandbox_info = Some(test_sandbox("aoe-apple", Some("/workspace/project")));
+    admit_sandbox_fixture(&inst);
+    (path, inst)
+}
+
 #[cfg(test)]
 pub(super) fn write_sidecar(instance_id: &str, sid: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;

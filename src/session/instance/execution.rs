@@ -1786,6 +1786,11 @@ impl OpenCodeSessionSchema {
 #[error("OpenCode native session schema cannot be attested; explicit managed resume and fork are refused")]
 pub(super) struct UnattestedOpenCodeSchema;
 
+/// Apple Container has no such identity, so none of its launches ever resolves an execution.
+#[derive(Debug, thiserror::Error)]
+#[error("managed conversation requires an immutable container execution identity")]
+pub(super) struct UnattestableContainer;
+
 /// Environment that routes Codex away from its local store.
 pub(super) const CODEX_ROUTING_ENV_KEYS: [&str; 4] = [
     "CODEX_EXEC_SERVER_URL",
@@ -2282,7 +2287,7 @@ impl Instance {
             inputs.container.as_ref().is_none_or(|container| {
                 container.runtime.kind != crate::session::ContainerRuntimeName::AppleContainer
             }),
-            "managed conversation requires an immutable container execution identity"
+            UnattestableContainer
         );
         let program =
             inputs.resolve_program(parsed.words.first().context("native program is missing")?)?;

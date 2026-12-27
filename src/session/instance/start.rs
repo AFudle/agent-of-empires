@@ -1959,6 +1959,66 @@ mod tests {
         );
     }
 
+    /// Apple Container resolves no execution, so the id its first launch minted has none to check,
+    /// and the next start must resume it rather than refuse.
+    #[test]
+    #[serial_test::serial]
+    fn an_apple_container_restart_resumes_the_id_its_first_launch_minted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = crate::session::test_support::isolate_app_dir_at(tmp.path());
+        let (_path, mut inst) =
+            super::super::test_helpers::apple_container_instance(tmp.path(), "claude");
+
+        let mut first = inst
+            .prepare_launch_command(inst.conversation_state())
+            .unwrap();
+        assert!(first.execution.is_none());
+        let command = first.command.clone().unwrap();
+        inst.apply_prepared_launch_state(&mut first, None);
+        let sid = inst.agent_session_id.clone().unwrap();
+        assert!(
+            command.contains(&format!("--session-id {sid}")),
+            "{command}"
+        );
+
+        let second = inst
+            .prepare_launch_command(inst.conversation_state())
+            .unwrap_or_else(|error| panic!("the second start was refused: {error:#}"));
+        let command = second.command.unwrap();
+        assert!(
+            second.is_existing && command.contains(&format!("--resume {sid}")),
+            "{command}"
+        );
+
+        // What the row does record, or the user chose, still refuses, and so does another failure.
+        let mut bound = inst.clone();
+        bound.agent_session_binding = Some(ConversationBinding {
+            session_id: sid.clone(),
+            execution: Some(ExecutionBinding {
+                agent: "claude".into(),
+                stores: Vec::new(),
+                configuration: Vec::new(),
+                cwd: "/workspace/project".into(),
+                cwd_filesystem: "host".into(),
+                filesystem: "host".into(),
+                exported_default_store: None,
+            }),
+            provenance: ConversationProvenance::Preallocated,
+            transcript_path: None,
+        });
+        let mut pinned = inst.clone();
+        pinned.resume_intent = ResumeIntent::Use(sid);
+        for mut refused in [bound, pinned] {
+            assert!(refused
+                .prepare_launch_command(refused.conversation_state())
+                .is_err());
+        }
+        super::super::execution::FAIL_NEXT_NATIVE_RESOLUTION.with(|fail| fail.set(true));
+        assert!(inst
+            .prepare_launch_command(inst.conversation_state())
+            .is_err());
+    }
+
     /// A `claude` conversation recorded in `store` by the fallback, then a sidecar takeover.
     fn sidecar_takeover(
         root: &std::path::Path,

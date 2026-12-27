@@ -1,6 +1,6 @@
 //! Building the shell command a session launches with.
 
-use super::execution::{UnattestedCodexPolicy, UnpinnedCodexLaunch};
+use super::execution::{UnattestableContainer, UnattestedCodexPolicy, UnpinnedCodexLaunch};
 use super::*;
 use crate::session::capture::CodexRolloutScanLimit;
 
@@ -1131,6 +1131,18 @@ impl Instance {
             .then_some((None, None)))
     }
 
+    /// Whether a Default resume may pass its id on although no execution resolved: the id records
+    /// none to compare with, and this runtime never provides one.
+    fn resumes_unbound(
+        &self,
+        error: &anyhow::Error,
+        binding: Option<&ConversationBinding>,
+    ) -> bool {
+        binding.is_none_or(|binding| binding.execution.is_none())
+            && error.is::<UnattestableContainer>()
+            && self.supports_native_resume()
+    }
+
     /// The execution to pin, or for an unpinned launch the executable and
     /// routing that keep it on the store its conversation was verified in. An
     /// admitted sandbox has neither: its container already routes to its store.
@@ -1154,9 +1166,10 @@ impl Instance {
             (Ok(execution), _) => Ok(Some(execution)),
             (Err(error), Some((sid, binding, explicit)))
                 if explicit
-                    || self.status_agent().is_some()
-                    || self.default_selector_agent().is_some()
-                    || binding.is_some_and(ConversationBinding::is_known) =>
+                    || ((self.status_agent().is_some()
+                        || self.default_selector_agent().is_some()
+                        || binding.is_some_and(ConversationBinding::is_known))
+                        && !self.resumes_unbound(&error, binding)) =>
             {
                 if !matches!(self.resume_intent, ResumeIntent::Default) {
                     return Err(error);
