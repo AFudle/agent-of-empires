@@ -3387,18 +3387,55 @@ mod tests {
         render_rows(state, w, h, true).concat()
     }
 
-    #[test]
-    fn a_later_snapshot_keeps_the_declared_agent_name() {
-        use crate::acp::state::{AcpSessionId, AcpState, AgentName};
+    #[tokio::test]
+    async fn a_later_snapshot_keeps_the_declared_agent_name_until_a_switch() {
+        use crate::acp::state::{AcpSessionId, AcpState, AgentName, AgentSwitchInfo};
         let mut state = test_state();
         state.agent_names = [("zeta-acp".to_string(), "Zeta Agent".to_string())].into();
         let id = AgentName("zeta-acp".into());
-        let snapshot = AcpState::new(AcpSessionId("s-1".into()), id, None);
-        state.transcript.apply_reduced_state(1, snapshot, &[]);
+        let mut snapshot = AcpState::new(AcpSessionId("s-1".into()), id, None);
+        state
+            .transcript
+            .apply_reduced_state(1, snapshot.clone(), &[]);
 
         let painted = render_dump(&state, 100, 20);
         assert!(painted.contains("Zeta Agent"), "{painted}");
         assert!(!painted.contains("zeta-acp"), "{painted}");
+
+        // A switch can keep the id and change what runs under it.
+        let mut instance = crate::session::Instance::new("zeta", "/tmp/aoe-zeta");
+        instance.id = "s-1".into();
+        let mut row = crate::server::api::sessions::session_response_from_instance(&instance);
+        row.acp_agent = Some("zeta-acp".into());
+        row.acp_agent_display_name = Some("Other Agent".into());
+        let rows = serde_json::json!({ "sessions": [row] });
+        let app = axum::Router::new().route(
+            "/api/sessions",
+            axum::routing::get(move || async move { axum::Json(rows) }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        state.http = HttpClient::new(DaemonEndpoint::new(
+            format!("http://{}", listener.local_addr().unwrap()),
+            None,
+            Source::Env,
+        ))
+        .unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        snapshot.last_agent_switch = Some(AgentSwitchInfo {
+            from: "zeta-acp".into(),
+            to: "zeta-acp".into(),
+            reason: "manual".into(),
+            switched_at: crate::time::Timestamp::now(),
+        });
+        let frame = crate::acp::client::WsMessage::ReducedState {
+            seq: 2,
+            state: Box::new(snapshot),
+            unchanged: Vec::new(),
+        };
+        super::super::apply_ws_message(&mut state, &mut None, Ok(frame)).await;
+
+        let painted = render_dump(&state, 100, 20);
+        assert!(painted.contains("Other Agent"), "{painted}");
     }
 
     /// Render once and report where the transcript landed, so a test can check

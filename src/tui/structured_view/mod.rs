@@ -553,9 +553,13 @@ async fn apply_ws_message(
             state.snapshot_fresh = true;
             let was_active = state.transcript.turn_active;
             let prior_failure = state.transcript.config_option_switch_failed.clone();
+            let prior_switch = state.transcript.agent_switched_at;
             state
                 .transcript
                 .apply_reduced_state(seq, *reduced, &unchanged);
+            if state.transcript.agent_switched_at != prior_switch {
+                refresh_session_info(state).await;
+            }
             toast_new_switch_failure(state, toast_deadline, prior_failure);
             state.reconcile_selection();
             state.prune_dismissed_notices();
@@ -2515,6 +2519,18 @@ async fn load_older_rows(state: &mut StructuredViewState, toast_deadline: &mut O
 /// Pull a fresh daemon queue snapshot into the mirror, preserving an active
 /// recall browse. Best-effort: a transient failure keeps the last snapshot
 /// rather than blanking the strip.
+/// Read the session row again, for the agent name only the daemon knows.
+async fn refresh_session_info(state: &mut StructuredViewState) {
+    let http = state.http.clone();
+    let session_id = state.session_id.clone();
+    match http.session_view_info(&session_id).await {
+        Ok(info) => apply_session_info(state, info),
+        Err(e) => {
+            tracing::warn!(target: "acp.tui", "session info refresh failed; keeping the last agent name: {e}")
+        }
+    }
+}
+
 async fn refresh_queue(state: &mut StructuredViewState) {
     let http = state.http.clone();
     let session_id = state.session_id.clone();
