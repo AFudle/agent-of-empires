@@ -182,7 +182,7 @@ fn state_label(plugin: &crate::plugin::LoadedPlugin) -> &'static str {
 
 fn run_list() -> Result<()> {
     let registry = crate::plugin::registry();
-    if registry.all().is_empty() {
+    if registry.all().is_empty() && registry.withdrawn().is_empty() {
         println!("No plugins installed.");
     } else {
         println!("{:<20} {:<9} {:<12} STATE", "ID", "VERSION", "VALIDATION");
@@ -193,6 +193,14 @@ fn run_list() -> Result<()> {
                 plugin.manifest.version,
                 plugin.validation.as_str(),
                 state_label(plugin),
+            );
+        }
+        for plugin in registry.withdrawn() {
+            println!(
+                "{:<20} {:<9} {:<12} withdrawn",
+                plugin.id(),
+                plugin.manifest.version,
+                plugin.validation.as_str(),
             );
         }
     }

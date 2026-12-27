@@ -552,6 +552,9 @@ impl PluginManagerDialog {
         }
         let selected = self.rows.get(self.selected).map(|row| row.id.clone());
         self.show_registry();
+        let rows = &self.rows;
+        self.updates
+            .retain(|id, u| rows.iter().any(|r| r.id == *id && r.version == u.current));
         // The settings screen rebuilds its fields and puts its unsaved toggles back.
         self.mutated = true;
         if let Some(at) = self

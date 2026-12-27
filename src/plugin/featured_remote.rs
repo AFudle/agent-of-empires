@@ -103,11 +103,11 @@ async fn reload() -> Option<Arc<super::PluginRegistry>> {
     match tokio::task::spawn_blocking(super::reload_registry_if_config_reads).await {
         Ok(Ok(registry)) => Some(registry),
         Ok(Err(e)) => {
-            tracing::warn!(target: "plugin.host", "the new featured list waits for a readable config: {e:#}");
+            tracing::warn!(target: "plugin.host", "the plugin list stays as it was until the config is readable: {e:#}");
             None
         }
         Err(e) => {
-            tracing::warn!(target: "plugin.host", "applying the new featured list failed: {e}");
+            tracing::warn!(target: "plugin.host", "reloading the plugins failed: {e}");
             None
         }
     }

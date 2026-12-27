@@ -289,6 +289,7 @@ async fn follow_featured_list(
     use crate::plugin::{auto_update, featured_remote};
     let mut applied = None;
     let mut starting = true;
+    let mut sweep_due = false;
     let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
     hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -308,13 +309,14 @@ async fn follow_featured_list(
                 host.reconcile(&registry).await;
             }
             // The startup sweep covers the first list.
-            if !starting {
-                let notifier = host
-                    .clone()
-                    .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
-                auto_update::run_if_enabled(&crate::session::Config::load_or_warn(), notifier)
-                    .await;
-            }
+            sweep_due |= !starting;
+        }
+        if sweep_due {
+            let notifier = host
+                .clone()
+                .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
+            let config = crate::session::Config::load_or_warn();
+            sweep_due = !auto_update::run_if_enabled(&config, notifier).await;
         }
         starting = false;
     }
