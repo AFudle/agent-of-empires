@@ -710,7 +710,7 @@ fn session_capture_set(
         &observation,
         &expected,
         |row| {
-            if !start_in_progress(row) {
+            if !start_in_progress(row) && captured_last_launch(row, &ctx.plugin_id) {
                 confirm_mint(row, captured);
             }
         },
@@ -731,6 +731,31 @@ fn session_capture_set(
 fn start_in_progress(row: &crate::session::Instance) -> bool {
     matches!(row.status, crate::session::Status::Starting)
         || row.has_fresh_lifecycle_reservation(crate::time::Timestamp::now())
+}
+
+/// Whether `plugin`'s capture ran the row's last launch: only that plugin knows what it wrote.
+fn captured_last_launch(row: &crate::session::Instance, plugin: &str) -> bool {
+    use crate::session::CaptureContext;
+
+    // Launches recorded before they named that owner ran hook capture with no store.
+    let captured = row.active_execution.as_ref().is_some_and(|execution| {
+        match execution.capture_plugin.as_deref() {
+            Some(owner) => owner == plugin,
+            None => {
+                matches!(execution.capture, Some(CaptureContext::Hooks(_)))
+                    && execution.binding.stores.is_empty()
+                    && row
+                        .launch_declaration
+                        .as_ref()
+                        .is_some_and(|launched| launched.plugin == plugin)
+            }
+        }
+    });
+    captured
+        || row
+            .unresolved_launch
+            .as_ref()
+            .is_some_and(|launch| launch.plugin == plugin)
 }
 
 /// Record that the minted id `sid` was written, which also settles an absence report for it.
@@ -768,9 +793,7 @@ fn session_capture_exists(
     ctx: &PluginRpcContext,
     params: &Value,
 ) -> Result<Value, DispatchError> {
-    use crate::session::{
-        CaptureContext, ConversationProvenance, ResumeIntent, Status, UnwrittenPin,
-    };
+    use crate::session::{ConversationProvenance, ResumeIntent, Status, UnwrittenPin};
 
     let session_id = str_param(params, "session_id")?.to_string();
     let sid = str_param(params, "agent_session_id")?.to_string();
@@ -852,26 +875,7 @@ fn session_capture_exists(
             if super::agent_integration::active_launch(row) != Some(launch_id.as_str()) {
                 return Ok(Some("stale"));
             }
-            // Only the plugin whose capture ran that launch knows what it wrote.
-            // Launches recorded before they named that owner ran hook capture with no store.
-            let captured = row.active_execution.as_ref().is_some_and(|execution| {
-                match execution.capture_plugin.as_deref() {
-                    Some(owner) => owner == ctx.plugin_id,
-                    None => {
-                        matches!(execution.capture, Some(CaptureContext::Hooks(_)))
-                            && execution.binding.stores.is_empty()
-                            && row
-                                .launch_declaration
-                                .as_ref()
-                                .is_some_and(|launched| launched.plugin == ctx.plugin_id)
-                    }
-                }
-            });
-            let unresolved = row
-                .unresolved_launch
-                .as_ref()
-                .is_some_and(|launch| launch.plugin == ctx.plugin_id);
-            if !captured && !unresolved {
+            if !captured_last_launch(row, &ctx.plugin_id) {
                 return Ok(Some("unbound"));
             }
             if start_in_progress(row) {
@@ -2885,17 +2889,21 @@ method = "{tool}.session_id"
 
     /// A captured id was written, so it confirms the mint it names, also for a launch that
     /// resolved no execution. That one still gets no binding, which would refuse its next start.
+    /// A plugin that replaced the one whose capture ran the launch confirms nothing.
     #[test]
     #[serial_test::serial]
     fn a_captured_id_confirms_the_mint_it_names_unless_a_start_is_in_progress() {
         use crate::session::Status;
         // `renaming` holds the lifecycle lock as a rename does, with no start in progress.
-        for (unresolved, status, sid, renaming, confirms) in [
-            (false, Status::Stopped, "minted", false, true),
-            (true, Status::Running, "minted", false, true),
-            (false, Status::Running, "minted", true, true),
-            (false, Status::Running, "other", false, false),
-            (false, Status::Starting, "minted", false, false),
+        let (own, old) = ("acme.capture", "acme.old");
+        for (launcher, unresolved, status, sid, renaming, confirms) in [
+            (own, false, Status::Stopped, "minted", false, true),
+            (own, true, Status::Running, "minted", false, true),
+            (own, false, Status::Running, "minted", true, true),
+            (own, false, Status::Running, "other", false, false),
+            (own, false, Status::Starting, "minted", false, false),
+            (old, false, Status::Running, "minted", false, false),
+            (old, true, Status::Running, "minted", false, false),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let _reload = crate::plugin::ReloadRegistryOnDrop;
@@ -2911,12 +2919,14 @@ method = "{tool}.session_id"
                         session_id: "minted".into(),
                         launch_id: "launch-1".into(),
                     });
+                    rows[0].active_execution.as_mut().unwrap().capture_plugin =
+                        Some(launcher.into());
                     if unresolved {
                         rows[0].active_execution = None;
                         rows[0].agent_session_binding = None;
                         rows[0].unresolved_launch = Some(crate::session::UnresolvedLaunch {
                             launch_id: "launch-1".into(),
-                            plugin: "acme.capture".into(),
+                            plugin: launcher.into(),
                         });
                     }
                     Ok(())
@@ -2933,7 +2943,8 @@ method = "{tool}.session_id"
             );
             assert_eq!(set.unwrap(), json!({ "applied": true }));
             let row = row(&id);
-            let case = format!("unresolved={unresolved} {status:?} {sid} renaming={renaming}");
+            let case =
+                format!("{launcher} unresolved={unresolved} {status:?} {sid} renaming={renaming}");
             assert_eq!(row.minted_launch.unwrap().confirmed, confirms, "{case}");
             assert_eq!(row.unwritten_pin.is_none(), confirms, "{case}");
             assert_eq!(
