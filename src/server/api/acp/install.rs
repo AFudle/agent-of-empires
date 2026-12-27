@@ -150,7 +150,7 @@ macro_rules! container_prefix {
 
 /// `sh -c <this> sh <binary> <package>`. `--force` lets npm replace a link it did not make, and
 /// `--globalconfig` keeps the image's registry and proxy settings, which npm looks up under the
-/// prefix. It fails when PATH still finds another copy; a version manager's shim, next to its `npm`
+/// prefix. It fails when PATH does not find the new copy; a version manager's shim, next to its `npm`
 /// and with the prefix off PATH, counts as the new one.
 const CONTAINER_INSTALL_SCRIPT: &str = concat!(
     container_prefix!(),
@@ -158,8 +158,8 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
     r#"--prefix "$p" "$2" || exit; hash -r; a=$(command -v "$1"); n=$(command -v npm); "#,
     r#"[ "$a" -ef "$p/bin/$1" ] && exit; case ":$PATH:" in *":$p/bin:"*) ;; "#,
     r#"*) [ "$a" ] && [ "${a%/*}" = "${n%/*}" ] && exit;; esac; "#,
-    r#"echo "npm installed $1 in $p/bin, but the Session's PATH finds ${a:-no copy} instead. "#,
-    r#"Put $p/bin first on the PATH in the sandbox environment, or remove the other copy." >&2; exit 1"#,
+    r#"echo "npm installed $1 in $p/bin, but the Session's PATH finds ${a:-none} instead. "#,
+    r#"Put $p/bin first on the PATH in the sandbox environment, or remove any other copy." >&2; exit 1"#,
 );
 
 /// Builds a plugin's adapter in a directory of its own, which nothing runs yet:

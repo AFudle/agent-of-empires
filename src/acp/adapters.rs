@@ -1261,7 +1261,8 @@ fn retire_unused_versions(parent: &Path, current: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return retired;
     };
-    for entry in entries.flatten() {
+    // Listed first: the renames below add entries to the same dir.
+    for entry in entries.flatten().collect::<Vec<_>>() {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();

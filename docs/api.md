@@ -932,7 +932,8 @@ For a sandboxed Session, `install-agent` runs npm inside the container, and
 `container_install_command` is the command that does the same by hand, run where
 the Daemon runs. It installs to npm's own prefix, or over the copy that shadows
 that prefix on the `PATH` the Session's connector starts with. When that `PATH`
-still finds another copy afterwards, `success` is false and `stderr` names it.
+does not find the new copy afterwards, `success` is false and `stderr` says what
+it finds.
 
 A plugin's adapter installs from the plugin's approved lock, under a name of its
 own for that lock (`aoe-connector-<hash>`), so the image's copy stays in place. When the
