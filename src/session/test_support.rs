@@ -274,9 +274,8 @@ pub fn existing_container_runtime(
 
 /// As [`probing_container_runtime`], except an image pull logs itself and then runs for a
 /// minute, as a slow registry would; the image is never present.
-#[cfg(test)]
 #[cfg(unix)]
-pub(crate) fn hanging_pull_container_runtime(root: &Path) -> (EnvGuard, PathBuf) {
+pub fn hanging_pull_container_runtime(root: &Path) -> (EnvGuard, PathBuf) {
     hanging_container_runtime(root, "pull*")
 }
 

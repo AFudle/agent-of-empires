@@ -377,11 +377,8 @@ struct Parts {
 }
 
 impl LoginHelper {
-    /// Logs in the file the sandboxes of `tool` are gated on, as
-    /// [`sandbox_login_status`](crate::session::config::container_config::sandbox_login_status) reads it.
-    /// `command` is the one a session's launch runs for `tool` when it overrides the
-    /// profile's; `None` is the profile's.
-    pub async fn start(
+    #[cfg(test)]
+    async fn start(
         profile: &str,
         tool: &str,
         command: Option<&str>,
@@ -391,10 +388,15 @@ impl LoginHelper {
         Self::start_admitted(profile, tool, command, force, &never, &|spawn| spawn()).await
     }
 
-    /// As [`start`](Self::start), spawning through `admit`: it may refuse, and what it does
-    /// around the spawn happens before the wait for the sign-in URL, so a caller can own the
-    /// helper from its first moment. `cancel` ends the preparation, the image pull included,
-    /// and releases the login lock.
+    /// Logs in the file the sandboxes of `tool` are gated on, as
+    /// [`sandbox_login_status`](crate::session::config::container_config::sandbox_login_status) reads it.
+    /// `command` is the one a session's launch runs for `tool` when it overrides the
+    /// profile's; `None` is the profile's.
+    ///
+    /// Spawns through `admit`: it may refuse, and what it does around the spawn happens before
+    /// the wait for the sign-in URL, so a caller can own the helper from its first moment.
+    /// `cancel` ends the preparation, the image pull and layer build included, and releases
+    /// the login lock.
     pub async fn start_admitted(
         profile: &str,
         tool: &str,
