@@ -327,6 +327,10 @@ impl AgentRegistry {
             };
             if !plugin.active() {
                 if collision(&acp.id, &acp.aliases, &replaced).is_none() {
+                    if first_warning(plugin.id(), &acp.id, "edited") {
+                        tracing::warn!(target: "plugin.agents", plugin = plugin.id(), agent = %acp.id,
+                            "a file the plugin runs or its adapter lock changed since the approval; its ACP agent is unavailable");
+                    }
                     let reason = crate::acp::adapters::files_not_approved(plugin.id());
                     self.refuse_takeover(plugin, tool, acp, reason);
                 }

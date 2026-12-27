@@ -490,10 +490,18 @@ impl PluginAdapter {
     }
 }
 
-/// How a person fixes a plugin whose files changed since they approved it.
+/// How a person fixes a plugin whose files changed since they approved it. A reserved id needs
+/// its pinned release, so its edits can't be approved.
 pub(crate) fn files_not_approved(plugin_id: &str) -> String {
+    let reserved = aoe_plugin_api::PluginId::new(plugin_id.to_owned())
+        .is_ok_and(|id| id.is_reserved_namespace());
+    let approve = if reserved {
+        ""
+    } else {
+        ", or approve them in the TUI's plugin manager"
+    };
     format!(
-        "Plugin `{plugin_id}`'s files are not the ones you approved. Run `aoe plugin update {plugin_id}` where the Daemon runs, or approve them in the TUI's plugin manager."
+        "Plugin `{plugin_id}`'s files are not the ones you approved. Run `aoe plugin update {plugin_id}` where the Daemon runs{approve}."
     )
 }
 

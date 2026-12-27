@@ -2732,8 +2732,7 @@ export interface AgentInstallInfo {
   display_name: string;
   install_command: string | null;
   npm_installable: boolean;
-  /** Why AoE refuses to install a sandboxed plugin's connector; null when it doesn't. */
-  /** Full sentences: why, and what to do. */
+  /** Full sentences on why AoE refuses to install or run a plugin's connector, and what to do; null when it doesn't. */
   install_refused: string | null;
   /** Whether `install-agent` would accept a request now. */
   install_allowed: boolean;

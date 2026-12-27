@@ -776,7 +776,7 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            error.to_string().contains("not approved as it is on disk"),
+            error.to_string().contains("not the ones you approved"),
             "{error}"
         );
     }
