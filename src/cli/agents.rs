@@ -207,7 +207,10 @@ fn detect_plugin(
         (has_rules && tool.is_none_or(|tool| tool == entry.tool))
             .then_some((entry.tool.as_str(), detection))
     });
-    let (tool, detection) = declared.next().context("no pane rules to read")?;
+    let (tool, detection) = declared.next().with_context(|| match tool {
+        Some(tool) => format!("no integration for {tool} has pane rules"),
+        None => "no pane rules to read".to_string(),
+    })?;
     anyhow::ensure!(
         declared.next().is_none(),
         "several integrations declare pane rules; pick one with --tool"
