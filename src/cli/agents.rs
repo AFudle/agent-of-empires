@@ -155,6 +155,7 @@ fn detect(args: &DetectArgs) -> Result<bool> {
     let report = if plugin {
         detect_plugin(&source, args.tool.as_deref(), &pane, &observation)?
     } else {
+        anyhow::ensure!(args.tool.is_none(), "--tool needs a plugin manifest");
         crate::tmux::detect::detect_with_manifest_source(&source, &pane, &observation)?
     };
     let detection = report.detection;
