@@ -477,8 +477,10 @@ pub(crate) fn installed_plugin_state(
     }
     let featured = FeaturedIndex::load().unwrap_or_default();
     let validation = validation_for(&featured, id, dir, entry.source.as_deref(), entry.dev);
-    if manifest.id.is_reserved_namespace()
-        && !matches!(validation, ValidationState::Featured | ValidationState::Dev)
+    let dev = matches!(validation, ValidationState::Dev);
+    if !dev
+        && (featured.is_revoked(id, &manifest.version)
+            || manifest.id.is_reserved_namespace() && validation != ValidationState::Featured)
     {
         return None;
     }
@@ -625,12 +627,20 @@ fn load_external_dirs(
         let dev = plugin_config.is_some_and(|p| p.dev);
         let validation = validation_for(featured, &id, &dir, source.as_deref(), dev);
 
-        let skipped = manifest.id.is_reserved_namespace()
-            && !matches!(validation, ValidationState::Featured | ValidationState::Dev);
+        let withdrawn = !matches!(validation, ValidationState::Dev)
+            && featured.is_revoked(&id, &manifest.version);
+        let skipped = withdrawn
+            || manifest.id.is_reserved_namespace()
+                && !matches!(validation, ValidationState::Featured | ValidationState::Dev);
         if skipped {
-            load_errors.push(if featured.is_revoked(&id, &manifest.version) {
+            load_errors.push(if withdrawn {
+                // An update of a plugin installed at a ref fetches that ref again.
+                let fix = match source.as_deref().and_then(|s| s.split_once('@')) {
+                    Some((slug, _)) => format!("run `aoe plugin uninstall {id}`, then `aoe plugin install {slug}`, to get a pinned release"),
+                    None => format!("run `aoe plugin update {id}` to get a pinned release"),
+                };
                 format!(
-                    "plugin {id:?} {} was withdrawn and is no longer loaded; run `aoe plugin update {id}` to install a pinned release",
+                    "plugin {id:?} {} was withdrawn and is no longer loaded; {fix}",
                     manifest.version
                 )
             } else {
@@ -693,7 +703,7 @@ fn load_external_dirs(
         });
         if candidate.enabled
             && prior_grant.is_some()
-            && !granted
+            && (!granted || candidate.skipped)
             && super::mcp_rewrite::declares_rewrite(&candidate.manifest)
         {
             paused_sandbox_rewrites.push((id.clone(), candidate.validation));
