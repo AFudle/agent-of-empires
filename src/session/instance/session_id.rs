@@ -303,12 +303,14 @@ impl Instance {
                 });
             let retried = preassigns && self.unwritten_retry_sid.as_ref() == Some(&stored);
             if absent || reported_unwritten || retried {
-                tracing::info!(
-                    target: "session.store",
-                    sid = %stored,
-                    "stored sid has no conversation on disk; launching fresh \
-                     instead of resuming to avoid a certain resume failure"
-                );
+                if !retried {
+                    tracing::info!(
+                        target: "session.store",
+                        sid = %stored,
+                        "stored sid has no conversation on disk; launching fresh \
+                         instead of resuming to avoid a certain resume failure"
+                    );
+                }
                 if execution.is_some() && declared_preassigns == Some(false) {
                     // This declaration lets the agent make its own id.
                     self.set_agent_conversation(None, None, None);
