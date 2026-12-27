@@ -750,14 +750,55 @@ impl Instance {
     /// file the agent opens. An agent that routes no store gets no root, and
     /// keeps resolving its config directory from the environment.
     fn routed_hook_root(&self, agent: &crate::agents::AgentDef) -> Option<std::path::PathBuf> {
+        let (store, _) = self.recorded_host_store(agent)?;
+        agent.hooks_follow_store().then(|| store.to_path_buf())
+    }
+
+    /// The host store `agent`'s conversation recorded, and whether its launch exported it as an
+    /// implicit default.
+    fn recorded_host_store(
+        &self,
+        agent: &crate::agents::AgentDef,
+    ) -> Option<(&Path, Option<bool>)> {
         let (_, binding, _) = self.conversation_target()?;
         let binding = binding.filter(|binding| binding.is_known())?;
         let execution = binding.execution.as_ref()?;
-        (agent.hooks_follow_store()
-            && execution.agent == agent.name
-            && execution.filesystem == "host")
-            .then(|| execution.stores.first().cloned())
-            .flatten()
+        let store = execution.stores.first()?;
+        (execution.agent == agent.name && execution.filesystem == "host")
+            .then_some((store.as_path(), execution.exported_default_store))
+    }
+
+    /// The directory the agent reads its trust file from when the store's variable moves it and
+    /// the conversation recorded a store: that store, or home when the launch leaves the
+    /// variable unset.
+    fn routed_trust_root(
+        &self,
+        agent: &crate::agents::AgentDef,
+        home: &Path,
+        environment: &[String],
+        declared: Option<&Path>,
+    ) -> Option<PathBuf> {
+        use crate::session::capture::store::{resolve, StoreInputs};
+        let store = agent.native_store?;
+        if agent.trust?.config_dir_env_var.as_ref() != Some(&store.config_dir_env) {
+            return None;
+        }
+        let recorded = self.recorded_host_store(agent)?;
+        let ambient = crate::hooks::resolve_config_dir_override(&store.config_dir_env, environment)
+            .map(PathBuf::from);
+        let inputs = StoreInputs {
+            recorded: Some(recorded),
+            declared,
+            ambient: ambient.as_deref(),
+            home: Some(home),
+            container: false,
+        };
+        let route = resolve(store, &inputs, |path| Ok(path.to_path_buf())).ok()?;
+        Some(if route.export {
+            route.dir
+        } else {
+            home.to_path_buf()
+        })
     }
 
     /// Install optional status-reporting agent hooks and mandatory authoritative identity hooks.
@@ -828,13 +869,8 @@ impl Instance {
         let Some(hook_cfg) = agent.hook_config.as_ref() else {
             return false;
         };
-        // An empty event set installs nothing, so it keeps the profile's own
-        // target; a real install follows the store the launch routes.
-        let routed_root = if events.is_empty() {
-            None
-        } else {
-            self.routed_hook_root(agent)
-        };
+        // An empty event set removes AoE's hooks, from the store the agent reads too.
+        let routed_root = self.routed_hook_root(agent);
         let Some(path) = host_hook_config_path(
             &self.tool,
             agent,
@@ -910,26 +946,19 @@ impl Instance {
         // One writer per origin: an agent with a trust table (a declaration or the
         // bundled Claude fallback) writes through it; other native agents by name.
         if let Some(trust) = agent.trust {
-            let path = crate::hooks::declared_trust_path(
-                trust,
-                &home,
-                &environment,
-                config_dir.as_deref(),
-            );
+            let trust_path = |home: &Path, environment: &[String]| {
+                let config_dir = config.session.agent_config_dir_for(&self.tool, home);
+                let dir = self
+                    .routed_trust_root(agent, home, environment, config_dir.as_deref())
+                    .or(config_dir);
+                crate::hooks::declared_trust_path(trust, home, environment, dir.as_deref())
+            };
+            let path = trust_path(&home, &environment);
             // `aoe hooks status` discloses the path the profile resolves; a
             // `before_session` redirect must not move the write elsewhere.
             let profile_environment = self.profile_host_environment();
-            let disclosed = host_home(&profile_environment).map(|profile_home| {
-                crate::hooks::declared_trust_path(
-                    trust,
-                    &profile_home,
-                    &profile_environment,
-                    config
-                        .session
-                        .agent_config_dir_for(&self.tool, &profile_home)
-                        .as_deref(),
-                )
-            });
+            let disclosed = host_home(&profile_environment)
+                .map(|profile_home| trust_path(&profile_home, &profile_environment));
             if disclosed
                 .as_deref()
                 .is_some_and(|disclosed| !same_hook_target(disclosed, &path))
@@ -1502,11 +1531,12 @@ mod tests {
         );
     }
 
-    /// A conversation from before its agent declared a store resumes without
-    /// `agent_config_dir`, so its hooks and trust go where the agent reads them.
+    /// Hooks and trust go where the resumed agent reads them, not where `agent_config_dir`
+    /// points now: a conversation keeps its recorded store, and one from before its agent
+    /// declared a store resumes without the setting.
     #[test]
     #[serial_test::serial]
-    fn hooks_and_trust_follow_a_conversation_older_than_the_store() {
+    fn hooks_and_trust_follow_the_resumed_conversation() {
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let tmp = tempfile::TempDir::new().unwrap();
         let _home_guard = crate::session::test_support::isolate_home(tmp.path());
@@ -1523,6 +1553,7 @@ mod tests {
              config_dir_env_var = \"EXAMPLE_HOME\"\n[[agent_integrations.hooks.events]]\n\
              event = \"Stop\"\nstatus = \"idle\"\n[agent_integrations.trust]\n\
              file = \".example.json\"\nlocation = \"config_dir_or_home\"\n\
+             config_dir_env_var = \"EXAMPLE_HOME\"\n\
              pointer = \"/projects/{path}/trusted\"\nvalue = true\nsandbox = \"always\"\n",
         );
         acknowledge_hooks();
@@ -1547,12 +1578,16 @@ mod tests {
             .unwrap(),
         );
         let written = |path: &str| tmp.path().join(path).exists();
-        for work in [false, true] {
+        let launch = |inst: &mut Instance| {
             inst.with_hook_agent(|this, agent| {
                 this.ensure_disclosed_host_hook_path(agent).unwrap();
                 this.install_agent_hooks(agent);
                 this.ensure_host_folder_trust(agent);
-            });
+            })
+        };
+        let mut binding = inst.agent_session_binding.clone();
+        for work in [false, true] {
+            launch(&mut inst);
             assert!(written(".example/settings.json"));
             assert!(written(".example.json"));
             assert_eq!(written("work/settings.json"), work);
@@ -1561,6 +1596,31 @@ mod tests {
             inst.agent_session_id = None;
             inst.agent_session_binding = None;
         }
+
+        // A recorded store keeps both, and an implicit default one keeps its trust in home.
+        for file in [".example.json", "work/settings.json", "work/.example.json"] {
+            std::fs::remove_file(tmp.path().join(file)).unwrap();
+        }
+        inst.agent_session_id = Some("sid".into());
+        for (store, trust) in [
+            (".example", ".example.json"),
+            ("recorded", "recorded/.example.json"),
+        ] {
+            let execution = binding.as_mut().unwrap().execution.as_mut().unwrap();
+            execution.stores = vec![tmp.path().join(store)];
+            execution.exported_default_store = Some(false);
+            inst.agent_session_binding = binding.clone();
+            launch(&mut inst);
+            assert!(written(&format!("{store}/settings.json")) && written(trust));
+            assert!(!written("work/settings.json") && !written("work/.example.json"));
+        }
+        assert!(!written(".example/.example.json"));
+
+        // Turning hooks off removes them from the store the agent reads.
+        crate::session::config::update_config(|config| config.session.agent_hooks = false).unwrap();
+        launch(&mut inst);
+        let recorded = std::fs::read_to_string(tmp.path().join("recorded/settings.json")).unwrap();
+        assert!(!recorded.contains("aoe-hooks"), "{recorded}");
     }
 
     /// #4159: an event can install both an identity extractor and a status
