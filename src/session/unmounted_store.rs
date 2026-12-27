@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use aoe_plugin_api::agent_integration::HomeSeed;
 
 use super::config::container_config::CONTAINER_HOME;
-use crate::containers::container_interface::VolumeMount;
+use crate::containers::container_interface::{InspectedContainer, VolumeMount};
 use crate::containers::DockerContainer;
 
 /// Bounds a script AoE runs in a container, so a wedged runtime cannot hold a launch.
@@ -59,6 +59,33 @@ pub(crate) fn find(container: &DockerContainer) -> Result<Option<UnmountedStore>
     let Some(inspected) = container.inspect()? else {
         return Ok(None);
     };
+    let Some(found) = dropped_store(&inspected) else {
+        return Ok(None);
+    };
+    if found.running {
+        // A runtime with the bug fixed mounts it after all.
+        let output = run_container_script(
+            container,
+            r#"while read -r _ _ _ _ path _; do if [ "$path" = "$1" ]; then echo mounted; fi; done < /proc/self/mountinfo && echo checked"#,
+            &[&found.store.container_path],
+        )?;
+        let answer = String::from_utf8_lossy(&output.stdout);
+        if answer.starts_with("mounted") {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            answer.trim() == "checked",
+            "{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    tracing::warn!(target: "containers.runtime", name = %container.name, store = %found.store.host_path,
+        "the agent store is not mounted; conversations are only on the container's disk");
+    Ok(Some(found))
+}
+
+/// The store Apple Container drops from these mounts, because a file in it is mounted too.
+fn dropped_store(inspected: &InspectedContainer) -> Option<UnmountedStore> {
     let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let home_files = [
         HomeSeed::ClaudeOnboarding,
@@ -71,36 +98,14 @@ pub(crate) fn find(container: &DockerContainer) -> Result<Option<UnmountedStore>
         .filter(|mount| home_files.contains(&mount.container_path))
         .filter_map(|file| Path::new(&file.host_path).parent().map(real))
         .collect();
-    let Some(store) = inspected
+    let store = inspected
         .bind_mounts
         .iter()
-        .find(|mount| folders.contains(&real(Path::new(&mount.host_path))))
-    else {
-        return Ok(None);
-    };
-    if inspected.running {
-        // A runtime with the bug fixed mounts it after all.
-        let output = run_container_script(
-            container,
-            r#"while read -r _ _ _ _ path _; do if [ "$path" = "$1" ]; then echo mounted; fi; done < /proc/self/mountinfo && echo checked"#,
-            &[&store.container_path],
-        )?;
-        let answer = String::from_utf8_lossy(&output.stdout);
-        if answer.starts_with("mounted") {
-            return Ok(None);
-        }
-        anyhow::ensure!(
-            answer.trim() == "checked",
-            "{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    tracing::warn!(target: "containers.runtime", name = %container.name, store = %store.host_path,
-        "the agent store is not mounted; conversations are only on the container's disk");
-    Ok(Some(UnmountedStore {
+        .find(|mount| folders.contains(&real(Path::new(&mount.host_path))))?;
+    Some(UnmountedStore {
         store: store.clone(),
         running: inspected.running,
-    }))
+    })
 }
 
 impl UnmountedStore {
@@ -116,8 +121,7 @@ impl UnmountedStore {
         mounted.to_path_buf()
     }
 
-    fn copy_command(&self, container: &DockerContainer, session_id: &str) -> String {
-        let name = &container.name;
+    fn copy_command(&self, name: &str, session_id: &str) -> String {
         let start = if self.running {
             String::new()
         } else {
@@ -140,7 +144,7 @@ impl UnmountedStore {
              To keep it, wait until the agent is idle and run the command below on your Mac while the container is \
              running (needs Apple Container 1.0.0 or newer). Then open this session's menu in the web dashboard and \
              choose More > Recreate container. The command: {}",
-            self.copy_command(container, session_id),
+            self.copy_command(&container.name, session_id),
         )
     }
 
@@ -157,7 +161,7 @@ impl UnmountedStore {
              the session during the copy. When {}/projects holds the conversation's .jsonl files, open this session's \
              menu in the web dashboard, choose More > Recreate container, and try again. If you do not need the \
              conversation, choose Recreate container without the copy.",
-            self.copy_command(container, session_id),
+            self.copy_command(&container.name, session_id),
             self.destination(session_id).display(),
         ))
     }
@@ -172,8 +176,7 @@ pub fn ensure_removable(
         Ok(None) => Ok(()),
         Ok(Some(found)) => Err(found.refusal(container, session_id)),
         Err(error) => {
-            tracing::warn!(target: "containers.runtime", name = %container.name, error = %format_args!("{error:#}"),
-                "could not check whether the agent store is mounted; keeping the container");
+            log_unchecked(&container.name, &error);
             Err(SandboxRefusal(
                 "AoE stopped here and deleted nothing. This needs a new sandbox container, but AoE could not check \
                  whether the session's conversation is also saved outside the current one. Check that Apple Container \
@@ -183,6 +186,65 @@ pub fn ensure_removable(
             ))
         }
     }
+}
+
+/// [`ensure_removable`] for the stopped container a session pinned, on the runtime it pinned,
+/// for an edit of a worktree that is no longer at `project_path`. The session cannot start
+/// there, so the way out is by hand.
+pub fn ensure_pinned_removable(
+    pin: &super::SandboxPin,
+    name: &str,
+    session_id: &str,
+    project_path: &str,
+) -> Result<(), SandboxRefusal> {
+    let find = || -> Result<Option<UnmountedStore>> {
+        if !pin.runtime.runtime().file_mount_drops_directory()
+            || !pin.runtime.container_exists(&pin.container_id)?
+        {
+            return Ok(None);
+        }
+        let inspected = pin.runtime.inspect_container(&pin.container_id)?;
+        Ok(inspected.as_ref().and_then(dropped_store))
+    };
+    let first = format!(
+        "move the worktree back to {project_path}, because the container cannot start without it. Then "
+    );
+    by_hand(find(), name, session_id, &first)
+}
+
+/// The refusal for a session that cannot use Recreate container; `first` comes before the copy.
+fn by_hand(
+    found: Result<Option<UnmountedStore>>,
+    name: &str,
+    session_id: &str,
+    first: &str,
+) -> Result<(), SandboxRefusal> {
+    let delete = format!("container delete --force {name}");
+    Err(SandboxRefusal(match found {
+        Ok(None) => return Ok(()),
+        Ok(Some(found)) => format!(
+            "AoE stopped here and deleted nothing. This removes the session's old sandbox container, but the \
+             conversation is saved only inside it, because Apple Container did not connect the folder AoE keeps it \
+             in. To keep the conversation, {first}run this on your Mac (needs Apple Container 1.0.0 or newer): {} . \
+             When {}/projects holds the conversation's .jsonl files, run `{delete}` and try again. If you do not need \
+             the conversation, run only `{delete}` and try again.",
+            found.copy_command(name, session_id),
+            found.destination(session_id).display(),
+        ),
+        Err(error) => {
+            log_unchecked(name, &error);
+            format!(
+                "AoE stopped here and deleted nothing. This removes the session's old sandbox container, but AoE \
+                 could not check whether the conversation is also saved outside it. Check that Apple Container is \
+                 running, then try again. If you do not need the conversation, run `{delete}` and try again."
+            )
+        }
+    }))
+}
+
+fn log_unchecked(name: &str, error: &anyhow::Error) {
+    tracing::warn!(target: "containers.runtime", %name, error = %format_args!("{error:#}"),
+        "could not check whether the agent store is mounted; keeping the container");
 }
 
 /// [`ensure_removable`] for a launch that must not go on in the old container. A kept one is

@@ -504,7 +504,15 @@ impl ContainerRuntime {
 
     /// Read actual runtime configuration, not desired create arguments.
     pub(crate) fn inspect_container(&self, name_or_id: &str) -> Result<Option<InspectedContainer>> {
-        let mut command = self.base.command();
+        self.inspect_container_with_command(name_or_id, || self.base.command())
+    }
+
+    pub(super) fn inspect_container_with_command(
+        &self,
+        name_or_id: &str,
+        new_command: impl Fn() -> std::process::Command,
+    ) -> Result<Option<InspectedContainer>> {
+        let mut command = new_command();
         match self.kind {
             RuntimeKind::Docker | RuntimeKind::Podman => {
                 command.args(["container", "inspect", name_or_id]);
@@ -527,7 +535,7 @@ impl ContainerRuntime {
         };
         if matches!(self.kind, RuntimeKind::Docker | RuntimeKind::Podman) {
             Self::resolve_docker_volume_mounts(&mut inspected, |name| {
-                let mut command = self.base.command();
+                let mut command = new_command();
                 command.args(["volume", "inspect", name]);
                 let output = self.base.probe_output(&mut command)?;
                 if !output.status.success() {

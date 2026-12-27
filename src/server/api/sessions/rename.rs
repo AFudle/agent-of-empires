@@ -379,12 +379,23 @@ fn release_recovered_sandbox(row: &Instance, discard: bool) -> anyhow::Result<bo
                         });
                 anyhow::ensure!(same_endpoint, RecoveredSandboxUnverified);
             }
-            pin.runtime
-                .release_stopped_slot(&container.name, id, discard)
-                .map_err(|error| {
-                    tracing::warn!(target: "containers.runtime", session = %row.id, %error, "could not release recovered worktree sandbox");
-                    RenameRefusal::ContainerHoldsWorktree.into()
-                })
+            let release = |discard| {
+                pin.runtime
+                    .release_stopped_slot(&container.name, id, discard)
+                    .map_err(|error| {
+                        tracing::warn!(target: "containers.runtime", session = %row.id, %error, "could not release recovered worktree sandbox");
+                        anyhow::Error::from(RenameRefusal::ContainerHoldsWorktree)
+                    })
+            };
+            release(false)?;
+            crate::session::unmounted_store::ensure_pinned_removable(
+                pin,
+                &container.name,
+                &row.id,
+                &row.project_path,
+            )
+            .map_err(RenameRefusal::from)?;
+            Ok(discard && release(true)?)
         }
         (None, None) => Ok(false),
         _ => Err(RecoveredSandboxUnverified.into()),
@@ -901,8 +912,9 @@ async fn edit_session(
                 check_explicit_branch_claims(native.storage(), &before, current_path, edit)?;
             }
         }
-        // Before the worker stops: the edit removes the container.
-        if moves_workspace && before.is_sandboxed() {
+        // Before the worker stops: the edit removes the container. `release_recovered_sandbox`
+        // asks the runtime a recovered session pinned.
+        if recovered.is_none() && moves_workspace && before.is_sandboxed() {
             let container = crate::containers::DockerContainer::from_session_id(&before.id);
             crate::session::unmounted_store::ensure_removable(&container, &before.id)
                 .map_err(RenameRefusal::from)?;

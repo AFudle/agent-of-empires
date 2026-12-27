@@ -2319,7 +2319,9 @@ pub(crate) fn reset_sandbox_container(
         return Ok(());
     }
 
-    match crate::containers::DockerContainer::from_session_id(session_id).discard() {
+    let container = crate::containers::DockerContainer::from_session_id(session_id);
+    super::unmounted_store::ensure_removable(&container, session_id)?;
+    match container.discard() {
         crate::containers::Teardown::Removed => tracing::info!(
             target: "containers.runtime",
             session = %session_id,
