@@ -683,6 +683,13 @@ pub fn begin_operation() -> Result<Arc<StorageFlock>> {
     Ok(lock)
 }
 
+/// [`begin_operation`] for async callers: its retry and recovery block the thread.
+pub async fn begin_operation_async() -> Result<Arc<StorageFlock>> {
+    tokio::task::spawn_blocking(begin_operation)
+        .await
+        .context("plugin operation admission failed")?
+}
+
 pub fn set_enabled(plugin_id: &str, enabled: bool) -> Result<()> {
     let _operation = begin_operation()?;
     let registry = super::reload_registry();
@@ -1332,7 +1339,7 @@ pub async fn install_bundle_plugin(
     dev: bool,
     log: OperationLog,
 ) -> Result<InstallReport> {
-    let operation = begin_operation()?;
+    let operation = begin_operation_async().await?;
     let prepared = prepare_install(input, dev, Some(operation.clone())).await?;
     if let Err(error) = approve_bundle_candidate(&prepared, &approval) {
         prepared.fetched.cleanup().await?;
@@ -1357,7 +1364,7 @@ pub async fn install_bundle_plugin(
 }
 
 pub async fn install(input: &str, assume_yes: bool, dev: bool) -> Result<InstallReport> {
-    let operation = begin_operation()?;
+    let operation = begin_operation_async().await?;
     let prepared = prepare_install(input, dev, Some(operation.clone())).await?;
     eprintln!("{}", prepared.notice);
     let approval = (|| -> Result<()> {
@@ -1411,7 +1418,7 @@ pub async fn install(input: &str, assume_yes: bool, dev: bool) -> Result<Install
 }
 
 pub async fn preview_install(input: &str, dev: bool) -> Result<InstallConsent> {
-    let operation = begin_operation()?;
+    let operation = begin_operation_async().await?;
     let p = prepare_install(input, dev, Some(operation)).await?;
     let consent = InstallConsent {
         id: p.id.clone(),
@@ -1440,7 +1447,7 @@ pub async fn apply_install(
     dev: bool,
     log: OperationLog,
 ) -> Result<InstallReport> {
-    let operation = begin_operation()?;
+    let operation = begin_operation_async().await?;
     let prepared = prepare_install(input, dev, Some(operation.clone())).await?;
     if prepared.fingerprint != expected_fingerprint {
         prepared.fetched.cleanup().await?;
@@ -1964,7 +1971,7 @@ fn apply_prepared(
 }
 
 async fn update_with_consent(id: &str, mode: ConsentMode) -> Result<UpdateOutcome> {
-    let operation = begin_operation()?;
+    let operation = begin_operation_async().await?;
     let prepared = prepare_update(id, true, Some(operation.clone())).await?;
     if mode != ConsentMode::CleanOnlyNonInteractive {
         eprintln!("{}", prepared.notice);
@@ -2119,7 +2126,7 @@ async fn changelog_of(p: &Prepared) -> UpdateChangelog {
 }
 
 pub async fn preview_update(id: &str, allow_local_source: bool) -> Result<UpdatePreview> {
-    let operation = begin_operation()?;
+    let operation = begin_operation_async().await?;
     let prepared = prepare_update(id, allow_local_source, Some(operation)).await?;
     let preview = if prepared.prior_fingerprint.as_ref() == Some(&prepared.fingerprint)
         && prepared.installed_matches_source
@@ -2160,7 +2167,7 @@ pub async fn apply_update(
     allow_local_source: bool,
     log: OperationLog,
 ) -> Result<InstallReport> {
-    let operation = begin_operation()?;
+    let operation = begin_operation_async().await?;
     let prepared = prepare_update(id, allow_local_source, Some(operation.clone())).await?;
     match &expected_fingerprint {
         Some(expected) if *expected != prepared.fingerprint => {
