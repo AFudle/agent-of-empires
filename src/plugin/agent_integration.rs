@@ -185,7 +185,7 @@ const OWN_STORE_API: u32 = 75;
 
 /// Whether `entry` may declare its `store`: on a plugin's own tool, or on a
 /// reserved-namespace takeover of a bundled tool when it equals the fallback's.
-fn store_allowed(
+pub(crate) fn store_allowed(
     manifest: &aoe_plugin_api::PluginManifest,
     entry: &AgentIntegrationContribution,
 ) -> bool {

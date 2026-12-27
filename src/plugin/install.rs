@@ -1366,7 +1366,7 @@ pub async fn install(input: &str, assume_yes: bool, dev: bool) -> Result<Install
                 &prepared.capabilities,
                 &prepared.fetched.manifest.ui,
                 build,
-                &prepared.fetched.manifest.agent_integrations,
+                &applied_integrations(&prepared.fetched.manifest),
             )?
         };
         if !granted {
@@ -1505,6 +1505,25 @@ struct Prepared {
     stays_active_if_declined: bool,
 }
 
+/// `integration` without a store that no launch applies, as every consent prompt lists it.
+fn applied_integration(
+    manifest: &PluginManifest,
+    integration: &AgentIntegrationContribution,
+) -> AgentIntegrationContribution {
+    let mut out = integration.clone();
+    if !super::agent_integration::applies_store(manifest, integration) {
+        out.store = None;
+    }
+    out
+}
+
+fn applied_integrations(manifest: &PluginManifest) -> Vec<AgentIntegrationContribution> {
+    let entries = manifest.agent_integrations.iter();
+    entries
+        .map(|entry| applied_integration(manifest, entry))
+        .collect()
+}
+
 /// The consent structures serialize to the CLI/TUI/web disclosures, so their
 /// agent commands carry the display-escaped form rather than the raw bytes.
 /// The runnable command in the manifest is never altered.
@@ -1514,15 +1533,12 @@ fn disclosure_integrations(manifest: &PluginManifest) -> Vec<AgentIntegrationCon
         .agent_integrations
         .iter()
         .map(|integration| {
-            let mut out = integration.clone();
+            let mut out = applied_integration(manifest, integration);
             if let Some(command) = &out.command {
                 out.command = Some(super::agent_integration::display_command(command));
             }
             if !super::agent_integration::applies_sandbox_mounts(plugin_id, integration) {
                 out.sandbox_mounts.clear();
-            }
-            if !super::agent_integration::applies_store(manifest, integration) {
-                out.store = None;
             }
             if let Some(acp) = &mut out.acp {
                 if acp.env == AcpEnv::default()
@@ -1603,6 +1619,15 @@ pub(super) fn installed_manifest(id: &str) -> Option<(PluginManifest, String)> {
     Some((manifest, hash))
 }
 
+/// Whether an update turns on a declaration the host refused for its store: raising
+/// `api_version` alone does that, with every entry unchanged.
+fn store_newly_allowed(previous: &PluginManifest, current: &PluginManifest) -> bool {
+    use super::agent_integration::store_allowed;
+    current.agent_integrations.iter().any(|entry| {
+        entry.store.is_some() && store_allowed(current, entry) && !store_allowed(previous, entry)
+    })
+}
+
 fn agent_integrations_changed(
     previous: Option<&[AgentIntegrationContribution]>,
     current: &[AgentIntegrationContribution],
@@ -1674,14 +1699,14 @@ async fn prepare_update(
             && installed
                 .as_ref()
                 .is_some_and(|(_, hash)| hash == &manifest_hash);
-        let previous_agent_integrations = installed
+        let previous_manifest = installed
             .as_ref()
             .filter(|(_, hash)| {
                 prior_grant
                     .as_ref()
                     .is_some_and(|grant| &grant.manifest_hash == hash)
             })
-            .map(|(manifest, _)| manifest.agent_integrations.as_slice());
+            .map(|(manifest, _)| manifest);
         let stays_active_if_declined = grant_valid
             && plugin_config.enabled
             && super::registry()
@@ -1773,9 +1798,11 @@ async fn prepare_update(
             .is_some_and(|g| g.adapter_digests != adapter_digests);
         let agents_changed = adapters_changed
             || agent_integrations_changed(
-                previous_agent_integrations,
+                previous_manifest.map(|manifest| manifest.agent_integrations.as_slice()),
                 &fetched.manifest.agent_integrations,
-            );
+            )
+            || previous_manifest
+                .is_some_and(|previous| store_newly_allowed(previous, &fetched.manifest));
         let new_is_release_binary = matches!(
             fetched.manifest.runtime,
             Some(RuntimeSpec::ReleaseBinary { .. })
@@ -1976,7 +2003,7 @@ async fn update_with_consent(id: &str, mode: ConsentMode) -> Result<UpdateOutcom
                     &prepared.capabilities,
                     &prepared.fetched.manifest.ui,
                     build_steps(&prepared.fetched.manifest),
-                    &prepared.fetched.manifest.agent_integrations,
+                    &applied_integrations(&prepared.fetched.manifest),
                 )?
             {
                 Some(CapabilityGrant {
@@ -5450,6 +5477,42 @@ primitive_schema_version = 3
             .await
             .unwrap_err();
         assert!(error.to_string().contains("changed since it was shown"));
+    }
+
+    /// The host refuses an own tool's store below API 75, so raising only the version turns
+    /// it on.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial]
+    async fn an_api_version_bump_that_turns_on_a_store_asks_again() {
+        let _reload = super::super::ReloadRegistryOnDrop;
+        let _home = isolate_app_dir();
+        let source = tempfile::tempdir().unwrap();
+        let input = source.path().to_str().unwrap().to_owned();
+        let write = |api: u32| {
+            let manifest = format!(
+                "id = \"acme.store\"\nname = \"Store\"\nversion = \"1.0.{api}\"\napi_version = {api}\n\
+                 [[agent_integrations]]\ntool = \"example\"\ncommand = \"example\"\n\
+                 [agent_integrations.store]\nconfig_dir_env = \"EXAMPLE_HOME\"\n\
+                 default_dir = \".example\"\n"
+            );
+            std::fs::write(source.path().join("aoe-plugin.toml"), manifest).unwrap();
+        };
+        write(73);
+        let consent = preview_install(&input, false).await.unwrap();
+        apply_install(&input, &consent.fingerprint, false, OperationLog::Inherit)
+            .await
+            .unwrap();
+        write(74);
+        assert!(matches!(
+            preview_update("acme.store", true).await.unwrap(),
+            UpdatePreview::SafeUpdate { .. }
+        ));
+        write(75);
+        assert!(matches!(
+            preview_update("acme.store", true).await.unwrap(),
+            UpdatePreview::ConsentRequired { .. }
+        ));
     }
 
     #[test]
