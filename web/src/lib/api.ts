@@ -2341,10 +2341,21 @@ export async function switchAcpAgent(
   const body: { target: string; model?: string; reason?: string } = { target };
   if (model) body.model = model;
   if (reason) body.reason = reason;
-  return fetchJson<SwitchAgentResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/acp/switch-agent`,
-    jsonInit("POST", body),
-  );
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/acp/switch-agent`, jsonInit("POST", body));
+  const text = await res.text();
+  if (!res.ok) throw new Error(refusalMessage(text, res.status));
+  return text ? (JSON.parse(text) as SwitchAgentResponse) : null;
+}
+
+/** A refused switch's reason: `message` of a structured refusal, else the plain body. */
+function refusalMessage(body: string, status: number): string {
+  let message: string | undefined;
+  try {
+    message = stringField(JSON.parse(body) as Payload, "message");
+  } catch {
+    message = undefined;
+  }
+  return message || body.slice(0, 200) || `request failed (${status})`;
 }
 
 export interface SwitchProviderResponse {
@@ -2367,16 +2378,7 @@ export async function switchAcpProvider(sessionId: string, provider: string): Pr
     jsonInit("POST", { provider }),
   );
   const body = await res.text();
-  if (!res.ok) {
-    // Structured refusals carry `message`; the respawn failures are plain text.
-    let message: string | undefined;
-    try {
-      message = stringField(JSON.parse(body) as Payload, "message");
-    } catch {
-      message = undefined;
-    }
-    throw new Error(message || body.slice(0, 200) || `request failed (${res.status})`);
-  }
+  if (!res.ok) throw new Error(refusalMessage(body, res.status));
   return JSON.parse(body) as SwitchProviderResponse;
 }
 

@@ -1354,6 +1354,54 @@ async fn running_launch(state: &AppState, id: &str) -> Option<Launched> {
     state.acp_supervisor.pinned(id).await?.execution.launched
 }
 
+/// What a switch of `instance` to `target` launches, and the label and command of an adapter
+/// it would not find. Never stricter than the launch: a sandboxed Session's adapter is the
+/// container's. Reads configuration, so call it off the runtime.
+fn switch_launch(
+    registry: &crate::acp::AgentRegistry,
+    instance: &crate::session::Instance,
+    target: &str,
+) -> (Launched, Option<(String, String)>) {
+    let config = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
+        &instance.source_profile,
+        instance.repo_config_path(),
+    );
+    let launches = Launched::of(registry, &config.session, target);
+    // A spec that doesn't resolve is left for the launch to report.
+    let Ok(Some(resolved)) = registry.resolve_spec(target, &config.session) else {
+        return (launches, None);
+    };
+    if instance.is_sandboxed() {
+        return (launches, None);
+    }
+    let mut spec = resolved.spec;
+    if let Some(command) =
+        crate::acp::supervisor::command_override_for_spawn(&instance.tool, &instance.command)
+    {
+        if crate::acp::supervisor::apply_agent_command_override(
+            target,
+            resolved.from_registry,
+            &command,
+            &mut spec,
+        )
+        .is_err()
+        {
+            return (launches, None);
+        }
+    }
+    // A plugin takeover whose proxy fails can still boot the bundled adapter.
+    let bundled = resolved.proxy.and_then(|proxy| proxy.bundled);
+    let project = std::path::Path::new(&instance.project_path);
+    let reachable = std::iter::once(&spec).chain(&bundled).any(|spec| {
+        crate::session::builder::structured::adapter_reachable(spec, Some(project), &config)
+    });
+    let missing = (!reachable).then(|| {
+        let label = registry.display_name(target, &config.session).into_owned();
+        (label, spec.command.clone())
+    });
+    (launches, missing)
+}
+
 /// Validate a switch target before the current worker is torn down, returning
 /// the agent the session is switching away from.
 async fn check_switch_target(
@@ -1385,25 +1433,46 @@ async fn check_switch_target(
     }
     let from_agent = pick_agent(state, instance, instance.agent_name.as_deref()).await;
     // A live worker may run something other than what its stored name launches now.
-    let already_runs = from_agent == target
-        && match running_launch(state, &instance.id).await {
-            Some(running) => {
-                let registry = state.acp_supervisor.registry_snapshot().await;
-                let target = target.to_string();
-                blocking_on_instance_session(instance, move |session| {
-                    Launched::of(&registry, &session, &target) == running
-                })
-                .await
-                .unwrap_or(true)
-            }
-            None => true,
-        };
-    if already_runs {
+    let running = if from_agent == target {
+        running_launch(state, &instance.id).await
+    } else {
+        None
+    };
+    let registry = state.acp_supervisor.registry_snapshot().await;
+    let (probe, name) = (instance.clone(), target.to_string());
+    let (launches, missing) =
+        tokio::task::spawn_blocking(move || switch_launch(&registry, &probe, &name))
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("switch check task failed: {error}"),
+                )
+                    .into_response()
+            })?;
+    if from_agent == target && running.is_none_or(|running| running == launches) {
         return Err((
             StatusCode::BAD_REQUEST,
             format!("session is already using {target}"),
         )
             .into_response());
+    }
+    if let Some((label, command)) = missing {
+        tracing::warn!(
+            target: "acp.switch",
+            session = %instance.id,
+            to = %target,
+            %command,
+            "refusing agent switch: no adapter to launch"
+        );
+        return Err(super::super::api_error(
+            StatusCode::BAD_REQUEST,
+            "acp_adapter_missing",
+            format!(
+                "{label} can't start for this Session, so the Session was not switched. \
+                 Check that {label} is installed, then try again, or pick another Agent."
+            ),
+        ));
     }
     Ok(from_agent)
 }
@@ -3223,6 +3292,42 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
+    async fn switch_rejects_a_missing_adapter_without_stopping_the_worker() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        crate::session::config::update_config(|config| {
+            let command = "/nonexistent/ghost-acp".to_string();
+            config.session.agent_acp_cmd.insert("ghost".into(), command);
+        })
+        .unwrap();
+        let mut instance = crate::session::Instance::new("switch-missing", "/tmp/aoe-missing");
+        instance.view = crate::session::View::Structured;
+        instance.source_profile = "default".into();
+        let id = instance.id.clone();
+        crate::server::test_support::seed_instances_on_disk_for_test(
+            "default",
+            vec![instance.clone()],
+        );
+        let state = crate::server::test_support::build_test_app_state(vec![instance]);
+        state.acp_supervisor.test_insert_worker(&id).await;
+        let request = SwitchAgentRequest {
+            target: "ghost".into(),
+            model: None,
+            reason: None,
+        };
+        let response = switch_acp_agent(State(state.clone()), Path(id.clone()), Ok(Json(request)))
+            .await
+            .into_response();
+        assert!(state.acp_supervisor.is_running(&id).await);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"], "acp_adapter_missing");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
     async fn restart_keeps_the_worker_when_sandbox_required_turns_on_while_it_waits() {
         let _home = crate::session::test_support::isolate_app_dir();
         let mut instance = crate::session::Instance::new("restart-required", "/tmp/aoe-required");
@@ -3744,6 +3849,11 @@ mod tests {
         use crate::server::test_support as support;
         let profile = "default";
         let _tmp = crate::session::test_support::isolate_app_dir();
+        // Any `before_session` hook lets the switch pass without a host `codex-acp`.
+        crate::session::config::update_config(|c| {
+            c.host_hooks.before_session = vec!["true".into()];
+        })
+        .unwrap();
         let project = tempfile::tempdir().unwrap();
         let mut inst = crate::session::Instance::new("claude", project.path().to_str().unwrap());
         inst.view = crate::session::View::Structured;
