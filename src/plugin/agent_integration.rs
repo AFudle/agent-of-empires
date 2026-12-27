@@ -185,7 +185,7 @@ const OWN_STORE_API: u32 = 75;
 
 /// The variables core routes a native agent's store or hooks by. Another tool sharing one would
 /// keep its conversations and hooks in that agent's directory.
-const NATIVE_STORE_VARIABLES: [&str; 18] = [
+const NATIVE_STORE_VARIABLES: [&str; 27] = [
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "CODEX_SQLITE_HOME",
@@ -195,15 +195,24 @@ const NATIVE_STORE_VARIABLES: [&str; 18] = [
     "GEMINI_CLI_HOME",
     "GEMINI_CONFIG_DIR",
     "HERMES_HOME",
+    "HERMES_MANAGED_DIR",
     "KIMI_CODE_HOME",
     "KIMI_SHARE_DIR",
     "KIRO_CONFIG_DIR",
     "OPENCODE_CONFIG_DIR",
     "PI_CODING_AGENT_DIR",
     "PI_CODING_AGENT_SESSION_DIR",
+    "PI_CONFIG_DIR",
     "PRIME_AGENT_CODING_AGENT_DIR",
+    "PRIME_AGENT_CODING_AGENT_SESSION_DIR",
+    "PRIME_AGENT_SESSION_DIR",
     "QWEN_CONFIG_DIR",
+    "SAVE_DIR",
     "VIBE_HOME",
+    "VIBE_SESSION_LOGGING__SAVE_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
 ];
 
 /// Whether `entry` may declare its `store`: on a plugin's own tool under its own variable, or
@@ -6660,6 +6669,7 @@ switches = ["--verbose", "--session"]
                 ".example",
                 false,
             ),
+            (75, "example", "acme.x", "PI_CONFIG_DIR", ".example", false),
         ] {
             let manifest = format!(
                 "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n",
