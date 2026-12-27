@@ -104,6 +104,12 @@ impl NativeSessionStore {
         .await?
     }
 
+    pub(crate) fn publish_sandbox_store_notice(&self, id: &str, description: String) {
+        self.state
+            .acp_supervisor
+            .publish_sandbox_store_notice(id, description);
+    }
+
     fn validate_launch_identity(&self, rows: &[Instance]) -> Result<()> {
         let Some((id, title, generation, provider)) = &self.launch_identity else {
             return Ok(());

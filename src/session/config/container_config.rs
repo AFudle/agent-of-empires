@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 
+use crate::containers::container_interface::{dropped_directory_mounts, ContainerLink};
 use crate::containers::{ContainerConfig, EnvEntry, NamedVolumeMount, RunPolicy, VolumeMount};
 use crate::git::GitWorktree;
 use crate::session::config::{SharedCredentialMode, VolumeIgnoresStrategy};
@@ -3748,6 +3749,9 @@ pub(crate) fn build_container_config(
     let mut active_sandbox_config: Option<(&AgentConfigMount, PathBuf)> = None;
     let auto_propagate = launch_config.global.skills.auto_propagate;
     let mut shared_credential_mounts = Vec::new();
+    let file_mount_drops_directory =
+        crate::containers::get_container_runtime().file_mount_drops_directory();
+    let mut home_links = Vec::new();
     let mut identity_publisher_installed = false;
     let mut identity_publisher_path: Option<(PathBuf, String)> = None;
     let mut identity_output_path: Option<(PathBuf, String)> = None;
@@ -3821,7 +3825,7 @@ pub(crate) fn build_container_config(
         }
         volumes.push(VolumeMount {
             host_path: sandbox_dir.to_string_lossy().to_string(),
-            container_path,
+            container_path: container_path.clone(),
             read_only: false,
         });
 
@@ -3831,10 +3835,18 @@ pub(crate) fn build_container_config(
                 if !home_seed_mountable(&store, filename)? {
                     continue;
                 }
+                let home_path = format!("{CONTAINER_HOME}/{filename}");
+                if file_mount_drops_directory {
+                    home_links.push(ContainerLink {
+                        path: home_path,
+                        target: format!("{container_path}/{filename}"),
+                    });
+                    continue;
+                }
                 let file_path = sandbox_dir.join(filename);
                 volumes.push(VolumeMount {
                     host_path: file_path.to_string_lossy().to_string(),
-                    container_path: format!("{}/{}", CONTAINER_HOME, filename),
+                    container_path: home_path,
                     read_only: false,
                 });
             }
@@ -4236,6 +4248,15 @@ pub(crate) fn build_container_config(
         }
     }
     deduped.reverse();
+    // An extra volume at the same path wins, as it does over a mount.
+    home_links.retain(|link: &ContainerLink| !seen.contains(&link.path));
+    if file_mount_drops_directory {
+        for (directory, file) in dropped_directory_mounts(&deduped) {
+            tracing::warn!(target: "session.profile",
+                "Apple Container will not mount {} at {}, because {} from the same folder is mounted as a file",
+                directory.host_path, directory.container_path, file.host_path);
+        }
+    }
 
     if plugin_sidecar_publisher {
         let candidate = ContainerConfig {
@@ -4271,6 +4292,7 @@ pub(crate) fn build_container_config(
     Ok(ContainerConfig {
         working_dir: workspace_path,
         volumes: deduped,
+        home_links,
         anonymous_volumes,
         named_ignore_volumes,
         named_ignore_volumes_authoritative,
@@ -7463,6 +7485,7 @@ sandbox = "SANDBOX"
     #[test]
     #[serial_test::serial]
     fn every_sandboxable_agent_mounts_its_own_content_root() {
+        use crate::session::ContainerRuntimeName;
         let (_hg, _, _tmp_base) = BaseGuard::ready();
         let home = TempDir::new().unwrap();
         let _home_guard = crate::session::test_support::isolate_home(home.path());
@@ -7481,43 +7504,72 @@ sandbox = "SANDBOX"
             container_workdir: None,
             workspace_root_identity: None,
         };
-        for agent in crate::agents::native_agents().filter(|agent| !agent.host_only) {
-            let mounts: Vec<_> = agent_config_mounts()
-                .iter()
-                .filter(|mount| mount.tool_name == agent.name)
-                .collect();
-            assert!(
-                !mounts.is_empty(),
-                "{} has no private content mount",
-                agent.name
-            );
-            let id = format!("{}-content-mount-test", agent.name);
-            let config = build_container_config(
-                project.path().to_str().unwrap(),
-                &sandbox_info,
-                ContainerAgentSelection::new(agent.name, None),
-                SandboxYolo::default(),
-                &id,
-                None,
-                "",
-            )
+        for runtime in [
+            ContainerRuntimeName::Docker,
+            ContainerRuntimeName::AppleContainer,
+        ] {
+            crate::session::config::update_config(|config| {
+                config.sandbox.container_runtime = runtime;
+            })
             .unwrap();
-            for mount in mounts {
-                let source = sandbox_dir_for(mount, home.path(), Some(&id)).unwrap();
-                let target = if agent.name == "codex" {
-                    Path::new("/root/.codex").join(&id)
-                } else {
-                    Path::new("/root").join(&mount.container_suffix)
-                };
+            for agent in crate::agents::native_agents().filter(|agent| !agent.host_only) {
+                let mounts: Vec<_> = agent_config_mounts()
+                    .iter()
+                    .filter(|mount| mount.tool_name == agent.name)
+                    .collect();
                 assert!(
-                    config.volumes.iter().any(|volume| {
-                        Path::new(&volume.host_path) == source
-                            && Path::new(&volume.container_path) == target
-                    }),
-                    "{} omitted private mount {}",
-                    agent.name,
-                    mount.container_suffix
+                    !mounts.is_empty(),
+                    "{} has no private content mount",
+                    agent.name
                 );
+                let id = format!("{}-content-mount-test-{runtime:?}", agent.name);
+                let config = build_container_config(
+                    project.path().to_str().unwrap(),
+                    &sandbox_info,
+                    ContainerAgentSelection::new(agent.name, None),
+                    SandboxYolo::default(),
+                    &id,
+                    None,
+                    "",
+                )
+                .unwrap();
+                let seeds: Vec<_> = mounts
+                    .iter()
+                    .flat_map(|mount| &mount.home_seed_files)
+                    .map(|(name, _)| format!("/root/{name}"))
+                    .collect();
+                if runtime == ContainerRuntimeName::AppleContainer {
+                    let dropped = dropped_directory_mounts(&config.volumes);
+                    assert!(dropped.is_empty(), "{}: {dropped:?}", agent.name);
+                    let linked: Vec<_> = config.home_links.iter().map(|l| &l.path).collect();
+                    assert_eq!(linked, seeds.iter().collect::<Vec<_>>(), "{}", agent.name);
+                } else {
+                    assert!(config.home_links.is_empty());
+                    for seed in &seeds {
+                        assert!(
+                            config.volumes.iter().any(|v| &v.container_path == seed),
+                            "{} omitted {seed}",
+                            agent.name
+                        );
+                    }
+                }
+                for mount in mounts {
+                    let source = sandbox_dir_for(mount, home.path(), Some(&id)).unwrap();
+                    let target = if agent.name == "codex" {
+                        Path::new("/root/.codex").join(&id)
+                    } else {
+                        Path::new("/root").join(&mount.container_suffix)
+                    };
+                    assert!(
+                        config.volumes.iter().any(|volume| {
+                            Path::new(&volume.host_path) == source
+                                && Path::new(&volume.container_path) == target
+                        }),
+                        "{} omitted private mount {}",
+                        agent.name,
+                        mount.container_suffix
+                    );
+                }
             }
         }
     }

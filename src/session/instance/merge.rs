@@ -86,6 +86,7 @@ impl Instance {
         self.recovered_fork_child = prior.recovered_fork_child;
         self.pending_host_env = prior.pending_host_env;
         self.launch_admission = prior.launch_admission;
+        self.sandbox_notice = prior.sandbox_notice;
         self.before_start_minted_for_launch = prior.before_start_minted_for_launch;
         self.pi_extension_launched = prior.pi_extension_launched;
         self.identity_publisher_launched = prior.identity_publisher_launched;

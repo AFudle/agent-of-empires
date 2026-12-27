@@ -85,6 +85,88 @@ fn identity_publisher_mount_matches(
     Ok(container.mount_fingerprint_matches(config)? == Some(true))
 }
 
+/// Make `config.home_links` in the container. A new container's image may ship the file, so
+/// its links replace whatever is there; a reused one keeps what it has, be it a mount or a
+/// file the agent put in the link's place.
+fn link_home_files(
+    container: &containers::DockerContainer,
+    config: &crate::containers::ContainerConfig,
+    created: bool,
+) -> Result<()> {
+    if config.home_links.is_empty() {
+        return Ok(());
+    }
+    let test = if created {
+        ""
+    } else {
+        r#"[ -e "$2" ] || [ -L "$2" ] || "#
+    };
+    let script =
+        format!(r#"while [ $# -gt 1 ]; do {test}ln -sfn "$1" "$2" || exit 1; shift 2; done"#);
+    let mut command = vec!["/bin/sh", "-c", script.as_str(), "sh"];
+    for link in &config.home_links {
+        command.extend([link.target.as_str(), link.path.as_str()]);
+    }
+    let output = container.exec(&command)?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+/// What to tell the user when `container` predates [`link_home_files`] and so runs without its
+/// agent store: its conversations are on the container's own disk only.
+fn unmounted_store_notice(
+    container: &containers::DockerContainer,
+    config: &crate::containers::ContainerConfig,
+) -> Option<String> {
+    use crate::containers::container_interface::dropped_directory_mounts;
+    if config.home_links.is_empty() {
+        return None;
+    }
+    let inspected = container
+        .inspect()
+        .inspect_err(|error| {
+            tracing::warn!(target: "containers.runtime", name = %container.name, %error,
+                "could not check whether the agent store is mounted");
+        })
+        .ok()??;
+    let (store, _) = dropped_directory_mounts(&inspected.bind_mounts)
+        .into_iter()
+        .find(|(_, file)| {
+            config
+                .home_links
+                .iter()
+                .any(|link| link.path == file.container_path)
+        })?;
+    // A runtime with the bug fixed mounts it after all.
+    let mounted = container.exec(&[
+        "/bin/sh",
+        "-c",
+        r#"while read -r _ _ _ _ path _; do [ "$path" = "$1" ] && echo mounted; done < /proc/self/mountinfo; echo checked"#,
+        "sh",
+        &store.container_path,
+    ]);
+    match mounted {
+        Ok(output) if String::from_utf8_lossy(&output.stdout).trim() == "checked" => {}
+        _ => return None,
+    }
+    tracing::warn!(target: "containers.runtime", name = %container.name, store = %store.host_path,
+        "the agent store is not mounted; conversations are only on the container's disk");
+    Some(format!(
+        "This session's conversation is saved only inside its sandbox container, because Apple Container \
+         did not connect the folder AoE keeps it in. Removing or recreating the container deletes the conversation. \
+         To keep it, wait until the agent is idle, then run this on your Mac while the container is running \
+         (needs Apple Container 1.0.0 or newer): container cp {}:{}/projects {} \
+         After that, use Recreate container on this session.",
+        container.name,
+        store.container_path,
+        crate::session::environment::shell_escape(&store.host_path),
+    ))
+}
+
 /// How long a resolved `host_hooks.before_start` environment stays good for the next
 /// container come-up. A session held longer re-runs the hook, so it never starts on a stale
 /// minted token.
@@ -465,6 +547,9 @@ impl Instance {
             identity_publisher_mount_matches(container, config)?,
             || hook_runtime_available(container),
         );
+        link_home_files(container, config, false)
+            .context("could not link the agent's settings into the sandbox")?;
+        self.sandbox_notice = unmounted_store_notice(container, config);
         self.refresh_container_id(container)?;
         let id = self
             .sandbox_info
@@ -844,6 +929,19 @@ impl Instance {
         let root_before = Self::open_workspace_root(&config);
         config.workspace_root_identity = root_before.as_ref().map(|(_, identity)| *identity);
         let (container_id, created) = container.create(&config)?;
+        self.sandbox_notice = None;
+        if let Err(error) = link_home_files(&container, &config, created) {
+            // Kept, the next launch would reuse it without the agent's settings.
+            if created {
+                if let Err(cleanup) = container.remove_created(&container_id) {
+                    anyhow::bail!("The sandbox could not be set up: {error:#}. Its container {container_id} could not be removed either: {cleanup}");
+                }
+            }
+            anyhow::bail!(
+                "The sandbox could not be set up, so the agent was not started. Start the session again. \
+                 If this repeats, check that the sandbox image has `ln` and lets its user write to /root. Details: {error:#}"
+            );
+        }
         // A timed-out create can return a container already there, built from
         // another config: its label, not this config's identity, describes it.
         if !created {

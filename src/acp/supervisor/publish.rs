@@ -130,6 +130,18 @@ impl<S: BroadcastSink> Supervisor<S> {
         );
     }
 
+    pub fn publish_sandbox_store_notice(&self, session_id: &str, description: String) {
+        self.publish_next(
+            session_id,
+            &Event::SessionNotice {
+                severity: "warning".into(),
+                title: "Conversation saved only inside the sandbox".into(),
+                description: Some(description),
+                key: Some(crate::acp::state::SANDBOX_STORE_NOTICE_KEY.into()),
+            },
+        );
+    }
+
     /// Returns whether the event was stored.
     pub fn publish_prompt_handoff_failed(
         &self,

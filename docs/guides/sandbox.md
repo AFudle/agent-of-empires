@@ -107,6 +107,22 @@ This covers sessions started through AoE. It does not restrict someone who can e
 | `<agent config>/sandbox-v2/<instance-id>/` | the agent's config path, e.g. `/root/.claude/` | RW |
 | `~/.claude/sandbox-v2/.credentials.json` | `/root/.claude/.credentials.json` | RW |
 
+On Docker and Podman, Claude's `~/.claude.json` and `~/.sandbox-gitconfig` are file mounts from the session's store. On Apple Container they are links into the mounted store instead, because Apple Container drops a folder's mount when a file directly inside that folder is mounted too ([apple/container#2148](https://github.com/apple/container/issues/2148)). The same happens to your own `extra_volumes`, `~/.gitconfig` or Google Cloud credentials file if you also mount the folder that holds it; AoE logs a warning. If a program in the container replaces a link with a regular file, that file stays on the container's disk and is lost with the container.
+
+#### Apple containers created by an older AoE
+
+Apple containers that an older AoE created for Claude run without the store: the conversation exists only on the container's disk, and removing or recreating the container deletes it. Deleting the session or switching it to another agent does too. AoE does not recreate such a container for this reason; it warns when it reuses one, in the structured view or at the top of the terminal. To keep the conversation, copy it out first. This needs Apple Container 1.0.0 or newer and a running container:
+
+1. Wait until the agent is idle.
+2. Run the command from the warning on your Mac. It has this form, where `<container>` is the session's `aoe-sandbox-...` name and `<instance-id>` its full id:
+
+   ```sh
+   container cp <container>:/root/.claude/projects ~/.claude/sandbox-v2/<instance-id>
+   ```
+
+3. Check that `~/.claude/sandbox-v2/<instance-id>/projects` holds the `.jsonl` files.
+4. Use **Recreate container** on the session. The new container mounts the store, and the conversation resumes from it.
+
 ### Git config and hooks
 
 Git runs a repo's hooks and config-defined commands (`core.sshCommand`, `credential.helper`, `core.fsmonitor`) on whichever machine invokes it. AoE and your own terminal run git on the host against the same repo the sandbox mounts, so a writable `.git/config` or `.git/hooks` would let code in the container execute on the host. AoE therefore mounts both read-only, over the writable repo mount, for the session's repo, including the main repo of a worktree. Apple Container cannot mount read-only, so it gets no overlays: the repo's `.git` stays writable from the container, and AoE never runs repo hooks on the host on any runtime, `git worktree add` included. Your own terminal still runs hooks the sandbox wrote, so on Apple Container treat the repo's `.git` as untrusted after a session.

@@ -157,6 +157,9 @@ pub(crate) struct RuntimeBase {
     pub pull_progress: Option<fn(&str) -> Option<LayerUpdate>>,
     pub remove_subcommand: &'static str,
     pub supports_read_only_volumes: bool,
+    /// Whether mounting a file silently drops a mount of the directory that holds it
+    /// (apple/container#2148).
+    pub file_mount_drops_directory: bool,
     pub supports_remove_volumes: bool,
     pub supports_named_volumes: bool,
     pub supports_selinux_relabel: bool,
@@ -195,6 +198,7 @@ impl RuntimeBase {
         pull_progress: Some(super::pull_progress::docker_layer),
         remove_subcommand: "rm",
         supports_read_only_volumes: true,
+        file_mount_drops_directory: false,
         supports_remove_volumes: true,
         supports_named_volumes: true,
         supports_selinux_relabel: true,
@@ -227,6 +231,7 @@ impl RuntimeBase {
         pull_progress: None,
         remove_subcommand: "delete",
         supports_read_only_volumes: false,
+        file_mount_drops_directory: true,
         supports_remove_volumes: false,
         supports_named_volumes: false,
         supports_selinux_relabel: false,
@@ -251,6 +256,7 @@ impl RuntimeBase {
         pull_progress: None,
         remove_subcommand: "rm",
         supports_read_only_volumes: true,
+        file_mount_drops_directory: false,
         supports_remove_volumes: true,
         supports_named_volumes: true,
         supports_selinux_relabel: true,

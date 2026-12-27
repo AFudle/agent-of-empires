@@ -273,6 +273,9 @@ fn ensure_container_blocking(
         )
         .context("ensuring sandbox container")?;
     publish_built_sandbox(store, instance, &container, created)?;
+    if let Some(notice) = instance.sandbox_notice.take() {
+        store.publish_sandbox_store_notice(&instance.id, notice);
+    }
     Ok(instance.sandbox_info.clone())
 }
 

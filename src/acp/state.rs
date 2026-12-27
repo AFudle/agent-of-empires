@@ -227,6 +227,9 @@ pub const PROXY_DEGRADED_NOTICE_KEY: &str = "proxy-degraded";
 /// Key of the notice that reports installing aoe's pinned adapter at a Session start.
 pub const ADAPTER_SETUP_NOTICE_KEY: &str = "adapter-setup";
 
+/// Key of the notice that a reused sandbox container holds the only copy of its conversations.
+pub const SANDBOX_STORE_NOTICE_KEY: &str = "sandbox-store";
+
 /// A keyed notice keeps one id across updates; others are minted from the seq.
 pub fn notice_id(key: Option<&str>, seq: u64) -> String {
     match key {

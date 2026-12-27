@@ -176,6 +176,7 @@ impl Instance {
             agent_mode: None,
             pending_host_env: Vec::new(),
             launch_admission: None,
+            sandbox_notice: None,
             before_start_minted_for_launch: false,
             terminal_destination_preflight: false,
             capture_started_at: None,
