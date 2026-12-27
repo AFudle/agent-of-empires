@@ -311,29 +311,22 @@ pub fn structured_fork_profile_compatible(
     }
     let registry = crate::acp::AgentRegistry::with_defaults();
     let launch = |(profile, project_path): (&str, &std::path::Path)| {
-        let session = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
+        let config = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
             profile,
             project_path,
-        )
-        .session;
-        let name = spawn_name(&registry, &session, tool, agent_name);
+        );
+        let name = spawn_name(&registry, &config.session, tool, agent_name);
         let row = registry
-            .launched_row(&name, &session)
+            .launched_row(&name, &config.session)
             .map(|row| row.id.clone());
-        let command = session.agent_acp_cmd.get(&name).cloned();
-        let key = crate::acp::supervisor::declared_config_key(&session, tool, &name, &name);
-        let native = session.agent_execution_as.get(key).unwrap_or(&name);
-        let store = crate::acp::agent_profiles::resolve(native)
-            .native_config_agent
-            .zip(session.agent_config_dir.get(key))
-            .filter(|(_, dir)| crate::session::config::is_resolvable_agent_config_dir(dir))
-            .map(|(agent, dir)| (agent, dir.clone()));
-        // A spawn under these names follows the parent's recorded Claude store.
-        let pinned = matches!(name.as_str(), "claude" | "claude-code");
-        (row, command, store, pinned)
+        let command = config.session.agent_acp_cmd.get(&name).cloned();
+        // The settings folder a launch under this name exports.
+        let mut store = Vec::new();
+        crate::acp::supervisor::apply_declared_config_dir(&mut store, &config, tool, &name, &name);
+        (row, command, store)
     };
     let (from, to) = (launch(parent), launch(child));
-    let same_launch = from.0 == to.0 && from.1 == to.1 && (from.2 == to.2 || (from.3 && to.3));
+    let same_launch = from == to;
     if same_profile {
         return same_launch;
     }
