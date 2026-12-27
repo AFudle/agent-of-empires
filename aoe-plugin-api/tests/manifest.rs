@@ -162,6 +162,16 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
             ),
             "launch.container_env value",
         ),
+        (
+            68,
+            format!(
+                "{ok}[agent_integrations.acp]\nid = \"example\"\ndisplay_name = \"Example\"\n\
+                 failure_policy = \"refuse\"\n[agent_integrations.acp.proxy]\n\
+                 command = \"bin/proxy\"\nprotocol_version = 2\nprimitive_schema_version = 3\n\
+                 [agent_integrations.acp.env.defaults]\nEXAMPLE_HOME = \"/other\"\n"
+            ),
+            "acp.env.defaults key",
+        ),
         (68, body("EXAMPLE_HOME", "/abs", true), "store.default_dir"),
         (
             68,

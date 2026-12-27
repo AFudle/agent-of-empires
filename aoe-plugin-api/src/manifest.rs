@@ -2090,6 +2090,15 @@ fn validate_agent_store(
         format!("agent_integrations[{i}].store.config_dir_env must not also be a launch.env key"),
     );
     check(
+        !integration
+            .acp
+            .as_ref()
+            .is_some_and(|acp| acp.env.defaults.contains_key(var)),
+        format!(
+            "agent_integrations[{i}].store.config_dir_env must not also be an acp.env.defaults key"
+        ),
+    );
+    check(
         declaration_rel_path_ok(&store.default_dir),
         format!(
             "agent_integrations[{i}].store.default_dir must be a relative directory inside the home directory"
