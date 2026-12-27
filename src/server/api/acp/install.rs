@@ -17,8 +17,15 @@ const MAX_INSTALL_LOG_BYTES: usize = 64 * 1024;
 
 const INSTALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
-/// For the switch to a staged adapter, which holds the plugin grant lock and runs no npm.
-const PUBLISH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// `timeout` inside the container ends the switch to a staged adapter, which killing the
+/// runtime's client would not.
+const PUBLISH_LIMIT: [&str; 2] = ["timeout", "30"];
+/// The exit status when time ran out, from coreutils and from BusyBox.
+const PUBLISH_TIMED_OUT: [i32; 2] = [124, 143];
+/// Longer than [`PUBLISH_LIMIT`], so the plugin grant lock outlasts the switch.
+const PUBLISH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(40);
+const PUBLISH_LATE: &str =
+    "The sandbox took more than 30s to switch to the new connector. Try again.";
 
 fn truncate_install_log(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
@@ -156,7 +163,7 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
 const CONTAINER_STAGE_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"case ":$PATH:" in *":$p/bin:"*) ;; *) echo "$p/bin is not on PATH" >&2; exit 1;; esac; "#,
-    r#"set -e; n="$p/lib/aoe-plugin-adapters/$2/$4"; mkdir -p "$n"; cd "$n"; "#,
+    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; n="$t/$4"; mkdir -p "$t"; mkdir "$n"; cd "$n"; "#,
     r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
     r#"npm ci --ignore-scripts --no-audit --no-fund && chmod +x "$3" "#,
     r#"|| { cd /; rm -rf "$n"; exit 1; }"#,
@@ -165,11 +172,14 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 /// Switches PATH to the staged version, with the same arguments. A rename moves the link, so an
 /// interruption leaves the old version or the new one. It runs on its own once the approval is
 /// checked again, so an npm run that outlives the request or the Daemon never gets here.
+/// It removes the version it replaces and any an hour old, never one another install just staged.
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$4"; [ -x "$t/$4/$3" ]; "#,
-    r#"mkdir -p "$p/bin"; ln -s "$t/$4/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
-    r#"for o in "$t"/*; do [ "$o" = "$t/$4" ] || rm -rf "$o" || :; done"#,
+    r#"mkdir -p "$p/bin"; o=$(readlink "$p/bin/$1" || :); "#,
+    r#"ln -s "$t/$4/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
+    r#"case $o in "$t"/*) o=${o#"$t"/}; rm -rf "$t/${o%%/*}" || :;; esac; "#,
+    r#"find "$t" -mindepth 1 -maxdepth 1 ! -name "$4" -mmin +60 -exec rm -rf {} + || :"#,
 );
 
 /// The npm install of a session's adapter.
@@ -247,19 +257,19 @@ impl NpmInstall {
     }
 
     /// The same install as a shell command to run by hand where the Daemon runs.
-    fn by_hand(&self, session_id: &str) -> String {
+    fn by_hand(&self, session_id: &str, path: Option<&str>) -> String {
         let Some(lock) = &self.plugin else {
-            return shell_words::join(exec_argv(session_id, false, &self.steps("")[0]));
+            return shell_words::join(exec_argv(session_id, path, false, &self.steps("")[0]));
         };
         let file = |name| shell_words::quote(&lock.dir.join(name).to_string_lossy()).into_owned();
         // Each run needs a version dir of its own, so the shell names it.
         let steps = self.steps("");
         let exec = |step: &[String], stdin| {
-            let argv = exec_argv(session_id, stdin, &step[..step.len() - 1]);
+            let argv = exec_argv(session_id, path, stdin, &step[..step.len() - 1]);
             format!(r#"{} "$v""#, shell_words::join(argv))
         };
         format!(
-            r"v=$(date +%s); {{ tr -d '\n' < {}; echo; cat {}; }} | {} && {}",
+            r"v=$(date +%s)-$$; {{ tr -d '\n' < {}; echo; cat {}; }} | {} && {}",
             file("package.json"),
             file("package-lock.json"),
             exec(&steps[0], true),
@@ -268,12 +278,27 @@ impl NpmInstall {
     }
 }
 
-/// `<runtime> exec` of `command` in the session's container.
-fn exec_argv(session_id: &str, stdin: bool, command: &[String]) -> Vec<String> {
+/// The PATH the Session's launch sets in its container, when the sandbox environment has one.
+fn launch_path(instance: &crate::session::Instance) -> Option<String> {
+    use crate::session::environment::{collect_environment, resolved_sandbox_config};
+    let sandbox = instance.sandbox_info.as_ref()?;
+    let config = resolved_sandbox_config(&instance.source_profile, instance.repo_config_path());
+    collect_environment(&config, sandbox)
+        .iter()
+        .find(|entry| entry.key() == "PATH")
+        .map(|entry| entry.value().to_string())
+}
+
+/// `<runtime> exec` of `command` in the session's container, on the launch's `path`.
+fn exec_argv(session_id: &str, path: Option<&str>, stdin: bool, command: &[String]) -> Vec<String> {
     [crate::containers::runtime_binary(), "exec"]
         .into_iter()
         .chain(stdin.then_some("-i"))
         .map(str::to_string)
+        .chain(
+            path.into_iter()
+                .flat_map(|path| ["-e".to_string(), format!("PATH={path}")]),
+        )
         .chain([crate::containers::DockerContainer::generate_name(
             session_id,
         )])
@@ -284,6 +309,7 @@ fn exec_argv(session_id: &str, stdin: bool, command: &[String]) -> Vec<String> {
 /// Install inside the session's running sandbox container via `<runtime> exec`.
 async fn install_in_container(
     session_id: &str,
+    path: Option<&str>,
     install: &NpmInstall,
     owner: Option<&AdapterRef>,
 ) -> Result<std::process::Output, Response> {
@@ -291,7 +317,7 @@ async fn install_in_container(
         return Err(refusal(InstallBlock::ContainerNotRunning, None));
     }
     let exec = |step: &[String], stdin: Option<&[u8]>, limit, late: &'static str| {
-        let argv = exec_argv(session_id, stdin.is_some(), step);
+        let argv = exec_argv(session_id, path, stdin.is_some(), step);
         let mut command = tokio::process::Command::new(&argv[0]);
         command.args(&argv[1..]);
         let failed = format!("`{} exec` failed to start", argv[0]);
@@ -328,7 +354,7 @@ async fn install_in_container(
         .await
         .map_err(|error| error.to_string())
         .and_then(|held| held.map_err(|error| error.to_string()));
-    let _approval = match approval {
+    let approval = match approval {
         Ok(grant) => grant,
         Err(error) => {
             tracing::warn!(target: "acp.adapters", session = %session_id, %error, "sandbox adapter install not published");
@@ -339,13 +365,32 @@ async fn install_in_container(
             ));
         }
     };
-    let published = exec(
-        publish,
-        None,
-        PUBLISH_TIMEOUT,
-        "The sandbox did not switch to the new connector within 30s. Try again.",
-    )
-    .await?;
+    let limited: Vec<String> = PUBLISH_LIMIT
+        .iter()
+        .map(|arg| arg.to_string())
+        .chain(publish.iter().cloned())
+        .collect();
+    let switch = exec(&limited, None, PUBLISH_TIMEOUT, PUBLISH_LATE);
+    // A task of its own, so a dropped request can't release the approval mid-switch.
+    let published = tokio::spawn(async move {
+        let _approval = approval;
+        switch.await
+    })
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "exec_start_failed",
+            format!("The switch to the new connector failed: {error}"),
+        )
+    })??;
+    if published
+        .status
+        .code()
+        .is_some_and(|code| PUBLISH_TIMED_OUT.contains(&code))
+    {
+        return Err(install_timed_out(PUBLISH_LATE));
+    }
     // npm's output is the first step's.
     Ok(if published.status.success() {
         staged
@@ -460,7 +505,7 @@ pub async fn agent_install_info(
         sandboxed: instance.is_sandboxed(),
         container_install_command: install
             .filter(|_| instance.is_sandboxed())
-            .map(|install| install.by_hand(&id)),
+            .map(|install| install.by_hand(&id, launch_path(&instance).as_deref())),
         doctor_command: pinned
             .filter(|_| managed_by == Some(InstallBlock::AutoInstallOff))
             .map(|adapter| adapter.install_command()),
@@ -624,7 +669,8 @@ pub async fn install_agent(
     };
 
     let installed = if instance.is_sandboxed() {
-        install_in_container(&id, &install, owner.as_ref()).await
+        let path = launch_path(&instance);
+        install_in_container(&id, path.as_deref(), &install, owner.as_ref()).await
     } else {
         install_on_host(&install.package).await
     };
@@ -835,6 +881,15 @@ package_dir = "adapter"
         ] {
             assert!(command.contains(&part), "{part}: {command}");
         }
+        // The install searches the PATH the launch sets, not the container's own.
+        let mut on_path = session("plugin", "zeta", Some("zeta"), true);
+        on_path.sandbox_info.as_mut().unwrap().extra_env = Some(vec!["PATH=/opt/bin:/bin".into()]);
+        let path = launch_path(&on_path);
+        assert_eq!(
+            exec_argv("plugin", path.as_deref(), true, &["sh".to_string()])[1..5],
+            ["exec", "-i", "-e", "PATH=/opt/bin:/bin"]
+        );
+
         // An approval withdrawn during npm keeps the install from going live.
         let instance = session("plugin", "zeta", Some("zeta"), true);
         let Ok((_, Some(AdapterRef::Plugin(adapter)))) = session_adapter(&state, &instance).await.1
@@ -1116,6 +1171,8 @@ package_dir = "adapter"
                 if found {
                     run(&steps[1][1..], b"", true);
                     before = link();
+                    // A second run of the same version fails without touching the one in use.
+                    run(&steps[0][1..], stdin, false);
                 }
             }
             if !found {
