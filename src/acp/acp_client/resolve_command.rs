@@ -48,15 +48,13 @@ pub fn resolve_agent_command(
         });
     };
     if let (AdapterRef::Core(_), Some(dir)) = (&adapter, crate::acp::adapters::prebuilt_dir()) {
-        let path = dir.join(command);
-        return match path.is_file() {
-            true => Ok(ResolvedAgentCommand {
-                path,
-                prepend_paths: vec![dir],
-                version_dir: None,
-            }),
-            false => Err(Unresolved::NotInstalled),
-        };
+        let path =
+            crate::acp::adapters::prebuilt_bin(&dir, command).ok_or(Unresolved::NotInstalled)?;
+        return Ok(ResolvedAgentCommand {
+            path,
+            prepend_paths: vec![dir],
+            version_dir: None,
+        });
     }
     let dir = app_dir.ok_or(Unresolved::NotInstalled)?;
     let path = adapter.installed_bin(dir).ok_or(Unresolved::NotInstalled)?;

@@ -439,7 +439,7 @@ pub enum StartupCause {
 pub enum AdapterUnavailable {
     /// Not installed, and `acp.auto_install_adapters` is off.
     AutoInstallOff,
-    /// Missing from `AOE_ACP_ADAPTERS_DIR`, which replaces aoe's installs.
+    /// Not an executable file in `AOE_ACP_ADAPTERS_DIR`, which replaces aoe's installs.
     NotInAdaptersDir,
     /// The Node aoe found can't run its sources.
     NodeTooOld,
@@ -505,7 +505,7 @@ impl StartupCause {
                     ))
                 }
                 AdapterUnavailable::NotInAdaptersDir => Some(format!(
-                    "Add `{adapter}` to AOE_ACP_ADAPTERS_DIR, then Retry"
+                    "Put an executable `{adapter}` in AOE_ACP_ADAPTERS_DIR, then Retry"
                 )),
                 AdapterUnavailable::NodeOverrideTooOld => {
                     Some("Point AOE_ACP_NODE at a newer Node or unset it, then Retry".into())

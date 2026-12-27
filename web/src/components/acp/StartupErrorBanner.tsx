@@ -45,8 +45,8 @@ function unavailableRemediation(adapter: string, reason: AdapterUnavailableReaso
     case "not_in_adapters_dir":
       return (
         <>
-          <Code>{adapter}</Code> isn't in <Code>AOE_ACP_ADAPTERS_DIR</Code>, which replaces AoE's own installs. Add it
-          there, or unset the variable, then Retry.
+          <Code>{adapter}</Code> in <Code>AOE_ACP_ADAPTERS_DIR</Code> is missing or is not an executable file. That
+          directory replaces AoE's own installs. Fix it there, or unset the variable, then Retry.
         </>
       );
     case "node_too_old":

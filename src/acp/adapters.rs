@@ -903,6 +903,20 @@ pub fn prebuilt_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The prebuilt adapter `binary` in `dir`, when it is an executable file.
+pub fn prebuilt_bin(dir: &Path, binary: &str) -> Option<PathBuf> {
+    let path = dir.join(binary);
+    crate::acp::command_lookup::find_in_path(&path.to_string_lossy()).map(|_| path)
+}
+
+/// Why `binary` in the prebuilt `dir` can't be run.
+pub fn prebuilt_unusable(dir: &Path, binary: &str) -> String {
+    format!(
+        "`{binary}` in AOE_ACP_ADAPTERS_DIR ({}) is missing or is not an executable file",
+        dir.display()
+    )
+}
+
 /// Why a Session start can't run `adapter`, or `None` when it can: from the
 /// prebuilt dir (core's only), or aoe's own install, which a start makes while
 /// `auto_install` is on, once the agent CLI it drives is found.
@@ -913,12 +927,9 @@ pub fn pinned_launch_block(
     auto_install: bool,
 ) -> Option<String> {
     if let (AdapterRef::Core(binary), Some(dir)) = (adapter, prebuilt_dir()) {
-        return (!dir.join(binary).is_file()).then(|| {
-            format!(
-                "`{binary}` isn't in AOE_ACP_ADAPTERS_DIR ({})",
-                dir.display()
-            )
-        });
+        return prebuilt_bin(&dir, binary)
+            .is_none()
+            .then(|| prebuilt_unusable(&dir, binary));
     }
     if let Some(reason) = adapter.unapproved() {
         return Some(reason);

@@ -3401,7 +3401,22 @@ mod tests {
                 .insert("broken".into(), "claude".into());
         })
         .unwrap();
+        #[cfg(unix)]
+        let prebuilt = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let _prebuilt = {
+            use std::os::unix::fs::PermissionsExt;
+            let adapter = prebuilt.path().join("codex-acp");
+            std::fs::write(&adapter, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o644)).unwrap();
+            crate::session::test_support::EnvGuard::set(&[(
+                "AOE_ACP_ADAPTERS_DIR",
+                prebuilt.path(),
+            )])
+        };
         for (target, code, message) in [
+            #[cfg(unix)]
+            ("codex", "acp_adapter_missing", "not an executable file"),
             ("ghost", "acp_adapter_missing", "was not found"),
             ("folder", "acp_adapter_missing", "can't be run"),
             ("broken", "agent_unavailable", "can't be used"),
