@@ -185,6 +185,7 @@ const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
 /// The npm install of a session's adapter.
 #[derive(Debug)]
 struct NpmInstall {
+    /// What PATH finds it as in a container; a plugin's adapter has a name of its own.
     binary: String,
     package: String,
     /// A plugin's adapter, which installs in a container from its approved lock.
@@ -227,7 +228,7 @@ impl NpmInstall {
         stdin.push(b'\n');
         stdin.extend(inputs.package_lock);
         Ok(Some(Self {
-            binary: binary.to_string(),
+            binary: adapter.container_binary(),
             package: format!("{}@{}", adapter.upstream_package, adapter.upstream_pin),
             plugin: Some(PluginLock {
                 key: format!("{}/{}", adapter.plugin_id, adapter.agent_id),
@@ -876,11 +877,15 @@ package_dir = "adapter"
         let command = body["container_install_command"].as_str().unwrap();
         for part in [
             format!("cat {}; }} | podman exec -i ", lock_path.display()),
-            " sh claude-agent-acp acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js \"$v\" && podman exec "
+            " acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js \"$v\" && podman exec "
                 .to_string(),
         ] {
             assert!(command.contains(&part), "{part}: {command}");
         }
+        assert!(
+            command.contains(" sh aoe-connector-") && !command.contains(" sh claude-agent-acp "),
+            "the image's copy keeps its name: {command}"
+        );
         // The install searches the PATH the launch sets, not the container's own.
         let mut on_path = session("plugin", "zeta", Some("zeta"), true);
         on_path.sandbox_info.as_mut().unwrap().extra_env = Some(vec!["PATH=/opt/bin:/bin".into()]);
@@ -1062,7 +1067,7 @@ package_dir = "adapter"
             plugin: None,
         };
         let plugin = NpmInstall {
-            binary: "zeta".to_string(),
+            binary: "own-zeta".to_string(),
             package: "pkg@1.0.0".to_string(),
             plugin: Some(PluginLock {
                 key: "acme.zeta/zeta".to_string(),
@@ -1160,13 +1165,17 @@ package_dir = "adapter"
                 ),
                 "{layout}"
             );
-            // The second install replaces the first.
+            // A plugin's copy has its own name, so no image copy draws it out of npm's prefix. The
+            // second install replaces the first.
+            let want = if layout == "image link" { "usr" } else { want };
+            let image_copy = || std::fs::read_to_string(at(copy)).ok();
+            let untouched = image_copy();
             let stdin = &plugin.plugin.as_ref().unwrap().stdin;
-            let mut before = std::fs::read_link(at(want).join("bin/zeta")).ok();
+            let mut before = None;
             for version in ["v1", "v2"] {
                 let steps = plugin.steps(version);
                 run(&steps[0][1..], stdin, found);
-                let link = || std::fs::read_link(at(want).join("bin/zeta")).ok();
+                let link = || std::fs::read_link(at(want).join("bin/own-zeta")).ok();
                 assert_eq!(link(), before, "{layout}: staging replaces nothing");
                 if found {
                     run(&steps[1][1..], b"", true);
@@ -1178,10 +1187,11 @@ package_dir = "adapter"
             if !found {
                 continue;
             }
-            let find = ["-c", "command -v zeta; zeta"].map(str::to_string);
+            assert_eq!(image_copy(), untouched, "{layout}: the image's copy stays");
+            let find = ["-c", "command -v own-zeta; own-zeta"].map(str::to_string);
             assert_eq!(
                 run(&find, b"", true),
-                format!("{}\nran\n", at(want).join("bin/zeta").display()),
+                format!("{}\nran\n", at(want).join("bin/own-zeta").display()),
                 "{layout}"
             );
             let versions = at(want).join("lib/aoe-plugin-adapters/acme.zeta/zeta");

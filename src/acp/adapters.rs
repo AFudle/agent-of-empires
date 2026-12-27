@@ -329,7 +329,33 @@ fn plugin_install_digest(inputs_digest: &str, omit_optional: bool) -> String {
     sha256_hex(format!("{inputs_digest}\0{PLUGIN_RECIPE}\0{flags}").as_bytes())
 }
 
+/// Runs `$0` when the container has it, else `$1`, with the arguments after it.
+const CONTAINER_LAUNCH_SCRIPT: &str =
+    r#"b=$1; shift; command -v "$0" >/dev/null && b=$0; exec "$b" "$@""#;
+
 impl PluginAdapter {
+    /// What a container's install of this adapter is called on PATH. The image's copy keeps the
+    /// plain binary name, which a neutral boot runs.
+    pub fn container_binary(&self) -> String {
+        let key = format!("{}\0{}\0{}", self.plugin_id, self.agent_id, self.binary);
+        format!("aoe-connector-{}", &sha256_hex(key.as_bytes())[..16])
+    }
+
+    /// Runs that install in a container, or the image's copy while there is none.
+    pub(crate) fn container_argv(&self, args: &[String]) -> Vec<String> {
+        [
+            "sh",
+            "-c",
+            CONTAINER_LAUNCH_SCRIPT,
+            &self.container_binary(),
+            &self.binary,
+        ]
+        .map(str::to_string)
+        .into_iter()
+        .chain(args.iter().cloned())
+        .collect()
+    }
+
     /// `<plugin>/<agent>/<binary>`: holds each version of this adapter and its install lock.
     fn parent(&self, app_dir: &Path) -> Option<PathBuf> {
         (one_component(&self.agent_id) && one_component(&self.binary))

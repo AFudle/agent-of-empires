@@ -933,7 +933,8 @@ For a sandboxed Session, `install-agent` runs npm inside the container, and
 the Daemon runs. It installs to npm's own prefix, or over the copy that shadows
 that prefix on the `PATH` the Session's connector starts with.
 
-A plugin's adapter installs from the plugin's approved lock. When that lock is
+A plugin's adapter installs from the plugin's approved lock, under a name of its
+own (`aoe-connector-<hash>`), so the image's copy stays in place. When that lock is
 refused, `npm_installable` is false, `install_refused` says why, and
 `install-agent` returns `400` with `error: "adapter_refused"`. A `409` with
 `error: "adapter_changed"` means the plugin's approval changed during the

@@ -152,6 +152,7 @@ pub(super) fn build_sandbox_docker_argv(
     sandbox: &SandboxInfo,
     container_workdir: &str,
 ) -> Result<SandboxArgv, AcpError> {
+    use crate::acp::adapters::AdapterRef;
     use crate::containers::container_interface::{docker_env_args, TargetEnvFile};
 
     let runtime = crate::containers::get_container_runtime();
@@ -233,9 +234,14 @@ pub(super) fn build_sandbox_docker_argv(
             .clone(),
     );
     let exec_prefix_len = docker_args.len();
-    docker_args.push(config.spec.command.clone());
-    for a in &config.spec.args {
-        docker_args.push(a.clone());
+    match config.spec.adapter_ref() {
+        Some(AdapterRef::Plugin(adapter)) => {
+            docker_args.extend(adapter.container_argv(&config.spec.args));
+        }
+        _ => {
+            docker_args.push(config.spec.command.clone());
+            docker_args.extend(config.spec.args.iter().cloned());
+        }
     }
 
     Ok(SandboxArgv {
@@ -466,6 +472,56 @@ mod tests {
             ["claude-agent-acp", "--stdio"]
         );
         assert_delivered_by_env_file(&argv, "MY_LITERAL", "hello");
+    }
+
+    /// A plugin's connector runs under its own name once installed and from the image until then.
+    /// The bundled agent a neutral boot falls back to always gets the image's copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugins_container_copy_never_stands_in_for_the_images() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let info = sandbox("aoe-sandbox-own-copy", None);
+        let mut config = sandbox_config(tmp.path(), &info);
+        config.spec.command = "zeta-acp".into();
+        config.spec.args = vec!["a b".into()];
+        let adapter = crate::acp::adapters::PluginAdapter {
+            plugin_id: "acme.zeta".into(),
+            plugin_dir: "/nonexistent".into(),
+            agent_id: "zeta".into(),
+            binary: "zeta-acp".into(),
+            args: Vec::new(),
+            upstream_package: "@acme/zeta-acp".into(),
+            upstream_pin: "1.0.0".into(),
+            package_dir: "adapter".into(),
+            agent_cli: None,
+            granted_digest: None,
+        };
+        let own = adapter.container_binary();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let add = |name: &str, says: &str| {
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho \"{says} $1\"\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let run = |config: &SpawnConfig| {
+            let argv = build_sandbox_docker_argv(config, &info, "/workspace/proj").unwrap();
+            let command = &argv.docker_args[argv.exec_prefix_len..];
+            let output = std::process::Command::new("/usr/bin/env")
+                .args(command)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        add("zeta-acp", "image");
+        config.spec.plugin_adapter = Some(adapter);
+        assert_eq!(run(&config), "image a b\n", "before an install");
+        add(&own, "plugin");
+        assert_eq!(run(&config), "plugin a b\n");
+        config.spec.plugin_adapter = None;
+        assert_eq!(run(&config), "image a b\n", "the bundled agent");
     }
 
     /// `-e KEY` names the credential, the value rides `inherit_env`, and the
