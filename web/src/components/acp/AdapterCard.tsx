@@ -214,7 +214,7 @@ export function AdapterCard({
   const manualWaitsOnContainer = !webInstall && info?.install_blocked === "container_not_running";
   // Until install-info names the container's command, a sandboxed Session's fallback runs inside the container.
   const protocolCommand =
-    !managed && detail.kind === "unsupported_protocol_version" && detail.install_command
+    !managed && !refused && detail.kind === "unsupported_protocol_version" && detail.install_command
       ? (sandboxed && info?.container_install_command) || detail.install_command
       : null;
   const protocolInContainer = sandboxed && !info?.container_install_command;
@@ -517,6 +517,15 @@ export function AdapterCard({
                             </div>
                           </Step>
                         </>
+                      ) : refused ? (
+                        <>
+                          <Step n={1} title="Fix why AoE can't install this connector">
+                            <span className="[overflow-wrap:anywhere]" data-testid="startup-error-refused">
+                              {refused}.
+                            </span>
+                          </Step>
+                          {!observer && <Step n={2} title="Click Check again" />}
+                        </>
                       ) : !managed && side === "adapter_older" && detail.kind === "unsupported_protocol_version" ? (
                         <>
                           {protocolWaitsOnContainer && <Step n={1} title="Click Check again to start the container" />}
@@ -543,15 +552,6 @@ export function AdapterCard({
                             {protocolCommandBlock}
                           </Step>
                           {!observer && <Step n={protocolWaitsOnContainer ? 3 : 2} title="Click Check again" />}
-                        </>
-                      ) : refused ? (
-                        <>
-                          <Step n={1} title="Fix why AoE can't install this connector">
-                            <span className="[overflow-wrap:anywhere]" data-testid="startup-error-refused">
-                              {refused}.
-                            </span>
-                          </Step>
-                          {!observer && <Step n={2} title="Click Check again" />}
                         </>
                       ) : containerDown ? (
                         <>

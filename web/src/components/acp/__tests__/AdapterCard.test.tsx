@@ -503,6 +503,16 @@ describe("AdapterCard", () => {
     }
   });
 
+  it("a refused plugin lock outranks the protocol steps", async () => {
+    const refused = "plugin `acme.zeta` must be approved again";
+    const { getByTestId, queryByTestId } = await renderScreen(
+      ADAPTER_OLDER,
+      info({ ...sandbox, npm_installable: false, container_install_command: null, install_refused: refused }),
+    );
+    expect(getByTestId("startup-error-refused").textContent).toContain(refused);
+    expect(queryByTestId("startup-error-install-command")).toBeNull();
+  });
+
   it("Recreate container opens the Session menu's confirmation, and Cancel sends nothing", async () => {
     const { getByTestId, findByRole, queryByRole } = await renderScreen(incompatible(), info(sandbox), {
       recreateContainer: { block: null, title: "api-server" },
