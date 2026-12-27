@@ -135,7 +135,9 @@ fn store(keys: &[&str], path: &Path, bytes: &[u8]) -> Result<()> {
         .create(true)
         .append(true)
         .open(path.with_extension("lock"))?;
-    lock.lock()?;
+    // Not waited for: a stopped holder would hang an install, and the next refresh tries again.
+    lock.try_lock()
+        .context("another aoe process is storing a list")?;
     if let Some(current) = read(keys, path) {
         if fetched.serial < current.serial {
             bail!(
