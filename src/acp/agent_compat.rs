@@ -264,9 +264,14 @@ impl StartupErrorDetail {
                 installed,
                 required,
                 ..
-            } => format!(
-                "{package_name} {installed} installed; aoe requires >={required}. {how}, or run `aoe acp doctor --fix`",
-            ),
+            } => {
+                // Doctor only installs an adapter that has a command.
+                let doctor = match self.install_command() {
+                    Some(_) => ", or `aoe acp doctor --fix`",
+                    None => "",
+                };
+                format!("{package_name} {installed} installed; aoe requires >={required}. {how}{doctor}")
+            }
             Self::MissingAgentInfo {
                 expected_package, ..
             } => format!(
