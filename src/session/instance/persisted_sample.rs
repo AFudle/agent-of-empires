@@ -280,6 +280,7 @@ pub(crate) fn instance() -> Value {
             "agent_session_binding": conversation,
             "pi_session_path": "/pi",
             "acp_session_id": "acp",
+            "acp_store_binding": conversation,
         }},
         "resume_probe_failed_sid": "sid",
         "resume_intent": {"kind": "Fork", "value": {"from": "sid"}},

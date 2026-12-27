@@ -389,6 +389,7 @@ impl Instance {
             agent_session_binding,
             pi_session_path,
             acp_session_id,
+            acp_store_binding,
             prior_tool_session_ids,
             resume_intent,
             resume_binding,

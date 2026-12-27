@@ -1543,8 +1543,7 @@ async fn launch_definition(
 /// launch from `source_profile` and the request's `proxy`, with the model pins of the config
 /// read now; a proxy a neutral boot dropped comes back with it. The environment and MCP servers
 /// are not rebuilt: they follow the wrapper substitution, so a change of it refuses instead, and
-/// so does a launch the admitting plugin's row no longer serves. A changed store declaration
-/// applies from the next launch.
+/// so does a launch the admitting plugin's row no longer serves.
 pub(super) async fn redefine(
     config: &mut SpawnConfig,
     source_profile: Option<String>,
