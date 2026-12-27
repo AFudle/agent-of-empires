@@ -5188,9 +5188,21 @@ async fn create_refuses_a_structured_fork_across_a_sandbox() {
 #[tokio::test]
 #[serial_test::serial]
 async fn list_sessions_judges_custom_agent_capability_by_the_agent_name() {
+    let _reload = crate::plugin::ReloadRegistryOnDrop;
     let tmp_home = tempfile::tempdir().expect("tempdir HOME");
     let _home = crate::session::test_support::isolate_app_dir_at(tmp_home.path());
+    // A plugin agent sharing the name of one of the user's wrappers.
+    crate::session::test_support::install_acp_agent_plugin("aoe.zzacct", "zzacct");
     crate::session::config::update_config(|c| {
+        c.session
+            .agent_acp_cmd
+            .insert("zzacct".into(), "/state/zz-acp.sh".into());
+        c.session
+            .agent_execution_as
+            .insert("zzacct".into(), "claude".into());
+        c.session
+            .agent_config_dir
+            .insert("zzacct".into(), "~/.claude-zz".into());
         c.session
             .agent_acp_cmd
             .insert("acp-helper".into(), "acp-helper --acp".into());
@@ -5232,6 +5244,7 @@ async fn list_sessions_judges_custom_agent_capability_by_the_agent_name() {
         builtin,
         boxed_wrapper,
         boxed_builtin,
+        mk("plugin-named-wrapper", Some("zzacct")),
     ]);
 
     let response = list_sessions(
@@ -5260,6 +5273,7 @@ async fn list_sessions_judges_custom_agent_capability_by_the_agent_name() {
             ("claude-builtin", true, true),
             ("claude-wrapper-sandboxed", true, false),
             ("claude-builtin-sandboxed", true, false),
+            ("plugin-named-wrapper", true, true),
         ]
     );
 }
