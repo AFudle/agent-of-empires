@@ -1367,7 +1367,8 @@ async fn running_launch(state: &AppState, id: &str) -> Option<Launched> {
 /// Whether a worker launched as `running` for the Session's `agent` already runs what a
 /// switch to `name` launches.
 fn already_runs(running: &Launched, agent: &str, name: &str, launches: &Launched) -> bool {
-    running == launches && (name == agent || matches!(running, Launched::Row(id) if id == name))
+    running == launches
+        && (name == agent || matches!(running, Launched::Row { id, .. } if id == name))
 }
 
 /// Why a switch target is certain not to start.
@@ -2114,10 +2115,16 @@ mod tests {
         }
 
         // `session` now gives `zeta-acp` the user's own command.
-        let row = Launched::Row("zeta-acp".into());
+        let row = Launched::of(&registry, &Default::default(), "zeta-acp");
+        // A built-in adapter that ran under the id before the plugin's row did.
+        let builtin = Launched::Row {
+            id: "zeta-acp".into(),
+            source: crate::acp::resolved_agent::AcpAgentSource::Builtin,
+        };
         let plain = crate::session::config::SessionConfig::default();
         for (session, launched, agent, current) in [
             (&plain, row.clone(), "zeta", true),
+            (&plain, builtin, "zeta-acp", false),
             (&session, row, "zeta-acp", false),
             (&session, Launched::OwnCommand, "zeta-acp", true),
             (&session, Launched::OwnCommand, "claude", false),

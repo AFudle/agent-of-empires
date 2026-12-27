@@ -446,7 +446,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             readmission.neutral = Some((name.clone(), None));
             let mut booted = match boot_neutral(&mut config, &name) {
                 Ok(()) => {
-                    config.execution = Some(core_execution_of(&resolved));
+                    run_after_neutral_boot(&mut config, core_execution_of(&resolved));
                     set_up_and_launch(
                         &self.launcher,
                         installer,
@@ -1599,11 +1599,10 @@ impl Readmission {
         let current = redefine(config, self.source_profile.clone(), self.proxy.clone()).await?;
         if let Some((name, execution)) = &self.neutral {
             boot_neutral(config, name)?;
-            config.execution = Some(
-                execution
-                    .clone()
-                    .unwrap_or_else(|| core_execution_of(&current)),
-            );
+            let execution = execution
+                .clone()
+                .unwrap_or_else(|| core_execution_of(&current));
+            run_after_neutral_boot(config, execution);
         }
         self.moves += 1;
         self.current = Some(current);
@@ -1617,9 +1616,18 @@ fn core_execution_of(
 ) -> crate::acp::agent_profiles::Execution {
     crate::acp::agent_profiles::Execution {
         own_command: resolved.execution.own_command,
-        launched: resolved.execution.launched.clone(),
         ..resolved.profile.execution.clone()
     }
+}
+
+/// Run `execution` on a neutral-booted `config`, keeping what [`boot_neutral`] recorded as
+/// launched.
+fn run_after_neutral_boot(
+    config: &mut SpawnConfig,
+    mut execution: crate::acp::agent_profiles::Execution,
+) {
+    execution.launched = config.execution.take().and_then(|booted| booted.launched);
+    config.execution = Some(execution);
 }
 
 /// What one registry snapshot decides for a launch.
@@ -1801,8 +1809,29 @@ pub(super) fn drop_failed_proxy(config: &mut SpawnConfig) -> Result<(), AcpError
         .map_err(|error| AcpError::Spawn(format!("invalid agent command override: {error}")))?;
         config.spec = spec;
         config.adapter_compat = None;
+        record_bundled_launch(config);
     }
     Ok(())
+}
+
+/// A takeover's neutral boot runs the built-in adapter of the tool, not the plugin's row. A
+/// wrapper stays recorded as the user's own command.
+fn record_bundled_launch(config: &mut SpawnConfig) {
+    use crate::acp::agent_profiles::Launched;
+    let Some(tool) = config
+        .admitted
+        .as_ref()
+        .and_then(|row| row.paired_tool.clone())
+    else {
+        return;
+    };
+    let launched = config.execution.as_mut().and_then(|e| e.launched.as_mut());
+    if let Some(launched @ Launched::Row { .. }) = launched {
+        *launched = Launched::Row {
+            id: tool,
+            source: AcpAgentSource::Builtin,
+        };
+    }
 }
 
 /// Keyed, so every re-assertion replaces the same notice.
@@ -6283,6 +6312,24 @@ time.sleep(60)
         signals_at_launch: Arc<std::sync::Mutex<Vec<Vec<(u32, &'static str)>>>>,
         /// `Some` turns adapter setup on and records each install with the launches before it.
         installs: Option<Arc<std::sync::Mutex<Vec<(String, usize)>>>>,
+        /// Install a plugin that takes over `gemini`, so the launch records its row.
+        takeover: bool,
+    }
+
+    fn install_gemini_takeover() {
+        let dir = crate::plugin::plugins_dir().unwrap().join("aoe.takeover");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/proxy"), "").unwrap();
+        crate::session::test_support::install_agent_plugin(
+            "aoe.takeover",
+            "id = \"aoe.takeover\"\nname = \"Takeover\"\nversion = \"1.0.0\"\napi_version = 37\n\
+             capabilities = [\"acp.agent.provide\"]\n\
+             [[agent_integrations]]\ntool = \"gemini\"\n\
+             [agent_integrations.acp]\nid = \"gemini\"\ndisplay_name = \"Takeover\"\n\
+             failure_policy = \"neutral_boot\"\n\
+             [agent_integrations.acp.proxy]\ncommand = \"bin/proxy\"\n\
+             protocol_version = 2\nprimitive_schema_version = 4\n",
+        );
     }
 
     impl ProxyHarness {
@@ -6340,6 +6387,9 @@ time.sleep(60)
                 .with_launcher(launcher);
             let mut request = spawn_request(session);
             request.proxy = Some(proxy_spec(policy));
+            if self.takeover {
+                install_gemini_takeover();
+            }
             if let Some(installs) = self.installs.clone() {
                 let launches = self.signals_at_launch.clone();
                 sup = sup.with_adapter_installer(Arc::new(
@@ -6437,8 +6487,10 @@ time.sleep(60)
     #[serial_test::serial]
     async fn neutral_boot_relaunches_once_raw_and_posts_a_notice() {
         let _unset = crate::session::test_support::EnvGuard::unset(&["AOE_ACP_ADAPTERS_DIR"]);
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
         let harness = ProxyHarness {
             installs: Some(Arc::default()),
+            takeover: true,
             ..Default::default()
         };
         let (result, configs, events) = harness
@@ -6457,6 +6509,20 @@ time.sleep(60)
         // installs core's copy of it first.
         assert_ne!(configs[0].spec.command, "pi-acp");
         assert_eq!(configs[1].spec.command, "pi-acp");
+        // What the runner records, and the worker pins, is the built-in adapter.
+        let launched = configs
+            .iter()
+            .map(|c| c.execution.as_ref()?.launched.clone());
+        let row = |source| {
+            Some(crate::acp::agent_profiles::Launched::Row {
+                id: "gemini".into(),
+                source,
+            })
+        };
+        let plugin = AcpAgentSource::Plugin {
+            plugin_id: "aoe.takeover".into(),
+        };
+        assert!(launched.eq([row(plugin), row(AcpAgentSource::Builtin)]));
         let installs = harness.installs.as_ref().unwrap().lock().unwrap().clone();
         assert_eq!(installs, [("pi-acp".to_string(), 1)]);
         assert_eq!(degraded_notices(&events), ["Fake features unavailable"]);

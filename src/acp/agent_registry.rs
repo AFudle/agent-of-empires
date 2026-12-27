@@ -566,7 +566,16 @@ impl AgentRegistry {
     ) -> Cow<'a, str> {
         use crate::acp::agent_profiles::Launched;
         let row = match launched {
-            Some(Launched::Row(id)) => self.agents.get(id),
+            Some(Launched::Row { id, source }) => {
+                let row = self.agents.get(id).filter(|row| row.source == *source);
+                // A takeover removed the built-in row the worker still runs.
+                if let (None, AcpAgentSource::Builtin) = (row, source) {
+                    if let Some(shown) = display_name_for(id) {
+                        return Cow::Borrowed(shown);
+                    }
+                }
+                row
+            }
             Some(Launched::OwnCommand) => None,
             None => self.launched_row(name, session),
         };

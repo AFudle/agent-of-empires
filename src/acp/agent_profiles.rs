@@ -171,7 +171,8 @@ pub struct Execution {
     pub own_command: bool,
     /// What the worker was launched as. Not sent to clients; unset except on a launch, and
     /// in records from before it was stored.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Its own key, so a record holding the earlier `launched` shape still loads.
+    #[serde(rename = "executor", skip_serializing_if = "Option::is_none")]
     pub launched: Option<Launched>,
 }
 
@@ -179,7 +180,11 @@ pub struct Execution {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Launched {
-    Row(String),
+    /// `source` tells a built-in adapter from a plugin row that later took over its id.
+    Row {
+        id: String,
+        source: crate::acp::resolved_agent::AcpAgentSource,
+    },
     OwnCommand,
 }
 
@@ -197,7 +202,10 @@ impl Launched {
         registry
             .launched_row(agent, session)
             .filter(|_| !wrapper)
-            .map_or(Self::OwnCommand, |row| Self::Row(row.id.clone()))
+            .map_or(Self::OwnCommand, |row| Self::Row {
+                id: row.id.clone(),
+                source: row.source.clone(),
+            })
     }
 }
 
