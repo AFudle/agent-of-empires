@@ -261,6 +261,10 @@ fn ensure_container_blocking(
         .as_ref()
         .is_some_and(|sandbox| sandbox.provider != instance.agent_provider);
     instance.ensure_workspace_mount_is_project(&**store, provider_swap)?;
+    if provider_swap {
+        let container = crate::containers::DockerContainer::from_session_id(&instance.id);
+        crate::session::unmounted_store::ensure_replaceable(&container, &instance.id)?;
+    }
     reconcile_provider_container_with(instance, &**store, |id| {
         crate::containers::DockerContainer::from_session_id(id).discard()
     })?;

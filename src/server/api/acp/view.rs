@@ -750,7 +750,10 @@ fn sandbox_preflight_refusal(error: &anyhow::Error) -> Response {
         crate::daemon::ApiErrorCode::TerminalSwitchRefused(
             TerminalSwitchReason::SandboxStartFailed,
         ),
-        format!("The sandbox container did not start: {error:#}"),
+        match error.downcast_ref::<crate::session::SandboxRefusal>() {
+            Some(refusal) => refusal.to_string(),
+            None => format!("The sandbox container did not start: {error:#}"),
+        },
     )
 }
 

@@ -1597,6 +1597,9 @@ pub(crate) fn lifecycle_rejection(
             unsupported,
         ));
     }
+    if let Some(refusal) = error.downcast_ref::<crate::session::SandboxRefusal>() {
+        return Some(crate::server::api::sandbox_refused_response(refusal));
+    }
     if let Some(hook) = error.downcast_ref::<crate::session::BeforeStartHookError>() {
         return Some(crate::server::api::before_start_hook_failed_response(hook));
     }
@@ -3598,6 +3601,8 @@ fn launch_rejection(
             Some(ApiErrorCode::SandboxLoginUnsupported)
         } else if error.is::<crate::session::BeforeStartHookError>() {
             Some(ApiErrorCode::BeforeStartHookFailed)
+        } else if error.is::<crate::session::SandboxRefusal>() {
+            Some(ApiErrorCode::StartFailed)
         } else {
             None
         };
@@ -3656,6 +3661,7 @@ async fn admit_restart_sandbox_login(
         }
     }
     let (tool, command) = (body.tool.clone(), body.command_override.clone());
+    let (recreate, require_carry) = (body.discard_sandbox_container, body.require_account_carry);
     let expected_profile = body.expected_terminal_profile.clone();
     let native_state = state.clone();
     let checked = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
@@ -3682,6 +3688,21 @@ async fn admit_restart_sandbox_login(
         }
         check_terminal_launch_target(&row, &row.source_profile, expected_profile.as_deref())?;
         check_restart_batch_admission(&row, batch_generation)?;
+        // A tool switch replaces the container.
+        if !recreate && tool.as_deref().is_some_and(|tool| tool != row.tool) {
+            let container = crate::containers::DockerContainer::from_session_id(&row.id);
+            if let Err(refusal) =
+                crate::session::unmounted_store::ensure_removable(&container, &row.id)
+            {
+                // Lets a preferred-account move fall back to the current account.
+                if require_carry {
+                    return Err(
+                        LifecycleTargetError::AccountSwapRefused(refusal.to_string()).into(),
+                    );
+                }
+                return Err(refusal.into());
+            }
+        }
         apply_restart_settings(
             &mut row,
             target.as_deref(),

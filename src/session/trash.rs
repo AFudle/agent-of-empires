@@ -222,10 +222,9 @@ pub fn relocate_worktree_to_trash(inst: &mut Instance) -> RelocateOutcome {
             reason: format!("trash holding path {} already exists", target.display()),
         };
     }
-    if ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
+    if let Err(hold) = ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
         return RelocateOutcome::Failed {
-            reason: "sandbox container still holds the worktree; stop the session first"
-                .to_string(),
+            reason: hold.to_string(),
         };
     }
 
@@ -444,10 +443,9 @@ pub fn restore_worktree_location(inst: &mut Instance) -> RestoreOutcome {
         inst.pre_trash_project_path = None;
         return RestoreOutcome::NoChange;
     }
-    if ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
+    if let Err(hold) = ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
         return RestoreOutcome::Failed {
-            reason: "sandbox container still holds the worktree; stop the session first"
-                .to_string(),
+            reason: hold.to_string(),
         };
     }
     if original.exists() {

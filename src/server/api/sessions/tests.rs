@@ -14088,6 +14088,70 @@ async fn recreate_container_checks_the_sandbox_login_before_discarding_anything(
     Ok(())
 }
 
+/// A tool switch replaces the sandbox container, so it is refused before anything stops while
+/// that container holds the only copy of the conversation. Recreate container stays allowed.
+#[cfg(unix)]
+#[tokio::test]
+#[serial_test::serial]
+async fn a_tool_switch_keeps_a_container_that_holds_the_only_copy() -> anyhow::Result<()> {
+    let home = crate::session::test_support::isolate_app_dir();
+    let runtime = crate::session::test_support::FakeAppleContainer::new(home.path());
+    // Ends the launch after Recreate container removed the old container.
+    runtime.fail_links();
+    crate::session::config::update_app_state(|state| {
+        state.has_acknowledged_agent_hooks = true;
+    })?;
+    crate::session::config::update_config(|c| {
+        c.host_hooks.before_start =
+            vec!["echo ANTHROPIC_API_KEY=sk-hook; echo OPENAI_API_KEY=sk-hook".into()];
+    })?;
+    let project = crate::session::test_support::project_dir(home.path());
+    for structured in [false, true] {
+        let mut row = Instance::new("only-copy", &project);
+        row.source_profile = "default".into();
+        row.tool = "claude".into();
+        row.status = Status::Stopped;
+        row.sandbox_store_generation = 2;
+        if structured {
+            row.view = crate::session::View::Structured;
+            row.agent_name = Some("claude".into());
+            row.mark_idle_dormant();
+        }
+        row.sandbox_info = Some(serde_json::from_value(serde_json::json!({
+            "enabled": true, "image": "ubuntu:latest", "container_name": "only-copy",
+        }))?);
+        runtime.create_old(&row.id, false, false, &[]);
+        crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+        let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
+        crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+
+        let response = lifecycle::prepare_agent_session(
+            state.clone(),
+            row.id.clone(),
+            Ok(None),
+            lifecycle::AgentPreparation::Restart,
+            Some(Arc::new(crate::daemon::RestartSessionBody {
+                tool: Some("codex".into()),
+                ..Default::default()
+            })),
+        )
+        .await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        let body = String::from_utf8_lossy(&body);
+        assert!(runtime.calls("delete").is_empty(), "{structured}: {body}");
+        assert_eq!(status, StatusCode::CONFLICT, "{structured}: {body}");
+        assert!(body.contains("container cp"), "{structured}: {body}");
+        let stored = crate::session::Storage::open_unwatched("default")?.load()?;
+        assert_eq!(stored[0].tool, "claude");
+
+        let _ = recreate_container(State(state), Path(row.id.clone())).await;
+        assert!(!runtime.calls("delete").is_empty(), "{structured}");
+        runtime.forget_calls();
+    }
+    Ok(())
+}
+
 /// A restart that changes the tool is admitted on the launch it makes, not on the row it
 /// leaves: the hook runs for the incoming tool, and a restart into a tool without a sandbox
 /// login is not held by the outgoing tool's login.

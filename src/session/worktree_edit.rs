@@ -106,6 +106,15 @@ pub fn worktree_branch_rename_required(
     rename_branch && git_sanitize_branch_name(new_name) != worktree_info.branch
 }
 
+/// Why a sandbox container keeps the worktree where it is.
+#[derive(Debug, thiserror::Error)]
+pub enum WorktreeHold {
+    #[error("sandbox container still holds the worktree; stop the session first")]
+    Mounted,
+    #[error(transparent)]
+    OnlyCopy(#[from] super::SandboxRefusal),
+}
+
 /// Release a sandbox session's hold on its worktree directory ahead of a
 /// `git worktree move`, and report whether the worktree is *still* held.
 ///
@@ -147,14 +156,18 @@ pub fn worktree_branch_rename_required(
 /// that would let the rename proceed against a live container. This function
 /// is *the* barrier that stops the failed rename, not a best-effort post-move
 /// cleanup.
-pub fn ensure_sandbox_container_released(session_id: &str, is_sandboxed: bool) -> bool {
+pub fn ensure_sandbox_container_released(
+    session_id: &str,
+    is_sandboxed: bool,
+) -> Result<(), WorktreeHold> {
     if !is_sandboxed {
-        return false;
+        return Ok(());
     }
     let container = DockerContainer::from_session_id(session_id);
     match container.probe_running() {
-        Probe::Running => true,
+        Probe::Running => Err(WorktreeHold::Mounted),
         Probe::NotRunning => {
+            super::unmounted_store::ensure_removable(&container, session_id)?;
             // Stopped, but a surviving container still pins the bind mount.
             // Dropping it now is what makes the rename succeed. Non-force, so a
             // container that came back up between the probe above and here is
@@ -168,9 +181,9 @@ pub fn ensure_sandbox_container_released(session_id: &str, is_sandboxed: bool) -
                         session = %session_id,
                         "removed stopped sandbox container to release its bind mount before the worktree move"
                     );
-                    false
+                    Ok(())
                 }
-                Teardown::AlreadyGone => false,
+                Teardown::AlreadyGone => Ok(()),
                 // Couldn't drop it, so assume it still holds the mount and fail the rename with a
                 // real reason instead of letting git fail with a bare `Permission denied`.
                 Teardown::Failed(e) => {
@@ -180,7 +193,7 @@ pub fn ensure_sandbox_container_released(session_id: &str, is_sandboxed: bool) -
                         error = %e,
                         "failed to remove stopped sandbox container before the worktree move; reporting the worktree as held"
                     );
-                    true
+                    Err(WorktreeHold::Mounted)
                 }
             }
         }
@@ -191,7 +204,7 @@ pub fn ensure_sandbox_container_released(session_id: &str, is_sandboxed: bool) -
                 error = %e,
                 "docker inspect failed while probing sandbox container for the worktree rename gate; failing closed and reporting the worktree as held to prevent a failed rename against a possibly-live container"
             );
-            true
+            Err(WorktreeHold::Mounted)
         }
     }
 }
@@ -222,6 +235,11 @@ pub fn discard_sandbox_container_after_move(session_id: &str, is_sandboxed: bool
         return;
     }
     let container = DockerContainer::from_session_id(session_id);
+    if let Err(refusal) = super::unmounted_store::ensure_removable(&container, session_id) {
+        tracing::warn!(target: "containers.runtime", session = %session_id, %refusal,
+            "kept a stale sandbox container after the worktree move");
+        return;
+    }
     match container.discard() {
         Teardown::Removed => tracing::info!(
             target: "containers.runtime",

@@ -38,12 +38,11 @@
 
 use super::*;
 use crate::session::sandbox_login::LaunchAuth;
-use crate::session::{SessionStore, Storage};
+use crate::session::unmounted_store::{self, run_container_script};
+use crate::session::{SandboxRefusal, SessionStore, Storage};
 
 const IDENTITY_PUBLISHER_DEPENDENCY_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(2);
-
-const CONTAINER_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether the image carries what a shell hook publisher runs on. A shell hook is the
 /// `aoe hooks` script, so the image needs `sh` and `jq`.
@@ -87,23 +86,14 @@ fn identity_publisher_mount_matches(
     Ok(container.mount_fingerprint_matches(config)? == Some(true))
 }
 
-/// Runs `script` with `args` in the container, bounded so a wedged runtime cannot hold a launch.
-fn run_container_script(
-    container: &containers::DockerContainer,
-    script: &str,
-    args: &[&str],
-) -> Result<std::process::Output> {
-    let script: Vec<String> = ["sh", "-c", script, "sh"]
-        .iter()
-        .chain(args)
-        .map(|arg| (*arg).to_owned())
-        .collect();
-    let argv = container.build_exec_argv("", &script);
-    let (program, args) = argv.split_first().context("empty container command")?;
-    let mut command = std::process::Command::new(program);
-    command.args(args).stdin(std::process::Stdio::null());
-    crate::process::run_with_timeout(&mut command, CONTAINER_SCRIPT_TIMEOUT)?
-        .context("the container runtime did not answer in time")
+/// Links each target, path pair of its arguments.
+fn home_link_script(created: bool) -> String {
+    let test = if created {
+        ""
+    } else {
+        r#"[ -e "$2" ] || [ -L "$2" ] || "#
+    };
+    format!(r#"while [ $# -gt 1 ]; do {test}ln -sfn "$1" "$2" || exit 1; shift 2; done"#)
 }
 
 /// Make `config.home_links` in the container. A new container's image may ship the file, so
@@ -117,19 +107,12 @@ fn link_home_files(
     if config.home_links.is_empty() {
         return Ok(());
     }
-    let test = if created {
-        ""
-    } else {
-        r#"[ -e "$2" ] || [ -L "$2" ] || "#
-    };
-    let script =
-        format!(r#"while [ $# -gt 1 ]; do {test}ln -sfn "$1" "$2" || exit 1; shift 2; done"#);
     let paths: Vec<_> = config
         .home_links
         .iter()
         .flat_map(|link| [link.target.as_str(), link.path.as_str()])
         .collect();
-    let output = run_container_script(container, &script, &paths)?;
+    let output = run_container_script(container, &home_link_script(created), &paths)?;
     anyhow::ensure!(
         output.status.success(),
         "{}",
@@ -138,59 +121,10 @@ fn link_home_files(
     Ok(())
 }
 
-/// What to tell the user when `container` predates [`link_home_files`] and so runs without its
-/// agent store: its conversations are on the container's own disk only.
-fn unmounted_store_notice(
-    container: &containers::DockerContainer,
-    config: &crate::containers::ContainerConfig,
-) -> Option<String> {
-    use crate::containers::container_interface::dropped_directory_mounts;
-    if config.home_links.is_empty() {
-        return None;
-    }
-    let inspected = container
-        .inspect()
-        .inspect_err(|error| {
-            tracing::warn!(target: "containers.runtime", name = %container.name, %error,
-                "could not check whether the agent store is mounted");
-        })
-        .ok()??;
-    let (store, _) = dropped_directory_mounts(&inspected.bind_mounts)
-        .into_iter()
-        .find(|(_, file)| {
-            config
-                .home_links
-                .iter()
-                .any(|link| link.path == file.container_path)
-        })?;
-    // A runtime with the bug fixed mounts it after all.
-    let probe = run_container_script(
-        container,
-        r#"while read -r _ _ _ _ path _; do if [ "$path" = "$1" ]; then echo mounted; fi; done < /proc/self/mountinfo && echo checked"#,
-        &[&store.container_path],
-    );
-    match probe.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned()) {
-        Ok(answer) if answer == "checked" => {}
-        Ok(answer) if answer.starts_with("mounted") => return None,
-        answer => {
-            tracing::warn!(target: "containers.runtime", name = %container.name, ?answer,
-                "could not check whether the agent store is mounted");
-            return None;
-        }
-    }
-    tracing::warn!(target: "containers.runtime", name = %container.name, store = %store.host_path,
-        "the agent store is not mounted; conversations are only on the container's disk");
-    Some(format!(
-        "This session's conversation is saved only inside its sandbox container, because Apple Container \
-         did not connect the folder AoE keeps it in. Removing or recreating the container deletes the conversation. \
-         To keep it, wait until the agent is idle and run the command below on your Mac while the container is \
-         running (needs Apple Container 1.0.0 or newer). Then open this session's menu in the web dashboard and \
-         choose More > Recreate container. The command: container cp {}:{}/projects {}",
-        container.name,
-        store.container_path,
-        crate::session::environment::shell_escape(&store.host_path),
-    ))
-}
+/// The next step for a launch whose home files could not be linked.
+const LINK_FAILURE_STEP: &str =
+    "The agent was not started. Start the session again. If this repeats, check \
+    that the sandbox image has `ln` and lets its user write to /root.";
 
 /// How long a resolved `host_hooks.before_start` environment stays good for the next
 /// container come-up. A session held longer re-runs the hook, so it never starts on a stale
@@ -509,6 +443,8 @@ impl Instance {
         if container.is_running()? {
             return Ok(false);
         }
+        // The move removes the stopped container.
+        unmounted_store::ensure_removable(container, &self.id)?;
         store
             .migrate_sandbox_store(&self.id, container.runtime())
             .map_err(|error| {
@@ -572,9 +508,22 @@ impl Instance {
             identity_publisher_mount_matches(container, config)?,
             || hook_runtime_available(container),
         );
-        link_home_files(container, config, false)
-            .context("could not link the agent's settings into the sandbox")?;
-        self.sandbox_notice = unmounted_store_notice(container, config);
+        if let Err(error) = link_home_files(container, config, false) {
+            tracing::warn!(target: "containers.runtime", session = %self.id, name = %container.name,
+                error = %format_args!("{error:#}"), "could not link the home files in a reused container");
+            return Err(SandboxRefusal(format!(
+                "The agent's settings could not be connected to the sandbox. Nothing was deleted. {LINK_FAILURE_STEP}"
+            ))
+            .into());
+        }
+        self.sandbox_notice = match unmounted_store::find(container) {
+            Ok(found) => found.map(|found| found.notice(container, &self.id)),
+            Err(error) => {
+                tracing::warn!(target: "containers.runtime", session = %self.id, name = %container.name,
+                    error = %format_args!("{error:#}"), "could not check whether the agent store is mounted");
+                None
+            }
+        };
         self.refresh_container_id(container)?;
         let id = self
             .sandbox_info
@@ -690,6 +639,11 @@ impl Instance {
                 reloaded.context(
                     "cannot confirm the session's tool before removing its sandbox container",
                 )?;
+                if self.terminal_destination_preflight {
+                    unmounted_store::ensure_removable(&container, &self.id)?;
+                } else {
+                    unmounted_store::ensure_replaceable(&container, &self.id)?;
+                }
                 tracing::info!(
                     target: "containers.runtime",
                     session = %self.id,
@@ -774,6 +728,7 @@ impl Instance {
             if self.sandbox_store_generation >= container_config::CURRENT_SANDBOX_STORE_GENERATION
                 && container.sandbox_store_generation_matches()? == Some(false)
             {
+                unmounted_store::ensure_removable(&container, &self.id)?;
                 anyhow::bail!(
                     "running sandbox {} uses a legacy store generation; stop it before relaunch",
                     self.id
@@ -789,6 +744,7 @@ impl Instance {
             }
             // Still rotating the copy in its store.
             if self.predates_shared_credential(&container, &command, &profile_config.session)? {
+                unmounted_store::ensure_removable(&container, &self.id)?;
                 anyhow::bail!(
                     "running sandbox {} predates the shared credential file; stop it, then relaunch to rebuild it",
                     self.id
@@ -823,6 +779,7 @@ impl Instance {
         let mut recreate = false;
         if container.exists()? {
             if container.sandbox_store_generation_matches()? == Some(false) {
+                unmounted_store::ensure_removable(&container, &self.id)?;
                 if acp_workspace_guard {
                     self.ensure_planned_mount_is_project(&launch_config)?;
                 }
@@ -849,6 +806,7 @@ impl Instance {
                 // refreshes.
                 recreate = container.shared_credential_mounts_match(&config)? == Some(false);
                 if recreate {
+                    unmounted_store::ensure_removable(&container, &self.id)?;
                     if acp_workspace_guard {
                         self.ensure_config_mounts_project(&config)?;
                     }
@@ -956,16 +914,26 @@ impl Instance {
         let (container_id, created) = container.create(&config)?;
         self.sandbox_notice = None;
         if let Err(error) = link_home_files(&container, &config, created) {
+            tracing::warn!(target: "containers.runtime", session = %self.id, id = %container_id, created,
+                error = %format_args!("{error:#}"), "could not link the home files in the sandbox container");
             // Kept, the next launch would reuse it without the agent's settings.
             if created {
                 if let Err(cleanup) = container.remove_created(&container_id) {
-                    anyhow::bail!("The sandbox could not be set up: {error:#}. Its container {container_id} could not be removed either: {cleanup}");
+                    tracing::warn!(target: "containers.runtime", session = %self.id, id = %container_id,
+                        error = %cleanup, "could not remove the unlinked sandbox container");
+                    return Err(SandboxRefusal(
+                        "The sandbox could not be set up, and its new container could not be removed. The agent was \
+                         not started. Your conversation is not in that container. Open this session's menu in the web \
+                         dashboard and choose More > Recreate container."
+                            .to_owned(),
+                    )
+                    .into());
                 }
             }
-            anyhow::bail!(
-                "The sandbox could not be set up, so the agent was not started. Start the session again. \
-                 If this repeats, check that the sandbox image has `ln` and lets its user write to /root. Details: {error:#}"
-            );
+            return Err(SandboxRefusal(format!(
+                "The sandbox could not be set up. {LINK_FAILURE_STEP}"
+            ))
+            .into());
         }
         // A timed-out create can return a container already there, built from
         // another config: its label, not this config's identity, describes it.
@@ -3229,6 +3197,113 @@ mod tests {
                 instance.container_agent_identity().unwrap(),
                 "{tool}/{detect_as}"
             );
+        }
+    }
+
+    /// An Apple container an older AoE created holds the only copy of its conversation: only the
+    /// user may remove it. (tool label, generation label, credential label, running, store mounted)
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn an_apple_container_with_the_only_copy_is_kept_and_reported() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::session::test_support::isolate_app_dir_at(temp.path());
+        let runtime = crate::session::test_support::FakeAppleContainer::new(temp.path());
+        write_shared_credential(temp.path(), &usable_credential());
+        let project = crate::session::test_support::project_dir(temp.path());
+        for (tool, generation, credential, running, mounted) in [
+            ("claude", "2", true, true, false),
+            ("codex", "2", true, false, false),
+            ("codex", "2", true, true, false),
+            ("claude", "1", true, false, false),
+            ("claude", "2", false, false, false),
+            ("claude", "2", false, true, false),
+            ("codex", "2", true, false, true),
+        ] {
+            let case = format!("{tool} {generation} {credential} {running} {mounted}");
+            let mut inst = sandboxed_instance("claude");
+            inst.project_path = project.clone();
+            inst.sandbox_store_generation = container_config::CURRENT_SANDBOX_STORE_GENERATION;
+            super::test_helpers::admit_sandbox_fixture(&inst);
+            let shared = inst.build_container_config_for_test().unwrap();
+            let shared = shared.shared_credential_label();
+            let mut labels = vec![
+                ("com.agent-of-empires.sandbox-store-generation", generation),
+                ("com.agent-of-empires.agent-tool", tool),
+            ];
+            if credential {
+                labels.push(("com.agent-of-empires.shared-credential-mounts", &shared));
+            }
+            runtime.create_old(&inst.id, running, mounted, &labels);
+            runtime.forget_calls();
+
+            let result = inst.get_container_for_instance();
+            if mounted {
+                let removed = runtime.calls("delete");
+                assert_eq!(removed.len(), 1, "{case}: a mounted store loses nothing");
+                continue;
+            }
+            // Moving the worktree needs the container gone too.
+            let released =
+                crate::session::worktree_edit::ensure_sandbox_container_released(&inst.id, true);
+            assert!(released.is_err(), "{case}");
+            assert!(runtime.calls("delete").is_empty(), "{case}");
+            let told = match result {
+                Ok(_) => inst.sandbox_notice.take().expect(&case),
+                Err(error) => error.to_string(),
+            };
+            let copy = format!(
+                "container cp {}:/root/.claude/projects '{}/.claude/sandbox-v2/{}'",
+                DockerContainer::generate_name(&inst.id),
+                temp.path().display(),
+                inst.id
+            );
+            assert!(told.contains(&copy), "{case}: {told}");
+            assert!(told.contains("More > Recreate container"), "{case}: {told}");
+            // A tool switch must not leave the old agent running, and `cp` needs it started.
+            let stopped = !runtime.calls("stop").is_empty();
+            assert_eq!(stopped, tool == "codex" && running, "{case}");
+            assert_eq!(
+                told.contains("container start"),
+                !running || stopped,
+                "{case}: {told}"
+            );
+        }
+    }
+
+    /// Links replace what a new container's image ships and keep what a reused one holds; a new
+    /// container that cannot be linked is removed.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn home_links_keep_a_reused_containers_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::session::test_support::isolate_app_dir_at(temp.path());
+        let runtime = crate::session::test_support::FakeAppleContainer::new(temp.path());
+        write_shared_credential(temp.path(), &usable_credential());
+        let mut inst = sandboxed_instance("claude");
+        inst.project_path = crate::session::test_support::project_dir(temp.path());
+        inst.sandbox_store_generation = container_config::CURRENT_SANDBOX_STORE_GENERATION;
+        super::test_helpers::admit_sandbox_fixture(&inst);
+        runtime.fail_links();
+        let error = inst.get_container_for_instance().err().expect("links fail");
+        assert_eq!(
+            runtime.calls("delete"),
+            ["delete -f new-container"],
+            "{error:#}"
+        );
+        assert!(!error.to_string().contains("read-only"), "{error}");
+
+        let (path, target) = (temp.path().join("file"), temp.path().join("store-file"));
+        for created in [false, true] {
+            std::fs::write(&path, "the agent's own").unwrap();
+            let status = std::process::Command::new("sh")
+                .args(["-c", &home_link_script(created), "sh"])
+                .args([&target, &path])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(path.is_symlink(), created);
         }
     }
 

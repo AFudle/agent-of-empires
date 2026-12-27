@@ -344,6 +344,9 @@ fn launch_error_response(context: &str, error: &anyhow::Error) -> Response {
         // The hook's own failure, in fixed words; a switch queues nothing.
         return crate::server::api::before_start_hook_failed_response(hook);
     }
+    if let Some(refusal) = error.downcast_ref::<crate::session::SandboxRefusal>() {
+        return crate::server::api::sandbox_refused_response(refusal);
+    }
     if error.is::<crate::session::SessionGone>() {
         return session_not_found();
     }

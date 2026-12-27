@@ -901,6 +901,12 @@ async fn edit_session(
                 check_explicit_branch_claims(native.storage(), &before, current_path, edit)?;
             }
         }
+        // Before the worker stops: the edit removes the container.
+        if moves_workspace && before.is_sandboxed() {
+            let container = crate::containers::DockerContainer::from_session_id(&before.id);
+            crate::session::unmounted_store::ensure_removable(&container, &before.id)
+                .map_err(RenameRefusal::from)?;
+        }
         if recovered.is_some() && moves_workspace && (before.is_structured() || cli_rename) {
             release_recovered_sandbox(&before, false)?;
         }
@@ -1314,6 +1320,7 @@ fn session_edit_error(
             RenameRefusal::Running | RenameRefusal::ContainerHoldsWorktree => {
                 ApiErrorCode::SessionRunning
             }
+            RenameRefusal::OnlyCopy(_) => ApiErrorCode::WorktreeEditConflict,
             RenameRefusal::Tied => ApiErrorCode::WorktreeTied,
         };
         return if typed_worktree_errors {

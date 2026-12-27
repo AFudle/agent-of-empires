@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 use crate::session::worktree_edit::{
     discard_sandbox_container_after_move, edit_worktree_workdir, ensure_sandbox_container_released,
-    WorktreeEditError, WorktreeEditOutcome, WorktreeEditRequest,
+    WorktreeEditError, WorktreeEditOutcome, WorktreeEditRequest, WorktreeHold,
 };
 use crate::session::{duplicate_session_error, is_duplicate_session, Instance};
 
@@ -18,6 +18,8 @@ pub enum RenameRefusal {
         "The sandbox container still holds the worktree; stop it before renaming its directory"
     )]
     ContainerHoldsWorktree,
+    #[error(transparent)]
+    OnlyCopy(#[from] crate::session::SandboxRefusal),
     #[error("Renaming is unified while Tie Worktree Directory to Session Name is on; rename the session instead")]
     Tied,
 }
@@ -84,10 +86,13 @@ pub fn ensure_container_released(
     sandboxed: bool,
     change: WorktreeChange,
 ) -> Result<(), RenameRefusal> {
-    if change.moves_dir && ensure_sandbox_container_released(session_id, sandboxed) {
-        return Err(RenameRefusal::ContainerHoldsWorktree);
+    if !change.moves_dir {
+        return Ok(());
     }
-    Ok(())
+    ensure_sandbox_container_released(session_id, sandboxed).map_err(|hold| match hold {
+        WorktreeHold::Mounted => RenameRefusal::ContainerHoldsWorktree,
+        WorktreeHold::OnlyCopy(refusal) => refusal.into(),
+    })
 }
 
 /// Apply the git edit, then drop the now-stale sandbox container if the
