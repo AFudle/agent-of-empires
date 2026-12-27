@@ -242,7 +242,7 @@ impl StartupErrorDetail {
             }
             | Self::UnparseableAgentVersion {
                 install_command, ..
-            } => Some(install_command),
+            } => Some(install_command.as_str()),
             Self::UnsupportedProtocolVersion {
                 install_command, ..
             } => install_command.as_deref(),
