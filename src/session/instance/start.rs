@@ -2290,6 +2290,8 @@ mod tests {
         sandboxed: bool,
         restart: bool,
         lives: &'static str,
+        /// How many panes run the agent.
+        launches: usize,
     }
 
     const RELAUNCH: Relaunch = Relaunch {
@@ -2299,6 +2301,7 @@ mod tests {
         sandboxed: false,
         restart: true,
         lives: "*--session-id*) exec sleep 60 ;;",
+        launches: 2,
     };
 
     /// Reinstall `plugin` with `from` replaced by `to` in its manifest.
@@ -2374,7 +2377,17 @@ mod tests {
         }
         .unwrap();
         row.stop_and_flush_poller();
-        let launches = std::fs::read_to_string(&log).unwrap_or_default();
+        // A launch can settle before its pane has run the agent.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let launches = loop {
+            let launches = std::fs::read_to_string(&log).unwrap_or_default();
+            if launches.lines().count() >= relaunch.launches
+                || std::time::Instant::now() >= deadline
+            {
+                break launches;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
         let launches = launches.lines().map(str::to_owned).collect();
         let stored = storage.load().unwrap().remove(0);
         (outcome, [row, stored], launches)
@@ -2431,6 +2444,7 @@ mod tests {
             let (outcome, [row, stored], launches) = relaunch_unwritten(
                 Relaunch {
                     lives: "",
+                    launches: if confirmed { 1 } else { 2 },
                     ..RELAUNCH
                 },
                 |row| {
@@ -2575,6 +2589,7 @@ mod tests {
                 Relaunch {
                     manifest,
                     sandboxed,
+                    launches: 1,
                     ..RELAUNCH
                 },
                 |_| {},
@@ -2637,6 +2652,7 @@ mod tests {
             let (outcome, [_, stored], launches) = relaunch_unwritten(
                 Relaunch {
                     sandboxed,
+                    launches: 1,
                     ..RELAUNCH
                 },
                 edit,
