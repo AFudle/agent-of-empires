@@ -969,6 +969,19 @@ impl Instance {
             .filter(|active| pin.session_id == sid && active.launch_id == pin.launch_id)
     }
 
+    /// As [`Self::launch_reported_unwritten`], for a last launch that resolved no execution. Two
+    /// such launches have no identity to compare, so the same plugin must own both.
+    pub(super) fn unresolved_launch_reported_unwritten(&self, sid: &str) -> bool {
+        self.unwritten_pin
+            .as_ref()
+            .zip(self.unresolved_launch.as_ref())
+            .is_some_and(|(pin, launch)| {
+                pin.session_id == sid
+                    && pin.launch_id == launch.launch_id
+                    && crate::plugin::agent_integration::owns_capture(self, &launch.plugin)
+            })
+    }
+
     /// Drops a spent fork parent, and returns a pending one whose child is absent.
     pub(crate) fn unwritten_fork_parent(&mut self) -> Option<ConversationBinding> {
         if !self.resume_intent.is_default() || self.resume_binding.is_none() {

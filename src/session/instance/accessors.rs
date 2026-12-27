@@ -129,6 +129,7 @@ impl Instance {
             resume_binding: None,
             active_execution: None,
             sandbox_launch: None,
+            unresolved_launch: None,
             minted_launch: None,
             unwritten_pin: None,
             omp_capture_generation: None,
@@ -1266,6 +1267,7 @@ impl Instance {
             active: None,
             pi_session_path: None,
             minted_launch: None,
+            unresolved_launch: None,
         })
     }
 

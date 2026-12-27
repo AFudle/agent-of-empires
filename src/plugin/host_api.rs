@@ -730,9 +730,9 @@ const CAPTURE_EXISTS_API_VERSION: u32 = 75;
 /// resumed as known. Absence, for an id no report has confirmed that the launch the row last
 /// ran minted, once that launch has ended, makes the next launch start that id fresh instead
 /// of resuming it. Both need the row's reserved
-/// binding (reserved, or published by the sidecar) and the `launch_id` it last ran, and neither
-/// applies while a start is in progress; a report that does not fit is refused with
-/// `applied = false` and a reason.
+/// binding (reserved, or published by the sidecar), or a last launch that resolved no execution to
+/// bind, and the `launch_id` it last ran, and neither applies while a start is in progress; a
+/// report that does not fit is refused with `applied = false` and a reason.
 fn session_capture_exists(
     state: &HostApiState,
     ctx: &PluginRpcContext,
@@ -812,7 +812,9 @@ fn session_capture_exists(
                 Some(&ConversationProvenance::Asserted | &ConversationProvenance::Imported) => {
                     exists
                 }
-                Some(&ConversationProvenance::Unknown) | None => false,
+                Some(&ConversationProvenance::Unknown) => false,
+                // A launch that resolved no execution binds nothing; its own record stands in.
+                None => row.unresolved_launch.is_some(),
             };
             if !accepted {
                 return Ok(Some("unbound"));
@@ -835,7 +837,11 @@ fn session_capture_exists(
                     }
                 }
             });
-            if !captured {
+            let unresolved = row
+                .unresolved_launch
+                .as_ref()
+                .is_some_and(|launch| launch.plugin == ctx.plugin_id);
+            if !captured && !unresolved {
                 return Ok(Some("unbound"));
             }
             if matches!(row.status, Status::Starting)
@@ -2832,13 +2838,24 @@ method = "{tool}.session_id"
         launch: &str,
         exists: bool,
     ) -> Result<Value, DispatchError> {
+        report_as(state, "acme.capture", id, "minted", launch, exists)
+    }
+
+    pub(crate) fn report_as(
+        state: &HostApiState,
+        plugin: &str,
+        id: &str,
+        sid: &str,
+        launch: &str,
+        exists: bool,
+    ) -> Result<Value, DispatchError> {
         dispatch(
             state,
-            &ctx_for("acme.capture", &[CAP_SESSION_WRITE]),
+            &ctx_for(plugin, &[CAP_SESSION_WRITE]),
             "session.capture.exists",
             &json!({
                 "session_id": id,
-                "agent_session_id": "minted",
+                "agent_session_id": sid,
                 "launch_id": launch,
                 "exists": exists,
             }),

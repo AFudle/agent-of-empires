@@ -44,7 +44,7 @@ mod execution;
 pub use capture_slot::{Held, Unserved};
 pub use execution::{
     ActiveExecution, CaptureContext, ConversationKey, ConversationState, MintedLaunch,
-    SandboxLaunch, UnwrittenPin,
+    SandboxLaunch, UnresolvedLaunch, UnwrittenPin,
 };
 pub use execution::{
     ConversationBinding, ConversationProvenance, ExecutionBinding, ExecutionLocation,
@@ -1055,6 +1055,9 @@ pub struct Instance {
     /// without it is unmarked: a restart stops nothing in its container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sandbox_launch: Option<SandboxLaunch>,
+    /// Set in place of `active_execution` by a plugin's launch that resolved no execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unresolved_launch: Option<UnresolvedLaunch>,
     /// The launch that minted the stored unconfirmed id; gates a capture owner's absence report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) minted_launch: Option<MintedLaunch>,

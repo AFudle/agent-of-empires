@@ -59,6 +59,7 @@ pub(crate) fn instance() -> Value {
         "active": active,
         "pi_session_path": "/pi",
         "minted_launch": {"session_id": "sid", "launch_id": "l", "confirmed": true},
+        "unresolved_launch": {"launch_id": "l", "plugin": "p"},
     });
     let scopes = json!([{"state": "owned", "unit": "u"}, {"state": "unscoped"}]);
     let prime = json!({"state": "owned", "runtime": crate::process::prime::persisted_sample()});
@@ -259,6 +260,7 @@ pub(crate) fn instance() -> Value {
         "sandbox_launch": {"launch_id": "l", "container": container},
         "launch_declaration": {"plugin": "agent-of-empires.claude", "command": "claude"},
         "minted_launch": {"session_id": "sid", "launch_id": "l", "confirmed": true},
+        "unresolved_launch": {"launch_id": "l", "plugin": "p"},
         "unwritten_pin": {"session_id": "sid", "launch_id": "l"},
         "host_terminal_takeover_owner": "agent-of-empires.prime-agent",
         "omp_capture_generation": "g",

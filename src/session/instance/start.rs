@@ -491,6 +491,7 @@ impl Instance {
             }
         };
         target.active = self.active_execution.clone();
+        target.unresolved_launch.clone_from(&self.unresolved_launch);
         let profile = storage.storage().profile().to_owned();
         let identity = storage.storage().bound_profile_identity()?;
         storage.update(|rows, _| {
@@ -1236,6 +1237,7 @@ impl Instance {
             .filter(|execution| execution.inputs.container.is_none())
             .map(|execution| execution.program.clone());
         self.sandbox_launch = prepared.sandbox_launch.take();
+        self.unresolved_launch = prepared.unresolved_launch.take();
         self.record_launch_declaration(prepared.launch_declaration.take());
         if let Some(execution) = prepared.execution.take() {
             let attested = self.attested_claude_store_route(&execution);
@@ -1326,23 +1328,7 @@ impl Instance {
                 }
                 super::execution::attest_observed_default_store(&mut binding, attested.as_ref());
                 self.attest_launch_default_store(attested.as_ref());
-                // A launch that resumes the id leaves the minting launch's record alone; one that
-                // starts it fresh mints it again, whatever its provenance.
-                if !prepared.is_existing
-                    && !matches!(prepared.expected_conversation.intent, ResumeIntent::Use(_))
-                {
-                    self.minted_launch = Some(super::MintedLaunch {
-                        session_id: sid.clone(),
-                        launch_id: launch_id.clone(),
-                        confirmed: false,
-                    });
-                } else if self
-                    .minted_launch
-                    .as_ref()
-                    .is_some_and(|minted| minted.session_id != sid)
-                {
-                    self.minted_launch = None;
-                }
+                self.record_minted_launch(prepared, &sid, &launch_id);
                 self.set_agent_conversation(Some(sid), Some(binding), self.pi_session_path.clone());
             } else {
                 self.minted_launch = None;
@@ -1357,6 +1343,32 @@ impl Instance {
             {
                 self.agent_session_binding = None;
             }
+            if let (Some(sid), Some(launch)) = (
+                self.agent_session_id.clone(),
+                self.unresolved_launch.clone(),
+            ) {
+                self.record_minted_launch(prepared, &sid, &launch.launch_id);
+            }
+        }
+    }
+
+    /// A launch that resumes the id leaves the minting launch's record alone; one that starts it
+    /// fresh mints it again, whatever its provenance.
+    fn record_minted_launch(&mut self, prepared: &PreparedLaunch, sid: &str, launch_id: &str) {
+        if !prepared.is_existing
+            && !matches!(prepared.expected_conversation.intent, ResumeIntent::Use(_))
+        {
+            self.minted_launch = Some(super::MintedLaunch {
+                session_id: sid.to_owned(),
+                launch_id: launch_id.to_owned(),
+                confirmed: false,
+            });
+        } else if self
+            .minted_launch
+            .as_ref()
+            .is_some_and(|minted| minted.session_id != sid)
+        {
+            self.minted_launch = None;
         }
     }
 
@@ -1686,6 +1698,7 @@ mod tests {
                 expected_prior_omp_generation: None,
                 execution: None,
                 sandbox_launch: launched.clone(),
+                unresolved_launch: None,
                 launch_declaration: None,
                 require_conversation_publication: false,
             };
@@ -1741,6 +1754,7 @@ mod tests {
             expected_prior_omp_generation: None,
             execution: Some(execution),
             sandbox_launch: None,
+            unresolved_launch: None,
             launch_declaration: None,
             require_conversation_publication: false,
         };
@@ -2017,6 +2031,185 @@ mod tests {
         assert!(inst
             .prepare_launch_command(inst.conversation_state())
             .is_err());
+    }
+
+    /// A stopped row whose tool `plugin` preassigns ids for and captures, on the host or in an
+    /// Apple Container.
+    fn preassigned_row(
+        root: &std::path::Path,
+        plugin: &str,
+        tool: &str,
+        sandboxed: bool,
+    ) -> (impl Sized, String) {
+        use crate::plugin::host_api::tests::{install_capture_plugin_at, install_plugin_manifest};
+        let reload = crate::plugin::ReloadRegistryOnDrop;
+        let home = crate::session::test_support::isolate_app_dir_at(root);
+        install_capture_plugin_at(plugin, tool, 75);
+        let path = crate::plugin::plugins_dir()
+            .unwrap()
+            .join(plugin)
+            .join("aoe-plugin.toml");
+        let manifest = std::fs::read_to_string(path)
+            .unwrap()
+            .replace("sandbox = \"unsupported\"", "sandbox = \"pane_scoped\"")
+            .replace(
+                "preassign = true\n",
+                "preassign = true\n[agent_integrations.launch.env]\nLAUNCH = \"{launch_id}\"\n",
+            );
+        install_plugin_manifest(plugin, &manifest);
+        let (runtime, mut inst) = super::super::test_helpers::apple_container_instance(root, tool);
+        let agent = crate::session::test_support::install_login_shell_path_command(
+            root,
+            tool,
+            "#!/bin/sh\nexit 1\n",
+        );
+        if !sandboxed {
+            inst.sandbox_info = None;
+        }
+        inst.status = Status::Stopped;
+        let id = inst.id.clone();
+        crate::session::Storage::new_unwatched("default")
+            .unwrap()
+            .update(|rows, _| {
+                rows.push(inst.clone());
+                Ok(())
+            })
+            .unwrap();
+        ((agent, runtime, home, reload), id)
+    }
+
+    /// Prepare, apply and publish one start of the stored row. A host launch resolves an execution
+    /// unless `unresolved` injects the failure; an Apple Container one never does.
+    fn publish_start(id: &str, unresolved: bool) -> (PreparedLaunch, Instance) {
+        let storage = crate::session::Storage::new_unwatched("default").unwrap();
+        let load = || {
+            let rows = storage.load().unwrap();
+            rows.into_iter().find(|row| row.id == id).unwrap()
+        };
+        let mut inst = load();
+        super::super::execution::FAIL_NEXT_NATIVE_RESOLUTION
+            .with(|fail| fail.set(unresolved && !inst.is_sandboxed()));
+        let mut prepared = inst
+            .prepare_launch_command(inst.conversation_state())
+            .unwrap_or_else(|error| panic!("the start was refused: {error:#}"));
+        assert_eq!(prepared.execution.is_none(), unresolved);
+        inst.apply_prepared_launch_state(&mut prepared, None);
+        assert_eq!(
+            inst.persist_session_id_with_storage(&storage, &prepared.expected_conversation),
+            SidPersistOutcome::Published
+        );
+        // The launch commit stores the owner.
+        storage
+            .update(|rows, _| {
+                let row = rows.iter_mut().find(|row| row.id == id).unwrap();
+                row.launch_declaration.clone_from(&inst.launch_declaration);
+                Ok(())
+            })
+            .unwrap();
+        (prepared, load())
+    }
+
+    /// A preassigned launch that resolves no execution still names a minted id, and its
+    /// environment, its record and the mint share one launch id.
+    #[test]
+    #[serial_test::serial]
+    fn an_unresolved_preassigned_launch_mints_and_records_its_id() {
+        for sandboxed in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (_guards, id) =
+                preassigned_row(tmp.path(), "acme.capture", "capture-helper", sandboxed);
+
+            let (prepared, row) = publish_start(&id, true);
+
+            let sid = row.agent_session_id.clone().unwrap();
+            let launch = row.unresolved_launch.clone().unwrap();
+            let command = prepared.command.unwrap();
+            assert!(
+                command.contains(&format!("--session-id {sid}")),
+                "{command}"
+            );
+            let named = ("LAUNCH".to_owned(), launch.launch_id.clone());
+            assert!(
+                prepared.launch_env.container.contains(&named)
+                    || command.contains(&format!("LAUNCH='{}'", launch.launch_id)),
+                "{command}"
+            );
+            assert_eq!(launch.plugin, "acme.capture");
+            assert_eq!(
+                crate::plugin::agent_integration::active_launch(&row),
+                Some(launch.launch_id.as_str())
+            );
+            let minted = row.minted_launch.unwrap();
+            assert_eq!(
+                (minted.session_id, minted.launch_id, minted.confirmed),
+                (sid, launch.launch_id, false)
+            );
+            assert!(row.agent_session_binding.is_none());
+        }
+    }
+
+    /// The next start resumes the id, also for a takeover of a bundled tool, and the plugin can
+    /// confirm it from that launch without the following start being refused.
+    #[test]
+    #[serial_test::serial]
+    fn an_unresolved_preassigned_id_resumes_before_and_after_it_is_confirmed() {
+        use crate::plugin::host_api::tests::{report_as, state};
+        for (plugin, tool, sandboxed) in [
+            ("acme.capture", "capture-helper", true),
+            ("aoe.capture", "claude", true),
+            ("aoe.capture", "claude", false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (_guards, id) = preassigned_row(tmp.path(), plugin, tool, sandboxed);
+            let (_, first) = publish_start(&id, true);
+            let sid = first.agent_session_id.unwrap();
+
+            for confirmed in [false, true] {
+                let (prepared, row) = publish_start(&id, true);
+                let command = prepared.command.unwrap();
+                assert!(
+                    prepared.is_existing && command.contains(&format!("--resume {sid}")),
+                    "{tool} {command}"
+                );
+                assert_eq!(row.minted_launch.unwrap().confirmed, confirmed);
+                let launch = row.unresolved_launch.unwrap().launch_id;
+                assert_eq!(
+                    report_as(&state(tmp.path()), plugin, &id, &sid, &launch, true).unwrap(),
+                    serde_json::json!({ "applied": true })
+                );
+            }
+        }
+    }
+
+    /// An absence report starts the id fresh only while launches stay unresolved: a resolved one
+    /// has a store the report says nothing about.
+    #[test]
+    #[serial_test::serial]
+    fn an_unresolved_absent_id_starts_fresh_only_on_another_unresolved_launch() {
+        use crate::plugin::host_api::tests::{report_as, state};
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = "acme.capture";
+        let (_guards, id) = preassigned_row(tmp.path(), plugin, "capture-helper", false);
+        let (_, mut row) = publish_start(&id, true);
+        let sid = row.agent_session_id.clone().unwrap();
+
+        for (unresolved, flag) in [(true, "--session-id"), (false, "--resume")] {
+            let launch = row.unresolved_launch.unwrap().launch_id;
+            assert_eq!(
+                report_as(&state(tmp.path()), plugin, &id, &sid, &launch, false).unwrap(),
+                serde_json::json!({ "applied": true })
+            );
+            let (prepared, next) = publish_start(&id, unresolved);
+            let command = prepared.command.unwrap();
+            assert!(command.contains(&format!("{flag} {sid}")), "{command}");
+            assert_eq!(next.unresolved_launch.is_some(), unresolved);
+            assert_eq!(next.active_execution.is_some(), !unresolved);
+            assert_eq!(
+                next.minted_launch.as_ref().unwrap().launch_id == launch,
+                !unresolved
+            );
+            row = next;
+        }
     }
 
     /// A `claude` conversation recorded in `store` by the fallback, then a sidecar takeover.

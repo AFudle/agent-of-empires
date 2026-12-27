@@ -701,7 +701,11 @@
             "transcript_path": "string"
           },
           "session_id": "string",
-          "tool": "string"
+          "tool": "string",
+          "unresolved_launch": {
+            "launch_id": "string",
+            "plugin": "string"
+          }
         },
         "omp_capture_metadata": {
           "container_runtime": "string",
@@ -835,7 +839,11 @@
             "transcript_path": "string"
           },
           "session_id": "string",
-          "tool": "string"
+          "tool": "string",
+          "unresolved_launch": {
+            "launch_id": "string",
+            "plugin": "string"
+          }
         },
         "receipt": {
           "identity": {
@@ -1364,7 +1372,11 @@
               "transcript_path": "string"
             },
             "session_id": "string",
-            "tool": "string"
+            "tool": "string",
+            "unresolved_launch": {
+              "launch_id": "string",
+              "plugin": "string"
+            }
           },
           "omp_capture_metadata": {
             "container_runtime": "string",
@@ -1498,7 +1510,11 @@
               "transcript_path": "string"
             },
             "session_id": "string",
-            "tool": "string"
+            "tool": "string",
+            "unresolved_launch": {
+              "launch_id": "string",
+              "plugin": "string"
+            }
           },
           "receipt": {
             "identity": {
@@ -1694,7 +1710,11 @@
             "transcript_path": "string"
           },
           "session_id": "string",
-          "tool": "string"
+          "tool": "string",
+          "unresolved_launch": {
+            "launch_id": "string",
+            "plugin": "string"
+          }
         },
         "source_event_seq": "number",
         "stage": "string",
@@ -1818,7 +1838,11 @@
             "transcript_path": "string"
           },
           "session_id": "string",
-          "tool": "string"
+          "tool": "string",
+          "unresolved_launch": {
+            "launch_id": "string",
+            "plugin": "string"
+          }
         },
         "unborn_fence": {
           "fence_generation": "number",
@@ -1846,6 +1870,10 @@
       "trashed_at": "string",
       "unproven_native_birth_generation": "number",
       "unread": "boolean",
+      "unresolved_launch": {
+        "launch_id": "string",
+        "plugin": "string"
+      },
       "unwritten_pin": {
         "launch_id": "string",
         "session_id": "string"

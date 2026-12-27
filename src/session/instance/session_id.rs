@@ -236,21 +236,21 @@ impl Instance {
             // A plugin's absence report for the last launch's minted id; commit clears it.
             // It covers only that launch's store, so an unverifiable destination keeps resume, and
             // the launch's own declaration must still preassign, else the id resumes with its only flag.
-            let declared_preassigns = execution.and_then(|execution| match &execution.agent {
-                super::execution::NativeAgent::Declared(declared) => {
-                    Some(declared.preassigns_in(execution.inputs.container.is_some()))
-                }
-                super::execution::NativeAgent::Builtin(_) => None,
-            });
+            let declared_preassigns = self.declared_preassigns(execution);
             let preassigns = declared_preassigns == Some(true);
             let reported_unwritten = preassigns
-                && self
-                    .launch_reported_unwritten(&stored)
-                    .is_some_and(|reported| {
-                        execution.is_some_and(|execution| {
-                            Self::execution_identity_matches(&reported.binding, &execution.binding)
-                        })
-                    });
+                && execution.map_or_else(
+                    || self.unresolved_launch_reported_unwritten(&stored),
+                    |execution| {
+                        self.launch_reported_unwritten(&stored)
+                            .is_some_and(|reported| {
+                                Self::execution_identity_matches(
+                                    &reported.binding,
+                                    &execution.binding,
+                                )
+                            })
+                    },
+                );
             // An unwritten Claude pin can be created under the same ID. Uncertain reads preserve resume;
             // a container's store counts only when it is a host directory. The built-in reader also
             // answers a plugin launch while no plugin is on record as the last one to launch the tool.
@@ -340,7 +340,26 @@ impl Instance {
         (session_id, false)
     }
 
-    /// Preassign with known execution identity; otherwise capture the agent's publication.
+    /// Whether the declaration this launch runs through mints its id; `None` without one.
+    fn declared_preassigns(
+        &self,
+        execution: Option<&super::execution::NativeExecution>,
+    ) -> Option<bool> {
+        match execution {
+            Some(execution) => match &execution.agent {
+                super::execution::NativeAgent::Declared(declared) => {
+                    Some(declared.preassigns_in(execution.inputs.container.is_some()))
+                }
+                super::execution::NativeAgent::Builtin(_) => None,
+            },
+            None => self
+                .declared_agent()
+                .map(|declared| declared.preassigns_in(self.is_sandboxed())),
+        }
+    }
+
+    /// Preassign for a known agent or a declaration that asks for it; otherwise capture the
+    /// agent's publication.
     fn fresh_launch_session_id(
         &self,
         backend: Option<crate::agents::SessionCaptureBackend>,
@@ -348,6 +367,9 @@ impl Instance {
         mint_fresh_id: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
         let backend = backend?;
+        if self.declared_preassigns(execution) == Some(true) {
+            return Some(generate_session_uuid());
+        }
         if execution.is_none() && self.resolved_agent().is_none() {
             return None;
         }
@@ -355,14 +377,6 @@ impl Instance {
             crate::agents::SessionCaptureBackend::Claude => Some(generate_session_uuid()),
             crate::agents::SessionCaptureBackend::OpenCode
             | crate::agents::SessionCaptureBackend::Pi => mint_fresh_id(&self.project_path),
-            _ if execution.is_some_and(|execution| {
-                execution.agent.capture_spec().is_some_and(|capture| {
-                    capture.preassigns_in(execution.inputs.container.is_some())
-                })
-            }) =>
-            {
-                Some(generate_session_uuid())
-            }
             _ => None,
         }
     }

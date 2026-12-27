@@ -310,6 +310,7 @@ impl Instance {
                 .host_terminal_takeover_owner
                 .clone_from(&self.host_terminal_takeover_owner);
             stored.active_execution = self.active_execution.clone();
+            stored.unresolved_launch.clone_from(&self.unresolved_launch);
             if restart && stored.agent_session_id == self.agent_session_id {
                 stored.resume_probe_failed_sid = self.resume_probe_failed_sid.clone();
             }
@@ -395,6 +396,7 @@ impl Instance {
             acp_load_session_capable,
             resume_probe_failed_sid,
             active_execution,
+            unresolved_launch,
             unwritten_pin,
             launch_declaration,
             sandbox_launch,
@@ -486,6 +488,7 @@ impl Instance {
             stored.sandbox_info = self.sandbox_info.clone();
             stored.capture_started_at = self.capture_started_at;
             stored.active_execution = self.active_execution.clone();
+            stored.unresolved_launch.clone_from(&self.unresolved_launch);
             stored.release_lifecycle_reservation_if_owned(LifecycleOperation::Launch, generation);
             committed = true;
             Ok(())

@@ -294,6 +294,7 @@ impl Instance {
         self.resume_intent = ResumeIntent::Default;
         self.resume_binding = None;
         self.active_execution = None;
+        self.unresolved_launch = None;
         self.sandbox_launch = None;
         self.terminal_rebind_pending = false;
     }
@@ -363,6 +364,7 @@ impl Instance {
         self.acp_load_session_capable = None;
         self.resume_probe_failed_sid = None;
         self.active_execution = None;
+        self.unresolved_launch = None;
         // Both name a launch of the outgoing tool, which says nothing about a restored conversation.
         self.unwritten_pin = None;
         self.launch_declaration = None;

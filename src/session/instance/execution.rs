@@ -439,6 +439,14 @@ pub struct MintedLaunch {
     pub confirmed: bool,
 }
 
+/// The last launch, when a plugin's capture ran it and no native execution resolved: the launch
+/// `session.capture.exists` reports name in place of an [`ActiveExecution`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnresolvedLaunch {
+    pub launch_id: String,
+    pub plugin: String,
+}
+
 /// A sandboxed launch that resolved no native execution: the launch id its exec exported as
 /// its marker, and the container it ran in, so a restart can stop what it left there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3433,6 +3441,8 @@ pub struct ConversationState {
     pub pi_session_path: Option<String>,
     #[serde(default)]
     pub minted_launch: Option<MintedLaunch>,
+    #[serde(default)]
+    pub unresolved_launch: Option<UnresolvedLaunch>,
 }
 
 impl ConversationState {
@@ -3511,6 +3521,7 @@ impl ConversationState {
             && self.active == instance.active_execution
             && self.pi_session_path == instance.pi_session_path
             && self.minted_launch == instance.minted_launch
+            && self.unresolved_launch == instance.unresolved_launch
     }
 
     /// Whether a launch from this state resumes a conversation, as `Instance::conversation_target` decides.
@@ -3541,6 +3552,7 @@ impl Instance {
             active: self.active_execution.clone(),
             pi_session_path: self.pi_session_path.clone(),
             minted_launch: self.minted_launch.clone(),
+            unresolved_launch: self.unresolved_launch.clone(),
         }
     }
 
@@ -3757,6 +3769,7 @@ impl Instance {
         self.resume_binding = state.resume_binding;
         self.active_execution = state.active;
         self.minted_launch = state.minted_launch;
+        self.unresolved_launch = state.unresolved_launch;
     }
 
     /// Take on the execution `src` launched, settling the session-id poller with it.
@@ -3769,6 +3782,7 @@ impl Instance {
         self.capture_poller
             .settle(Held::new(&self.tool, src.active_execution.as_ref()));
         self.active_execution = src.active_execution.clone();
+        self.unresolved_launch = src.unresolved_launch.clone();
     }
 
     pub(super) fn capture_store_dir(&self) -> Option<PathBuf> {

@@ -258,6 +258,9 @@ impl Instance {
             );
             instance.active_execution = self.active_execution.clone();
             instance
+                .unresolved_launch
+                .clone_from(&self.unresolved_launch);
+            instance
                 .retroactive_capture_excludes
                 .clone_from(&self.retroactive_capture_excludes);
             instance.resume_probe_failed_sid = None;
@@ -554,6 +557,7 @@ mod tests {
             active: None,
             pi_session_path: None,
             minted_launch: None,
+            unresolved_launch: None,
         }
     }
 

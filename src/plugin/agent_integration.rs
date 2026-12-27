@@ -2273,6 +2273,12 @@ pub(crate) fn active_launch(instance: &Instance) -> Option<&str> {
         .map(|execution| execution.launch_id.as_str())
         .or_else(|| {
             instance
+                .unresolved_launch
+                .as_ref()
+                .map(|launch| launch.launch_id.as_str())
+        })
+        .or_else(|| {
+            instance
                 .sandbox_launch
                 .as_ref()
                 .map(|launch| launch.launch_id.as_str())
