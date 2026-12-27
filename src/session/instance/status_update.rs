@@ -1707,6 +1707,12 @@ mod tests {
     }
 
     fn hooked_pane_plugin_with(visible_wait: bool) -> (crate::plugin::TestRegistryGuard, Instance) {
+        // A visible rule must name a region.
+        let region = if visible_wait {
+            r#"region = "whole_recent""#
+        } else {
+            ""
+        };
         let manifest: aoe_plugin_api::PluginManifest = toml::from_str(&format!(
             r#"
 id = "acme.hooked-panes"
@@ -1730,6 +1736,7 @@ mode = "native_or_pane"
 status = "waiting"
 contains = "proceed?"
 visible = {visible_wait}
+{region}
 [[agent_integrations.detection.pane]]
 status = "running"
 contains = "processing"
@@ -1814,13 +1821,14 @@ contains = "task failed"
     #[serial_test::serial]
     fn declared_wait_uses_the_fallback_panes_shell() {
         tmux::test_helpers::require_tmux!();
-        for (visible, expected) in [(false, Status::Error), (true, Status::Waiting)] {
+        // The visible wait sits inside its region, the other one only in the scrollback.
+        for (visible, lines, expected) in [(false, 45, Status::Error), (true, 5, Status::Waiting)] {
             let _home = crate::session::test_support::isolate_app_dir();
             let (_registry, mut inst) = hooked_pane_plugin_with(visible);
             let session = inst.tmux_session().unwrap();
             let _pane = spawn_pane(
                 session.name(),
-                "echo 'proceed?'; seq 45; printf 'shell$ '; read last",
+                &format!("echo 'proceed?'; seq {lines}; printf 'shell$ '; read last"),
             );
             assert!(wait_for_pane(session.name(), "shell$"));
             let other = spawn_pane(&format!("{}_other", session.name()), "exec cat");

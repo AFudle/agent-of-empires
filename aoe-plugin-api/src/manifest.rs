@@ -2577,6 +2577,11 @@ fn validate_agent_pane_rules(
             rule.status.is_some() != rule.keep_status,
             format!("{at} must set exactly one of status or keep_status"),
         );
+        // The whole capture holds scrollback, which is not live chrome.
+        check(
+            !rule.visible || rule.region.is_some(),
+            format!("{at}.visible needs a region"),
+        );
         check(
             rule.id.as_deref().is_none_or(|id| {
                 pane_name_ok(id) && !AGENT_PANE_RESERVED_IDS.contains(&id)
@@ -4267,6 +4272,7 @@ mod tests {
         for (keys, expected) in [
             ("contains = \"a\"", "exactly one of status or keep_status"),
             ("status = \"idle\"\nkeep_status = true\ncontains = \"a\"", "exactly one of status or keep_status"),
+            ("status = \"waiting\"\ncontains = \"a\"\nvisible = true", "visible needs a region"),
             ("status = \"idle\"\ncontains = \"a\"\nid = \"ready_prompt\"", "id must be"),
             ("status = \"idle\"\ncontains = \"a\"\nid = \"hook\"", "id must be"),
             ("status = \"idle\"\ncontains = \"a\"\nid = \"x\"\n[[agent_integrations.detection.pane]]\nstatus = \"idle\"\ncontains = \"b\"\nid = \"x\"", "must be unique"),
