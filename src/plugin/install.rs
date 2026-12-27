@@ -2282,6 +2282,7 @@ pub fn approve_installed(
     {
         bail!("{id} or its effective approval policy changed since disclosure; review it again");
     }
+    let _grant = crate::acp::adapters::lock_grant(&crate::session::get_app_dir()?)?;
     update_config(|config| {
         let Some(entry) = config.plugins.get_mut(id) else {
             bail!("{id} is not an installed external plugin");
@@ -2427,7 +2428,10 @@ fn remove_external(id: &str) -> Result<()> {
     }
     let dir = super::plugins_dir()?.join(id);
     remove_owned_tree(&dir).with_context(|| format!("removing {}", dir.display()))?;
-    update_config(|config| config.plugins.remove(id))?;
+    {
+        let _grant = crate::acp::adapters::lock_grant(&crate::session::get_app_dir()?)?;
+        update_config(|config| config.plugins.remove(id))?;
+    }
     if let Ok(app_dir) = crate::session::get_app_dir() {
         crate::acp::adapters::remove_uninstalled_plugin_adapters(&app_dir, id);
     }

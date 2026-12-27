@@ -7,8 +7,8 @@ use crate::server::api::{api_error, find_instance};
 
 use super::*;
 
-/// Serializes `install-agent`'s `npm install -g` into one global prefix. Bounded by
-/// `INSTALL_TIMEOUT`, so a stalled registry cannot hold the lock.
+/// Serializes `install-agent`'s `npm install -g` into one global prefix. Each step has
+/// a timeout, so a stalled registry cannot hold the lock.
 static INSTALL_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
@@ -16,6 +16,9 @@ static INSTALL_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
 const MAX_INSTALL_LOG_BYTES: usize = 64 * 1024;
 
 const INSTALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// For the switch to a staged adapter, which holds the plugin grant lock and runs no npm.
+const PUBLISH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn truncate_install_log(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
@@ -52,6 +55,7 @@ fn install_timed_out(message: &str) -> Response {
 /// Run a bounded install command; `kill_on_drop` reaps it on timeout.
 async fn run_install(
     mut command: tokio::process::Command,
+    limit: std::time::Duration,
     stdin: Option<&[u8]>,
     start_error: (&str, String),
     timeout_message: &str,
@@ -77,7 +81,7 @@ async fn run_install(
         };
         tokio::join!(feed, child.wait_with_output()).1
     };
-    match tokio::time::timeout(INSTALL_TIMEOUT, run).await {
+    match tokio::time::timeout(limit, run).await {
         Ok(Ok(o)) => Ok(o),
         Ok(Err(e)) => Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -100,6 +104,7 @@ async fn install_on_host(package: &str) -> Result<std::process::Output, Response
     command.arg("install").arg("-g").arg(package);
     run_install(
         command,
+        INSTALL_TIMEOUT,
         None,
         (
             "npm_start_failed",
@@ -158,8 +163,8 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 );
 
 /// Switches PATH to the staged version, with the same arguments. A rename moves the link, so an
-/// interruption leaves the old version or the new one. A shell that outlives its `exec` or the
-/// Daemon only ever staged: this step runs on its own, once the approval is checked again.
+/// interruption leaves the old version or the new one. It runs on its own once the approval is
+/// checked again, so an npm run that outlives the request or the Daemon never gets here.
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$4"; [ -x "$t/$4/$3" ]; "#,
@@ -285,7 +290,7 @@ async fn install_in_container(
     if !container_running(session_id).await {
         return Err(refusal(InstallBlock::ContainerNotRunning, None));
     }
-    let exec = |step: &[String], stdin: Option<&[u8]>| {
+    let exec = |step: &[String], stdin: Option<&[u8]>, limit, late: &'static str| {
         let argv = exec_argv(session_id, stdin.is_some(), step);
         let mut command = tokio::process::Command::new(&argv[0]);
         command.args(&argv[1..]);
@@ -294,16 +299,23 @@ async fn install_in_container(
         async move {
             run_install(
                 command,
+                limit,
                 stdin.as_deref(),
                 ("exec_start_failed", failed),
-                "npm did not finish the install in the sandbox within 180s.",
+                late,
             )
             .await
         }
     };
     let steps = install.steps(&uuid::Uuid::new_v4().simple().to_string());
     let stdin = install.plugin.as_ref().map(|lock| lock.stdin.as_slice());
-    let staged = exec(&steps[0], stdin).await?;
+    let staged = exec(
+        &steps[0],
+        stdin,
+        INSTALL_TIMEOUT,
+        "npm did not finish the install in the sandbox within 180s.",
+    )
+    .await?;
     let (Some(publish), Some(AdapterRef::Plugin(adapter))) = (steps.get(1), owner) else {
         return Ok(staged);
     };
@@ -312,15 +324,28 @@ async fn install_in_container(
     }
     // Held through the switch, so an update or a revoked approval can't land in between.
     let adapter = adapter.clone();
-    let approval = tokio::task::spawn_blocking(move || adapter.hold_approval()).await;
-    let Ok(Ok(_approval)) = approval else {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "adapter_changed",
-            "The plugin or its approval changed during the install, so the connector was not replaced. Try again.",
-        ));
+    let approval = tokio::task::spawn_blocking(move || adapter.hold_approval())
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|held| held.map_err(|error| error.to_string()));
+    let _approval = match approval {
+        Ok(grant) => grant,
+        Err(error) => {
+            tracing::warn!(target: "acp.adapters", session = %session_id, %error, "sandbox adapter install not published");
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "adapter_changed",
+                "AoE could not confirm the plugin's approval after the install, so the connector was not replaced. Try again.",
+            ));
+        }
     };
-    let published = exec(publish, None).await?;
+    let published = exec(
+        publish,
+        None,
+        PUBLISH_TIMEOUT,
+        "The sandbox did not switch to the new connector within 30s. Try again.",
+    )
+    .await?;
     // npm's output is the first step's.
     Ok(if published.status.success() {
         staged
@@ -810,6 +835,19 @@ package_dir = "adapter"
         ] {
             assert!(command.contains(&part), "{part}: {command}");
         }
+        // An approval withdrawn during npm keeps the install from going live.
+        let instance = session("plugin", "zeta", Some("zeta"), true);
+        let Ok((_, Some(AdapterRef::Plugin(adapter)))) = session_adapter(&state, &instance).await.1
+        else {
+            panic!("the plugin owns the adapter");
+        };
+        assert!(adapter.hold_approval().is_ok());
+        let entry = crate::session::config::update_config(|c| c.plugins.remove("acme.zeta"))
+            .unwrap()
+            .unwrap();
+        assert!(adapter.hold_approval().is_err());
+        crate::session::config::update_config(|c| c.plugins.insert("acme.zeta".into(), entry))
+            .unwrap();
         std::fs::write(&lock_path, lock.replace("sha512-a", "sha512-b")).unwrap();
         let (_, body) = get("plugin").await;
         assert_eq!(body["npm_installable"], false, "unapproved lock: {body}");
