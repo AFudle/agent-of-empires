@@ -5050,6 +5050,37 @@ fn a_structured_fork_runs_the_parents_agent() {
     );
 }
 
+/// A workspace fork reads the parent's checkout however its directory is spelled.
+#[test]
+fn a_workspace_fork_reads_config_where_it_launches() {
+    let workspace = tempfile::tempdir().unwrap();
+    let dir = workspace.path().to_string_lossy().to_string();
+    let mut parent = make_test_instance();
+    parent.project_path = dir.clone();
+    parent.workspace_info = Some(crate::session::WorkspaceInfo {
+        branch: "main".to_string(),
+        workspace_dir: dir.clone(),
+        repos: vec![serde_json::from_value(serde_json::json!({
+            "name": "one", "source_path": "/src/one", "branch": "main",
+            "worktree_path": "/ws/one", "main_repo_path": "/src/one", "managed_by_aoe": true,
+        }))
+        .unwrap()],
+        created_at: crate::time::Timestamp::now(),
+        cleanup_on_delete: true,
+    });
+    for path in [dir.clone(), format!("{dir}/"), format!("{dir}/.")] {
+        assert_eq!(
+            create::fork_config_path(&parent, &path),
+            std::path::Path::new("/ws/one"),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        create::fork_config_path(&parent, "/elsewhere"),
+        std::path::Path::new("/elsewhere")
+    );
+}
+
 /// Both fork routes hold a custom parent to its own agent and profile: two
 /// profiles can share an alias that launches different commands and stores.
 #[tokio::test]

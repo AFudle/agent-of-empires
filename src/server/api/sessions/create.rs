@@ -304,8 +304,15 @@ pub(super) async fn resolve_canonical_fork_seed(
         .profile
         .clone()
         .unwrap_or_else(|| state.served_profile().clone());
+    let parent = state
+        .instances
+        .read()
+        .await
+        .iter()
+        .find(|row| row.id == source_id)
+        .cloned();
     let structured_fork_capable = body.view == Some(crate::session::View::Structured)
-        && request_structured_fork_capable(&profile, body).await;
+        && request_structured_fork_capable(&profile, body, parent.as_ref()).await;
     let instances = state.instances.read().await;
     let source = instances
         .iter()
@@ -383,13 +390,18 @@ fn acp_agent_key<'a>(tool: &'a str, agent_name: Option<&'a str>) -> &'a str {
     agent_name.filter(|s| !s.is_empty()).unwrap_or(tool)
 }
 
-/// Where the child of `parent` created at `path` reads its repository config: a workspace
-/// fork names the workspace directory and launches in the same checkout as its parent.
-fn fork_config_path<'a>(
+/// Where the child of `parent` created at `path` reads its repository config. A create at
+/// the parent's workspace directory, however spelled, inherits the workspace and launches
+/// in the parent's checkout.
+pub(super) fn fork_config_path<'a>(
     parent: &'a crate::session::Instance,
     path: &'a str,
 ) -> &'a std::path::Path {
-    if path == parent.project_path {
+    use crate::session::path_identity::canonicalize_or_raw;
+    let inherits = parent.workspace_info.as_ref().is_some_and(|workspace| {
+        canonicalize_or_raw(path) == canonicalize_or_raw(&workspace.workspace_dir)
+    });
+    if inherits {
         parent.repo_config_path()
     } else {
         std::path::Path::new(path)
@@ -605,9 +617,17 @@ pub(crate) fn agent_is_acp_capable(
 
 /// [`crate::session::fork::structured_fork_capable_in`] for a create request's
 /// agent, off the async runtime because a custom agent reads config.
-async fn request_structured_fork_capable(profile: &str, body: &CreateSessionBody) -> bool {
+async fn request_structured_fork_capable(
+    profile: &str,
+    body: &CreateSessionBody,
+    parent: Option<&crate::session::Instance>,
+) -> bool {
     let profile = profile.to_string();
-    let project_path = std::path::PathBuf::from(&body.path);
+    let project_path = parent
+        .map_or(std::path::Path::new(&body.path), |parent| {
+            fork_config_path(parent, &body.path)
+        })
+        .to_path_buf();
     let tool = body.tool.clone();
     let agent_name = body.agent_name.clone();
     tokio::task::spawn_blocking(move || {
@@ -2314,7 +2334,11 @@ pub(crate) async fn create_session_with(
             // A structured fork needs a live ACP connection. Reject it here, or
             // the post-build capability check silently downgrades it to a
             // non-forked terminal session, dropping the fork.
-            if structured && !request_structured_fork_capable(validation_profile, &body).await {
+            let parent = fork_parent(parent_id, true, &state.instances.read().await).cloned();
+            if structured
+                && !request_structured_fork_capable(validation_profile, &body, parent.as_ref())
+                    .await
+            {
                 return api_error(
                     StatusCode::BAD_REQUEST,
                     "fork_unsupported",
