@@ -934,7 +934,7 @@ the Daemon runs. It installs to npm's own prefix, or over the copy that shadows
 that prefix on the `PATH` the Session's connector starts with.
 
 A plugin's adapter installs from the plugin's approved lock, under a name of its
-own (`aoe-connector-<hash>`), so the image's copy stays in place. When the
+own for that lock (`aoe-connector-<hash>`), so the image's copy stays in place. When the
 plugin's proxy failed and the bundled agent that AoE fell back to failed too,
 the install is the bundled agent's instead.
 

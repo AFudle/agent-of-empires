@@ -338,9 +338,11 @@ const CONTAINER_LAUNCH_SCRIPT: &str =
 
 impl PluginAdapter {
     /// What a container's install of this adapter is called on PATH. The image's copy keeps the
-    /// plain binary name, which a neutral boot runs.
+    /// plain binary name, which a neutral boot runs. The approved lock is part of the name, so an
+    /// install under an earlier approval never runs, even one that lands late.
     pub fn container_binary(&self) -> String {
-        let key = format!("{}\0{}\0{}", self.plugin_id, self.agent_id, self.binary);
+        let lock = self.granted_digest.as_deref().unwrap_or_default();
+        let key = [&self.plugin_id, &self.agent_id, &self.binary, lock].join("\0");
         format!("aoe-connector-{}", &sha256_hex(key.as_bytes())[..16])
     }
 
@@ -1548,6 +1550,11 @@ mod tests {
             agent_id: "acme-other".into(),
             ..adapter.clone()
         };
+        let reapproved = PluginAdapter {
+            granted_digest: Some("cd".repeat(32)),
+            ..adapter.clone()
+        };
+        assert_ne!(reapproved.container_binary(), adapter.container_binary());
         let (core, plugin) = (
             AdapterRef::Core(binary),
             AdapterRef::Plugin(Box::new(adapter)),
