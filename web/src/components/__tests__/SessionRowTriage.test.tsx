@@ -102,8 +102,8 @@ describe("SessionRow chips", () => {
 
   it("says why a sandbox runs its base image", () => {
     renderRow(ws({ sandbox_image_error: "build_failed" }));
-    expect(screen.getByTitle(/Plugin image build failed/)).not.toBeNull();
-    expect(testId("sidebar-image-error-line")!.textContent).toMatch(/Plugin image build failed/);
+    expect(screen.getByTitle(/Couldn't add the plugin's tools/)).not.toBeNull();
+    expect(testId("sidebar-image-error-line")!.textContent).toMatch(/Couldn't add the plugin's tools/);
 
     const row = screen.getByTestId("sidebar-session-row");
     // jsdom has no input modality, so say this focus came from the keyboard.
@@ -111,7 +111,7 @@ describe("SessionRow chips", () => {
     act(() => row.focus());
     expect(matches).toHaveBeenCalledWith(":focus-visible");
     matches.mockRestore();
-    expect(screen.getByRole("tooltip").textContent).toMatch(/Plugin image build failed/);
+    expect(screen.getByRole("tooltip").textContent).toMatch(/Couldn't add the plugin's tools/);
   });
 });
 

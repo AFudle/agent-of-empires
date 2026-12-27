@@ -43,10 +43,14 @@ export function formatSnoozeRemainingShort(snoozedUntilIso: string): string {
 export const subagentSummaryId = (sessionId: string) => `subagent-summary-${sessionId}`;
 
 const IMAGE_ERRORS: Record<NonNullable<SessionResponse["sandbox_image_error"]>, string> = {
-  build_failed: "Plugin image build failed, using the base image (see aoe logs)",
-  build_timed_out: "Plugin image build timed out, using the base image",
-  unsupported_runtime: "Apple Container can't build the plugin image, using the base image",
-  unknown: "Plugin image unavailable, using the base image",
+  build_failed:
+    "Couldn't add the plugin's tools to this sandbox, so its agent may be missing. Run `aoe logs` for the reason. To try again, recreate the container from the web dashboard.",
+  build_timed_out:
+    "Adding the plugin's tools took longer than 10 minutes, so this sandbox started without them and its agent may be missing. To try again, recreate the container from the web dashboard.",
+  unsupported_runtime:
+    "Apple Container can't add the plugin's tools, so this sandbox's agent may be missing. Use Docker or Podman for this agent.",
+  unknown:
+    "Couldn't add the plugin's tools to this sandbox, so its agent may be missing. To try again, recreate the container from the web dashboard.",
 };
 
 /** Why the first affected Session runs its base sandbox image, or null. */

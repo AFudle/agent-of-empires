@@ -285,12 +285,12 @@ pub enum SandboxImageError {
 impl SandboxImageError {
     pub fn user_text(self) -> &'static str {
         match self {
-            Self::BuildFailed => "Plugin image build failed, using the base image (see aoe logs)",
-            Self::BuildTimedOut => "Plugin image build timed out, using the base image",
+            Self::BuildFailed => "Couldn't add the plugin's tools to this sandbox, so its agent may be missing. Run `aoe logs` for the reason. To try again, recreate the container from the web dashboard.",
+            Self::BuildTimedOut => "Adding the plugin's tools took longer than 10 minutes, so this sandbox started without them and its agent may be missing. To try again, recreate the container from the web dashboard.",
             Self::UnsupportedRuntime => {
-                "Apple Container can't build the plugin image, using the base image"
+                "Apple Container can't add the plugin's tools, so this sandbox's agent may be missing. Use Docker or Podman for this agent."
             }
-            Self::Unknown => "Plugin image unavailable, using the base image",
+            Self::Unknown => "Couldn't add the plugin's tools to this sandbox, so its agent may be missing. To try again, recreate the container from the web dashboard.",
         }
     }
 }
