@@ -2564,7 +2564,6 @@ mod mouse_tests {
             capabilities: Vec::new(),
             ui: Vec::new(),
             inherited_env_tools: Vec::new(),
-            agent_notes: Default::default(),
             agent_integrations: vec![
                 aoe_plugin_api::agent_integration::AgentIntegrationContribution {
                     tool: "session-helper".into(),

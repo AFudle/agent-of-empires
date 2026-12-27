@@ -2239,8 +2239,6 @@ pub struct ReapproveConsent {
     pub agent_integrations: Vec<AgentIntegrationContribution>,
     /// Tools whose ACP env is the bundled adapter's, kept because the takeover declares none.
     pub inherited_env_tools: Vec<String>,
-    /// Declaration lines the web dashboard shows as sent, by tool.
-    pub agent_notes: BTreeMap<String, Vec<String>>,
     pub fingerprint: String,
     /// The adapter input digests this approval grants.
     pub adapter_digests: BTreeMap<String, String>,
@@ -2307,7 +2305,6 @@ fn reapproval(id: &str) -> Result<(ReapproveConsent, CapabilityGrant)> {
         ui: ui_views(&plugin.manifest.ui),
         agent_integrations: disclosure_integrations(id, &plugin.manifest.agent_integrations),
         inherited_env_tools: inherited_env_tools(id, &plugin.manifest.agent_integrations),
-        agent_notes: agent_notes(id, &plugin.manifest.agent_integrations),
         fingerprint: format!("{policy}|{files}"),
         adapter_digests: grant.adapter_digests.clone(),
         changed_files,

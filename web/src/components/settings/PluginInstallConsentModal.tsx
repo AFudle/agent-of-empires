@@ -66,7 +66,7 @@ export function PluginInstallConsentModal({ consent, busy, error, onApprove, onC
                   agent,
                   consent.sandbox_report_dir,
                   consent.inherited_env_tools?.includes(agent.tool),
-                  consent.agent_notes?.[agent.tool],
+                  Object.hasOwn(consent.agent_notes ?? {}, agent.tool) ? consent.agent_notes?.[agent.tool] : undefined,
                 ).map((detail, index) => (
                   <div key={index} className="pl-4 whitespace-pre-wrap break-words">
                     {detail}

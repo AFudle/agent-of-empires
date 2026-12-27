@@ -1043,20 +1043,6 @@ pub(super) fn display_arg(arg: &str) -> String {
 }
 
 /// Whether `integration` of `plugin_id` replaces the bundled support for its tool.
-/// Whether a plugin's ACP row has replaced the built-in one of `tool`.
-pub(crate) fn acp_taken_over(tool: &str) -> bool {
-    let registry = super::registry();
-    let taken = registry.active().chain(registry.edited()).any(|plugin| {
-        plugin.manifest.agent_integrations.iter().any(|entry| {
-            entry.tool == tool
-                && entry.acp.is_some()
-                && takes_over(plugin.id(), entry)
-                && acp_declaration_applies(plugin, entry)
-        })
-    });
-    taken
-}
-
 pub(crate) fn takes_over(plugin_id: &str, integration: &AgentIntegrationContribution) -> bool {
     (claims_bundled(integration) || claims_bundled_acp(integration))
         && aoe_plugin_api::PluginId::new(plugin_id).is_ok_and(|id| id.is_reserved_namespace())

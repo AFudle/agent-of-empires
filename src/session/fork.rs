@@ -3,6 +3,7 @@
 
 use crate::agents::{native_definition, ForkStrategy};
 use crate::session::ConversationProvenance;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The kind of one-shot fork a freshly-created session should perform on its first launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,16 +209,24 @@ pub fn structured_fork_capable(tool: &str, agent_name: Option<&str>) -> bool {
             })
 }
 
-/// True when the launch of `agent` follows the user's config rather than a built-in adapter:
-/// it has none, or a plugin took it over, which lets the user's `agent_acp_cmd` run instead.
+/// True when the launch of `agent` follows the user's config: the merged registry holds no
+/// built-in row for it, because it has none or a plugin took it over.
 pub fn fork_follows_config(agent: &str) -> bool {
-    match builtin_acp_registry().resolved(agent) {
-        Some(row) => row
-            .paired_tool
-            .as_deref()
-            .is_some_and(crate::plugin::agent_integration::acp_taken_over),
-        None => true,
+    type Merged = (
+        Arc<crate::plugin::PluginRegistry>,
+        crate::acp::AgentRegistry,
+    );
+    // One merge per plugin reload, because the session list and the menus ask per row.
+    static MERGED: Mutex<Option<Merged>> = Mutex::new(None);
+    let plugins = crate::plugin::registry();
+    let mut merged = MERGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !matches!(&*merged, Some((of, _)) if Arc::ptr_eq(of, &plugins)) {
+        let registry = crate::acp::AgentRegistry::with_snapshot(&plugins);
+        *merged = Some((plugins, registry));
     }
+    merged
+        .as_ref()
+        .is_none_or(|(_, registry)| registry.builtin_row(agent).is_none())
 }
 
 /// [`structured_fork_capable`] under `session`. The user's own `agent_acp_cmd` forks only when
@@ -639,7 +648,9 @@ mod tests {
         crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
         let path = std::path::Path::new("/nonexistent");
         let forks = || structured_fork_capable_in("default", path, "claude", None);
-        assert!(forks());
+        let forks_elsewhere =
+            || structured_fork_profile_compatible("claude", None, "default", "other");
+        assert!(forks() && forks_elsewhere());
         crate::session::config::update_config(|config| {
             config
                 .session
@@ -647,7 +658,10 @@ mod tests {
                 .insert("claude".into(), "my-claude --acp".into());
         })
         .unwrap();
-        assert!(!forks());
+        assert!(!forks() && !forks_elsewhere());
+        // A second claim drops both takeovers, so the bundled adapter launches again.
+        crate::session::test_support::install_acp_agent_plugin("aoe.rival", "claude");
+        assert!(forks() && forks_elsewhere());
     }
 
     /// An OMP fork reads the parent's transcript on the host, so a sandboxed
