@@ -963,6 +963,7 @@ impl TranscriptModel {
                 seq,
                 format!("mode switch to \"{mode_id}\" failed: {reason}"),
             )],
+            Event::SessionNotice { title, .. } if title.is_empty() => Vec::new(),
             Event::SessionNotice {
                 severity,
                 title,
@@ -3084,6 +3085,16 @@ mod tests {
                     key: None,
                 }],
                 false,
+            ),
+            // Withdraws a notice, so it adds no row.
+            (
+                vec![Event::SessionNotice {
+                    severity: "warning".into(),
+                    title: String::new(),
+                    description: None,
+                    key: Some("sandbox-store".into()),
+                }],
+                true,
             ),
         ];
         for (i, (mid, notice)) in cases.into_iter().enumerate() {

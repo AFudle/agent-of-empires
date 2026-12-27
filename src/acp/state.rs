@@ -1257,7 +1257,8 @@ pub enum Event {
         title: String,
         #[serde(default)]
         description: Option<String>,
-        /// A later notice with the same key replaces this one in place.
+        /// A later notice with the same key replaces this one in place; one with an empty title
+        /// withdraws it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
@@ -1804,8 +1805,14 @@ impl AcpState {
                     title,
                     description,
                 };
-                match self.session_notices.iter_mut().find(|n| n.id == notice.id) {
-                    Some(existing) => *existing = notice,
+                let earlier = self.session_notices.iter().position(|n| n.id == notice.id);
+                match earlier {
+                    // An empty title withdraws the notice.
+                    Some(index) if notice.title.is_empty() => {
+                        self.session_notices.remove(index);
+                    }
+                    Some(index) => self.session_notices[index] = notice,
+                    None if notice.title.is_empty() => {}
                     None => self.session_notices.push(notice),
                 }
                 // The degraded-proxy banner outlives the cap: it stays true
@@ -3945,6 +3952,24 @@ mod tests {
                     options: vec![choice("default"), choice("high")],
                 },
             ],
+        }
+    }
+
+    #[test]
+    fn a_keyed_notice_with_an_empty_title_withdraws_the_earlier_one() {
+        let notice = |title: &str| Event::SessionNotice {
+            severity: "warning".into(),
+            title: title.into(),
+            description: None,
+            key: Some(SANDBOX_STORE_NOTICE_KEY.into()),
+        };
+        for (titles, shown) in [
+            (vec![""], 0),
+            (vec!["Saved inside"], 1),
+            (vec!["Saved inside", ""], 0),
+        ] {
+            let state = applied(titles.iter().map(|title| notice(title)));
+            assert_eq!(state.session_notices.len(), shown, "{titles:?}");
         }
     }
 

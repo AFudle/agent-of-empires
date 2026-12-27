@@ -104,7 +104,7 @@ impl NativeSessionStore {
         .await?
     }
 
-    pub(crate) fn publish_sandbox_store_notice(&self, id: &str, description: String) {
+    pub(crate) fn publish_sandbox_store_notice(&self, id: &str, description: Option<String>) {
         self.state
             .acp_supervisor
             .publish_sandbox_store_notice(id, description);

@@ -708,6 +708,7 @@ describe("integration lost", () => {
     expect(state.sessionNotices.map((n) => n.title)).toEqual(["Fake features unavailable", "c", "d"]);
     const next = run(state, frame(6, { UserPromptSent: { text: "hi", prompt_id: "p" } }));
     expect(next.sessionNotices.map((n) => n.title)).toEqual(["Fake features unavailable"]);
+    expect(run(next, notice(7, "", "proxy-degraded")).sessionNotices).toEqual([]);
   });
 });
 

@@ -130,13 +130,18 @@ impl<S: BroadcastSink> Supervisor<S> {
         );
     }
 
-    pub fn publish_sandbox_store_notice(&self, session_id: &str, description: String) {
+    /// Warns that the conversation is only in the sandbox container; `None` withdraws it.
+    pub fn publish_sandbox_store_notice(&self, session_id: &str, description: Option<String>) {
+        let title = match description {
+            Some(_) => "Conversation saved only inside the sandbox",
+            None => "",
+        };
         self.publish_next(
             session_id,
             &Event::SessionNotice {
                 severity: "warning".into(),
-                title: "Conversation saved only inside the sandbox".into(),
-                description: Some(description),
+                title: title.into(),
+                description,
                 key: Some(crate::acp::state::SANDBOX_STORE_NOTICE_KEY.into()),
             },
         );

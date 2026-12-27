@@ -271,10 +271,17 @@ fn ensure_container_blocking(
             None,
             exclusion.before_start_hook(store),
         )
-        .context("ensuring sandbox container")?;
+        .map_err(|error| {
+            if error.is::<crate::session::SandboxRefusal>() {
+                return error;
+            }
+            error.context("ensuring sandbox container")
+        })?;
     publish_built_sandbox(store, instance, &container, created)?;
     if let Some(notice) = instance.sandbox_notice.take() {
-        store.publish_sandbox_store_notice(&instance.id, notice);
+        store.publish_sandbox_store_notice(&instance.id, Some(notice));
+    } else if created && container.runtime().file_mount_drops_directory() {
+        store.publish_sandbox_store_notice(&instance.id, None);
     }
     Ok(instance.sandbox_info.clone())
 }
