@@ -291,7 +291,7 @@ impl<'a> DetectionPlan<'a> {
         }
         let dialog = self
             .mode_detector
-            .detect(visible, &Observation::new("", None));
+            .detect(visible, &Observation::new("", None).without_title());
         if dialog.status == Some(Status::Waiting)
             || (self.legacy_omp_undecided && dialog.rule == Detection::idle_by_default().rule)
         {
@@ -615,6 +615,38 @@ mod tests {
             detect_via_manifest("claude", idle_screen, "", None),
             Status::Idle,
             "the same capture without the title is what the CLI used to report"
+        );
+    }
+
+    /// For a tool with no built-in manifest, the declared rules are also the dialog check.
+    #[test]
+    fn an_unread_title_does_not_hide_a_dialog_from_the_input_check() {
+        let rules = toml::from_str(
+            r#"
+mode = "native_or_pane"
+[[pane]]
+status = "running"
+region = "osc_title"
+contains = "busy"
+[[pane]]
+status = "idle"
+contains = "proceed?"
+not = [{ region = "osc_title", contains = "busy" }]
+[[pane]]
+status = "waiting"
+contains = "proceed?"
+"#,
+        )
+        .unwrap();
+        let rules = super::super::detect::compile_declared("titled", &rules).unwrap();
+        let plan = DetectionPlan::takeover(rules, rules);
+        let observation = Observation::new("busy", None);
+        let declared = plan.detect("proceed?", &observation).status;
+        assert_eq!(declared, Some(Status::Running));
+        assert_eq!(
+            plan.owned_input_read("proceed?", declared, &observation)
+                .map(|read| read.0),
+            Some(Status::Waiting)
         );
     }
 
