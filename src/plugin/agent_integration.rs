@@ -1733,6 +1733,24 @@ pub fn disclosed_consent_lines(
     consent_lines(plugin_id, &declared)
 }
 
+/// The ACP part of [`disclosed_consent_lines`], for the CLI prompt.
+pub fn disclosed_acp_consent_lines(
+    integration: &AgentIntegrationContribution,
+    inherited_tools: &[String],
+) -> Vec<String> {
+    let Some(mut acp) = integration.acp.clone() else {
+        return Vec::new();
+    };
+    let inherited = inherited_tools
+        .contains(&integration.tool)
+        .then(|| crate::acp::AgentRegistry::builtin_env_for(&integration.tool))
+        .flatten();
+    if inherited.is_some() {
+        acp.env = AcpEnv::default();
+    }
+    acp_consent_lines(&acp, inherited)
+}
+
 /// `inherited` is the bundled adapter's env a takeover keeps when it declares none.
 fn acp_consent_lines(acp: &AcpDeclaration, inherited: Option<AcpEnv>) -> Vec<String> {
     let mut lines = vec![format!(
