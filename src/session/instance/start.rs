@@ -2071,6 +2071,10 @@ mod tests {
             .unwrap()
             .replace("sandbox = \"unsupported\"", "sandbox = \"pane_scoped\"")
             .replace(
+                "[\"runtime.worker\"]",
+                "[\"runtime.worker\", \"session.write\"]",
+            )
+            .replace(
                 "preassign = true\n",
                 "preassign = true\n[agent_integrations.launch.env]\nLAUNCH = \"{launch_id}\"\n",
             );
@@ -2521,7 +2525,13 @@ mod tests {
             "",
         );
         let too_old = ("api_version = 75", "api_version = 74");
-        for (manifest, sandboxed) in [(workerless, false), (workerless, true), (too_old, false)] {
+        let read_only = (", \"session.write\"", "");
+        for (manifest, sandboxed) in [
+            (workerless, false),
+            (workerless, true),
+            (too_old, false),
+            (read_only, false),
+        ] {
             let (outcome, [_, stored], launches) = relaunch_unwritten(
                 Relaunch {
                     manifest,

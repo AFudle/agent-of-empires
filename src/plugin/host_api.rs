@@ -23,7 +23,7 @@ pub(crate) const EVENTS_DB: &str = "plugin_events.db";
 
 const CAP_WORKER: &str = "runtime.worker";
 pub const CAP_SESSION_READ: &str = "session.read";
-const CAP_SESSION_WRITE: &str = "session.write";
+pub(crate) const CAP_SESSION_WRITE: &str = "session.write";
 pub const CAP_NOTIFICATIONS: &str = "notifications";
 const CAP_COMPOSER_WRITE: &str = "composer.write";
 const CAP_BROWSER_OPEN: &str = "browser_open";
@@ -2562,7 +2562,7 @@ method = "{tool}.session_id"
                         manifest_hash: aoe_plugin_api::PluginManifest::hash_bytes(
                             manifest.as_bytes(),
                         ),
-                        capabilities: vec!["runtime.worker".into()],
+                        capabilities: vec!["runtime.worker".into(), CAP_SESSION_WRITE.into()],
                         env_policy: None,
                         run_files: Default::default(),
                         takeover_policy: None,

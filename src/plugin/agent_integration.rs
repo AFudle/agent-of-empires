@@ -522,9 +522,14 @@ impl DeclaredAgent {
 
     /// Whether the plugin can say with `session.capture.exists` that a minted id was written.
     pub(crate) fn confirms_ids(&self) -> bool {
+        let manifest = &self.registry.all()[self.plugin_index].manifest;
         self.contribution().session_id.is_some()
-            && self.registry.all()[self.plugin_index].manifest.api_version
-                >= super::host_api::CAPTURE_EXISTS_API_VERSION
+            && manifest.api_version >= super::host_api::CAPTURE_EXISTS_API_VERSION
+            // An active plugin is granted exactly what its manifest declares.
+            && manifest
+                .capabilities
+                .iter()
+                .any(|capability| capability.as_str() == super::host_api::CAP_SESSION_WRITE)
     }
 
     /// Whether the declaration mints the conversation id itself on a fresh launch in this context.
