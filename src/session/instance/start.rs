@@ -2214,12 +2214,12 @@ mod tests {
 
     const CAPTURE_HELPER: (&str, &str) = ("acme.capture", "capture-helper");
 
-    /// Restart a row whose last launch minted its id, after `edit`, with an agent that lives only
-    /// when its arguments match `lives`. Returns the outcome, both copies of the row, and each
-    /// launch's arguments.
+    /// Restart, or start, a row whose last launch minted its id, after `edit`, with an agent that
+    /// lives only when its arguments match `lives`. Returns the outcome, both copies of the row,
+    /// and each launch's arguments.
     fn restart_unwritten(
         (plugin, tool): (&str, &str),
-        sandboxed: bool,
+        (sandboxed, restart): (bool, bool),
         edit: impl Fn(&mut Instance),
         lives: &str,
     ) -> (StartOutcome, [Instance; 2], Vec<String>) {
@@ -2262,9 +2262,12 @@ mod tests {
         let _pane = crate::tmux::test_helpers::TmuxTestSession::from_name(
             row.tmux_session().unwrap().name(),
         );
-        let outcome = row
-            .restart_with_resume_policy(None, true, ResumeAttemptPolicy::Allow)
-            .unwrap();
+        let outcome = if restart {
+            row.restart_with_resume_policy(None, true, ResumeAttemptPolicy::Allow)
+        } else {
+            row.start_with_resume_fallback(None, true, ResumeAttemptPolicy::Allow)
+        }
+        .unwrap();
         row.stop_and_flush_poller();
         let launches = std::fs::read_to_string(&log).unwrap_or_default();
         let stored = storage.load().unwrap().remove(0);
@@ -2281,9 +2284,9 @@ mod tests {
     #[serial_test::serial]
     fn a_restart_starts_an_unwritten_minted_id_again() {
         crate::tmux::test_helpers::require_tmux!();
-        for sandboxed in [false, true] {
+        for (sandboxed, restart) in [(false, true), (false, false), (true, true)] {
             let (outcome, [row, stored], launches) =
-                restart_unwritten(CAPTURE_HELPER, sandboxed, |_| {}, "--session-id");
+                restart_unwritten(CAPTURE_HELPER, (sandboxed, restart), |_| {}, "--session-id");
 
             let sid = row.agent_session_id.clone().unwrap();
             assert_eq!(
@@ -2292,7 +2295,7 @@ mod tests {
                     StartOutcome::Fresh,
                     vec![format!("--resume {sid}"), format!("--session-id {sid}")]
                 ),
-                "sandboxed={sandboxed}"
+                "sandboxed={sandboxed} restart={restart}"
             );
             assert_eq!(row.last_error.as_deref(), None);
             assert!(row.last_error_evidence.is_none());
@@ -2319,7 +2322,7 @@ mod tests {
         for confirmed in [false, true] {
             let (outcome, [row, stored], launches) = restart_unwritten(
                 CAPTURE_HELPER,
-                false,
+                (false, true),
                 |row| row.minted_launch.as_mut().unwrap().confirmed = confirmed,
                 "never",
             );
@@ -2353,8 +2356,12 @@ mod tests {
             binding.provenance = ConversationProvenance::Observed;
             row.resume_binding = Some(binding);
         };
-        let (outcome, [_, stored], launches) =
-            restart_unwritten(("aoe.capture", "claude"), false, forked, "--fork-session");
+        let (outcome, [_, stored], launches) = restart_unwritten(
+            ("aoe.capture", "claude"),
+            (false, true),
+            forked,
+            "--fork-session",
+        );
 
         let child = stored.agent_session_id.clone().unwrap();
         assert_eq!(outcome, StartOutcome::Fresh, "{launches:?}");
