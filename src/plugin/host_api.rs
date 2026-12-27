@@ -702,24 +702,21 @@ fn session_capture_set(
     // has an active execution. The transaction CAS against `expected` still
     // covers a relaunch that lands between this read and the write.
     observation.execution = expected.active.clone();
-    let commit = crate::session::persist_session_with_storage(
+    // A start that has not reserved the row yet reloads it afterwards, so this needs no lifecycle
+    // lock; one in progress checks that its row, mint included, did not change.
+    let commit = crate::session::persist_session_and(
         &storage,
         &session_id,
         &observation,
         &expected,
+        |row| {
+            if !start_in_progress(row) {
+                confirm_mint(row, captured);
+            }
+        },
     );
     match commit.outcome {
-        crate::session::SidWrite::Applied => {
-            let unconfirmed = instance
-                .minted_launch
-                .as_ref()
-                .is_some_and(|minted| minted.session_id == captured && !minted.confirmed);
-            if unconfirmed {
-                confirm_captured_mint(&storage, &session_id, captured)
-                    .map_err(|error| DispatchError::internal(error.to_string()))?;
-            }
-            Ok(json!({ "applied": true }))
-        }
+        crate::session::SidWrite::Applied => Ok(json!({ "applied": true })),
         crate::session::SidWrite::PinnedForeign => {
             Ok(json!({ "applied": false, "reason": "pinned" }))
         }
@@ -729,21 +726,6 @@ fn session_capture_set(
         crate::session::SidWrite::Skipped => Ok(json!({ "applied": false, "reason": "stale" })),
         crate::session::SidWrite::Failed => Err(DispatchError::internal("capture write failed")),
     }
-}
-
-/// Confirm the minted id `sid` a worker captured, except while a start is in progress: that
-/// launch checks that its row, mint included, did not change.
-fn confirm_captured_mint(storage: &Storage, session_id: &str, sid: &str) -> anyhow::Result<()> {
-    let Some(_lifecycle_lock) = storage.try_acquire_instance_lifecycle_lock(session_id)? else {
-        return Ok(());
-    };
-    storage.update(|rows, _groups| {
-        let row = rows.iter_mut().find(|row| row.id == session_id);
-        if let Some(row) = row.filter(|row| !start_in_progress(row)) {
-            confirm_mint(row, sid);
-        }
-        Ok(())
-    })
 }
 
 fn start_in_progress(row: &crate::session::Instance) -> bool {
@@ -2907,11 +2889,13 @@ method = "{tool}.session_id"
     #[serial_test::serial]
     fn a_captured_id_confirms_the_mint_it_names_unless_a_start_is_in_progress() {
         use crate::session::Status;
-        for (unresolved, status, sid, confirms) in [
-            (false, Status::Stopped, "minted", true),
-            (true, Status::Running, "minted", true),
-            (false, Status::Running, "other", false),
-            (false, Status::Starting, "minted", false),
+        // `renaming` holds the lifecycle lock as a rename does, with no start in progress.
+        for (unresolved, status, sid, renaming, confirms) in [
+            (false, Status::Stopped, "minted", false, true),
+            (true, Status::Running, "minted", false, true),
+            (false, Status::Running, "minted", true, true),
+            (false, Status::Running, "other", false, false),
+            (false, Status::Starting, "minted", false, false),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let _reload = crate::plugin::ReloadRegistryOnDrop;
@@ -2938,6 +2922,9 @@ method = "{tool}.session_id"
                     Ok(())
                 })
                 .unwrap();
+            let storage = state.storage().unwrap();
+            let _lifecycle =
+                renaming.then(|| storage.acquire_instance_lifecycle_lock(&id).unwrap());
             let set = dispatch(
                 &state,
                 &ctx_for("acme.capture", &[CAP_SESSION_WRITE]),
@@ -2946,7 +2933,7 @@ method = "{tool}.session_id"
             );
             assert_eq!(set.unwrap(), json!({ "applied": true }));
             let row = row(&id);
-            let case = format!("unresolved={unresolved} {status:?} {sid}");
+            let case = format!("unresolved={unresolved} {status:?} {sid} renaming={renaming}");
             assert_eq!(row.minted_launch.unwrap().confirmed, confirms, "{case}");
             assert_eq!(row.unwritten_pin.is_none(), confirms, "{case}");
             assert_eq!(

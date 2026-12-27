@@ -444,6 +444,17 @@ pub fn persist_session_with_storage(
     observation: &crate::session::poller::SessionIdObservation,
     expected: &ConversationState,
 ) -> CaptureCommit {
+    persist_session_and(storage, instance_id, observation, expected, |_| {})
+}
+
+/// As [`persist_session_with_storage`], with `applied` run on the row in the same transaction.
+pub fn persist_session_and(
+    storage: &dyn crate::session::SessionStore,
+    instance_id: &str,
+    observation: &crate::session::poller::SessionIdObservation,
+    expected: &ConversationState,
+    applied: impl Fn(&mut Instance),
+) -> CaptureCommit {
     let session_id = observation.sid.as_str();
     if !is_valid_session_id(session_id) {
         return CaptureCommit::unapplied(SidWrite::Failed);
@@ -522,6 +533,7 @@ pub fn persist_session_with_storage(
             instance.resume_intent = ResumeIntent::Default;
             instance.resume_binding = None;
         }
+        applied(instance);
         Ok(CaptureCommit {
             outcome: SidWrite::Applied,
             failed_sid: instance.resume_probe_failed_sid.clone(),
