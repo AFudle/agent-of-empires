@@ -725,7 +725,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             admitted.as_deref(),
             wrapper_substitution.as_ref(),
         );
-        let claude_store_pin = req.claude_store_pin.clone().filter(|pin| {
+        let mut claude_store_pin = req.claude_store_pin.clone().filter(|pin| {
             req.sandbox_info.is_none()
                 && store_agent.map(crate::session::capture::store::native_name)
                     == Some(pin.agent.as_str())
@@ -739,6 +739,7 @@ impl<S: BroadcastSink> Supervisor<S> {
                     }
                     apply_declared_config_dir(
                         &mut host_environment,
+                        &mut claude_store_pin,
                         &resolved_cfg,
                         store_agent,
                         &req.tool,
@@ -748,7 +749,12 @@ impl<S: BroadcastSink> Supervisor<S> {
                 },
             );
 
+        // The request may not choose the store its conversation is recorded in.
+        let store_variable = store_agent
+            .and_then(crate::session::capture::store::declared_store)
+            .map(|store| store.config_dir_env);
         let mut provider_env = req.provider_env.clone();
+        provider_env.retain(|(key, _)| Some(key) != store_variable.as_ref());
         if let Some(model) = model.clone() {
             provider_env.push(("AOE_AGENT_MODEL".into(), model));
         }
@@ -2136,10 +2142,12 @@ pub(super) fn overlay_env(env: &mut Vec<(String, String)>, minted: Vec<(String, 
 /// Exports the selected target's declared `agent_config_dir` as its native agent's config-dir
 /// variable, as a terminal launch does. `target` is the selected backend's own key (a wrapper's
 /// name, not its base) and `native` the backend it resolves to. A `store_agent` only a plugin
-/// declares routes its store even without an `agent_config_dir`. Returns the directory when the
-/// agent is Claude or Codex, for native MCP discovery.
+/// declares routes its store even without an `agent_config_dir`. An `agent_config_dir` that
+/// names the implicit default sets `pin`, so no later environment layer brings the variable
+/// back. Returns the directory when the agent is Claude or Codex, for native MCP discovery.
 pub(super) fn apply_declared_config_dir(
     environment: &mut Vec<(String, String)>,
+    pin: &mut Option<crate::session::capture::ClaudeStorePin>,
     cfg: &crate::session::Config,
     store_agent: Option<&str>,
     tool: &str,
@@ -2152,15 +2160,22 @@ pub(super) fn apply_declared_config_dir(
     let own = store_agent
         .filter(|agent| native_of(agent).is_none())
         .and_then(|agent| Some((agent, declared_store(agent)?)));
-    let (key, variable, store, own) = match own {
-        Some((agent, store)) => (agent, store.config_dir_env.clone(), Some(store), true),
+    let (key, agent, variable, store, own) = match own {
+        Some((agent, store)) => (
+            agent,
+            agent,
+            store.config_dir_env.clone(),
+            Some(store),
+            true,
+        ),
         None => {
             let key = declared_config_key(session, tool, target, native);
             let native = session
                 .agent_execution_as
                 .get(key)
                 .map_or(native, String::as_str);
-            let variable = match native_of(native)? {
+            let native = native_of(native)?;
+            let variable = match native {
                 "claude" => "CLAUDE_CONFIG_DIR",
                 "codex" => "CODEX_HOME",
                 "opencode" => "OPENCODE_CONFIG_DIR",
@@ -2168,7 +2183,7 @@ pub(super) fn apply_declared_config_dir(
                 _ => return None,
             };
             let store = declared_store(native).filter(|store| store.config_dir_env == variable);
-            (key, variable.to_string(), store, false)
+            (key, native, variable.to_string(), store, false)
         }
     };
     let home = environment
@@ -2202,10 +2217,19 @@ pub(super) fn apply_declared_config_dir(
             home: Some(&home),
             container: false,
         };
-        crate::session::capture::store::resolve(&store, &inputs, |path| Ok(path.to_path_buf()))
-            .ok()
-            .filter(|route| route.export)?
-            .dir
+        let route =
+            crate::session::capture::store::resolve(&store, &inputs, |path| Ok(path.to_path_buf()))
+                .ok()?;
+        if !route.export {
+            declared.as_ref()?;
+            *pin = Some(crate::session::capture::ClaudeStorePin {
+                agent: agent.to_string(),
+                store: route.dir,
+                exported_default_store: Some(false),
+            });
+            return apply_claude_store_pin(environment, pin.as_ref());
+        }
+        route.dir
     } else {
         declared?
     };
@@ -3097,6 +3121,35 @@ time.sleep(60)
         assert_eq!(exported(&config), Some(recorded));
     }
 
+    /// Installs a plugin whose own tool `zeta` declares a store under the ACP id `zeta-acp`.
+    fn install_zeta(
+        dir: &std::path::Path,
+        export_default: bool,
+    ) -> crate::plugin::TestRegistryGuard {
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/proxy"), "").unwrap();
+        let manifest = format!(
+            "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
+             api_version = 75\ncapabilities = [\"acp.agent.provide\"]\n\
+             [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n\
+             [agent_integrations.store]\nconfig_dir_env = \"ZETA_HOME\"\n\
+             default_dir = \".zeta\"\nexport_default = {export_default}\n\
+             [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta\"\n\
+             failure_policy = \"neutral_boot\"\n[agent_integrations.acp.proxy]\n\
+             command = \"bin/proxy\"\nprotocol_version = 2\nprimitive_schema_version = 4\n"
+        );
+        crate::plugin::install_test_registry(vec![crate::plugin::LoadedPlugin {
+            manifest: toml::from_str(&manifest).unwrap(),
+            enabled: true,
+            trust: aoe_plugin_api::TrustLevel::Community,
+            validation: crate::plugin::registry::ValidationState::Community,
+            source: None,
+            dir: Some(dir.to_path_buf()),
+            manifest_hash: String::new(),
+            granted: true,
+        }])
+    }
+
     /// A plugin's own tool routes its store on a structured launch as on a terminal one, by its
     /// tool name even when its ACP id differs.
     #[tokio::test]
@@ -3104,26 +3157,7 @@ time.sleep(60)
     async fn a_plugin_tool_routes_its_declared_store() {
         let (_home, temp) = isolate_home();
         let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
-        std::fs::create_dir_all(temp.path().join("bin")).unwrap();
-        std::fs::write(temp.path().join("bin/proxy"), "").unwrap();
-        let manifest = "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
-             api_version = 75\ncapabilities = [\"acp.agent.provide\"]\n\
-             [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n\
-             [agent_integrations.store]\nconfig_dir_env = \"ZETA_HOME\"\n\
-             default_dir = \".zeta\"\nexport_default = true\n\
-             [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta\"\n\
-             failure_policy = \"neutral_boot\"\n[agent_integrations.acp.proxy]\n\
-             command = \"bin/proxy\"\nprotocol_version = 2\nprimitive_schema_version = 4\n";
-        let _registry = crate::plugin::install_test_registry(vec![crate::plugin::LoadedPlugin {
-            manifest: toml::from_str(manifest).unwrap(),
-            enabled: true,
-            trust: aoe_plugin_api::TrustLevel::Community,
-            validation: crate::plugin::registry::ValidationState::Community,
-            source: None,
-            dir: Some(temp.path().to_path_buf()),
-            manifest_hash: String::new(),
-            granted: true,
-        }]);
+        let _registry = install_zeta(temp.path(), true);
         let exported = |config: &SpawnConfig| {
             config
                 .host_environment
@@ -3164,6 +3198,36 @@ time.sleep(60)
         request.claude_store_pin.as_mut().unwrap().agent = "claude".into();
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(exported(&config), Some(temp.path().join(".zeta")));
+    }
+
+    /// Neither the configured environment nor the request moves a conversation off the default
+    /// store that `agent_config_dir` names.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_configured_default_store_outranks_every_environment_layer() {
+        let (_home, temp) = isolate_home();
+        let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
+        let _registry = install_zeta(temp.path(), false);
+        let app_dir = crate::session::get_app_dir().unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("config.toml"),
+            "environment = [\"ZETA_HOME=/other\"]\n[session.agent_config_dir]\nzeta = \"~/.zeta\"\n",
+        )
+        .unwrap();
+        let mut request = spawn_request("default-store");
+        request.agent = "zeta-acp".into();
+        request.tool = "zeta".into();
+        request.provider_env = vec![("ZETA_HOME".into(), "/request".into())];
+        let supervisor = Supervisor::new(VecSink::new());
+        let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
+        let layers = config.host_environment.iter().chain(&config.provider_env);
+        assert!(!layers.into_iter().any(|(key, _)| key == "ZETA_HOME"));
+        // The pin is what also unsets it in the inherited and allowlisted layers.
+        let pin = config.claude_store_pin.unwrap();
+        assert_eq!(pin.agent, "zeta");
+        assert_eq!(pin.store, temp.path().join(".zeta"));
+        assert_eq!(pin.exported_default_store, Some(false));
     }
 
     /// The execution the worker is pinned with comes back with the config, before any worker

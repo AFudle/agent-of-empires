@@ -1612,19 +1612,21 @@ impl<S: BroadcastSink> Drain<S> {
                     )
                 }
             }
-            claude_config_dir =
-                apply_claude_store_pin(&mut host_environment, config.claude_store_pin.as_ref())
-                    .or_else(|| {
-                        let cfg = resolved.as_ref().ok()?;
-                        apply_declared_config_dir(
-                            &mut host_environment,
-                            cfg,
-                            config.store_agent(),
-                            &config.tool,
-                            target,
-                            native,
-                        )
-                    });
+            let mut pin = config.claude_store_pin.take();
+            claude_config_dir = apply_claude_store_pin(&mut host_environment, pin.as_ref())
+                .or_else(|| {
+                    let cfg = resolved.as_ref().ok()?;
+                    apply_declared_config_dir(
+                        &mut host_environment,
+                        &mut pin,
+                        cfg,
+                        config.store_agent(),
+                        &config.tool,
+                        target,
+                        native,
+                    )
+                });
+            config.claude_store_pin = pin;
             config.host_environment = host_environment;
         }
 
