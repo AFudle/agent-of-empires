@@ -447,7 +447,7 @@ pub fn persist_session_with_storage(
     persist_session_and(storage, instance_id, observation, expected, |_| {})
 }
 
-/// As [`persist_session_with_storage`], with `applied` run on the row in the same transaction.
+/// Persist an observed conversation and run `applied` on its row in the same transaction.
 pub fn persist_session_and(
     storage: &dyn crate::session::SessionStore,
     instance_id: &str,
