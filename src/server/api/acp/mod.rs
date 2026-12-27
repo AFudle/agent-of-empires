@@ -366,6 +366,24 @@ fn launch_error_response(context: &str, error: &anyhow::Error) -> Response {
         .into_response()
 }
 
+/// The 400 for an agent no row serves: why its plugin's agent is refused, else `unknown`.
+async fn no_agent_response(
+    state: &AppState,
+    instance: &crate::session::Instance,
+    agent: &str,
+    unknown: String,
+) -> Response {
+    let resolved = state
+        .acp_supervisor
+        .resolve_agent(agent, &instance.source_profile, instance.repo_config_path())
+        .await;
+    let message = match resolved {
+        Err(SupervisorError::AgentUnavailable(reason)) => reason,
+        _ => unknown,
+    };
+    (StatusCode::BAD_REQUEST, message).into_response()
+}
+
 async fn pick_agent(
     state: &AppState,
     instance: &crate::session::Instance,
