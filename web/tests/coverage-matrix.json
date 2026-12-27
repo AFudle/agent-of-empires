@@ -7073,7 +7073,7 @@
       "risk": "low",
       "specs": ["src/components/__tests__/SessionRowTriage.test.tsx"],
       "components": ["web/src/components/sidebar/RowBadges.tsx", "web/src/components/sidebar/SessionRow.tsx"],
-      "notes": "A row with a Session whose plugin image layers could not be built shows a \"base image\" chip that names the reason on hover. Keyboard focus on the row shows it in the row's tooltip, and a touch device shows it as a line under the label in place of the chip."
+      "notes": "A row with a Session whose plugin image layers could not be built shows a \"base image\" chip that names the reason on hover. Keyboard focus on the row shows it in the row's tooltip, and a touch device shows it as a line under the label in place of the chip. Archived and trashed Sessions show neither, since they cannot recreate the container. While an image is being built, the row reads \"Building the sandbox image\" under its label and the structured view shows the same banner."
     },
     {
       "id": "sidebar.session-new-session",
