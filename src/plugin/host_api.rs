@@ -709,7 +709,17 @@ fn session_capture_set(
         &expected,
     );
     match commit.outcome {
-        crate::session::SidWrite::Applied => Ok(json!({ "applied": true })),
+        crate::session::SidWrite::Applied => {
+            let unconfirmed = instance
+                .minted_launch
+                .as_ref()
+                .is_some_and(|minted| minted.session_id == captured && !minted.confirmed);
+            if unconfirmed {
+                confirm_captured_mint(&storage, &session_id, captured)
+                    .map_err(|error| DispatchError::internal(error.to_string()))?;
+            }
+            Ok(json!({ "applied": true }))
+        }
         crate::session::SidWrite::PinnedForeign => {
             Ok(json!({ "applied": false, "reason": "pinned" }))
         }
@@ -718,6 +728,44 @@ fn session_capture_set(
         }
         crate::session::SidWrite::Skipped => Ok(json!({ "applied": false, "reason": "stale" })),
         crate::session::SidWrite::Failed => Err(DispatchError::internal("capture write failed")),
+    }
+}
+
+/// Confirm the minted id `sid` a worker captured, except while a start is in progress: that
+/// launch checks that its row, mint included, did not change.
+fn confirm_captured_mint(storage: &Storage, session_id: &str, sid: &str) -> anyhow::Result<()> {
+    let Some(_lifecycle_lock) = storage.try_acquire_instance_lifecycle_lock(session_id)? else {
+        return Ok(());
+    };
+    storage.update(|rows, _groups| {
+        let row = rows.iter_mut().find(|row| row.id == session_id);
+        if let Some(row) = row.filter(|row| !start_in_progress(row)) {
+            confirm_mint(row, sid);
+        }
+        Ok(())
+    })
+}
+
+fn start_in_progress(row: &crate::session::Instance) -> bool {
+    matches!(row.status, crate::session::Status::Starting)
+        || row.has_fresh_lifecycle_reservation(crate::time::Timestamp::now())
+}
+
+/// Record that the minted id `sid` was written, which also settles an absence report for it.
+fn confirm_mint(row: &mut crate::session::Instance, sid: &str) {
+    if let Some(minted) = row
+        .minted_launch
+        .as_mut()
+        .filter(|minted| minted.session_id == sid)
+    {
+        minted.confirmed = true;
+    }
+    if row
+        .unwritten_pin
+        .as_ref()
+        .is_some_and(|pin| pin.session_id == sid)
+    {
+        row.unwritten_pin = None;
     }
 }
 
@@ -844,20 +892,11 @@ fn session_capture_exists(
             if !captured && !unresolved {
                 return Ok(Some("unbound"));
             }
-            if matches!(row.status, Status::Starting)
-                || row.has_fresh_lifecycle_reservation(crate::time::Timestamp::now())
-            {
+            if start_in_progress(row) {
                 return Ok(Some("active"));
             }
             if exists {
-                if let Some(minted) = row
-                    .minted_launch
-                    .as_mut()
-                    .filter(|minted| minted.session_id == sid)
-                {
-                    minted.confirmed = true;
-                }
-                row.unwritten_pin = None;
+                confirm_mint(row, &sid);
                 if let Some(binding) = row.agent_session_binding.as_mut() {
                     if binding.provenance == ConversationProvenance::Preallocated {
                         binding.provenance = ConversationProvenance::Observed;
@@ -2860,6 +2899,62 @@ method = "{tool}.session_id"
                 "exists": exists,
             }),
         )
+    }
+
+    /// A captured id was written, so it confirms the mint it names, also for a launch that
+    /// resolved no execution. That one still gets no binding, which would refuse its next start.
+    #[test]
+    #[serial_test::serial]
+    fn a_captured_id_confirms_the_mint_it_names_unless_a_start_is_in_progress() {
+        use crate::session::Status;
+        for (unresolved, status, sid, confirms) in [
+            (false, Status::Stopped, "minted", true),
+            (true, Status::Running, "minted", true),
+            (false, Status::Running, "other", false),
+            (false, Status::Starting, "minted", false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let _reload = crate::plugin::ReloadRegistryOnDrop;
+            let _home = crate::session::test_support::isolate_app_dir_at(tmp.path());
+            install_capture_plugin_at("acme.capture", "capture-helper", 75);
+            let id = seed_reserved(tmp.path(), "capture-helper", status);
+            let state = state(tmp.path());
+            state
+                .storage()
+                .unwrap()
+                .update(|rows, _| {
+                    rows[0].unwritten_pin = Some(crate::session::UnwrittenPin {
+                        session_id: "minted".into(),
+                        launch_id: "launch-1".into(),
+                    });
+                    if unresolved {
+                        rows[0].active_execution = None;
+                        rows[0].agent_session_binding = None;
+                        rows[0].unresolved_launch = Some(crate::session::UnresolvedLaunch {
+                            launch_id: "launch-1".into(),
+                            plugin: "acme.capture".into(),
+                        });
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let set = dispatch(
+                &state,
+                &ctx_for("acme.capture", &[CAP_SESSION_WRITE]),
+                "session.capture.set",
+                &json!({ "session_id": id, "agent_session_id": sid }),
+            );
+            assert_eq!(set.unwrap(), json!({ "applied": true }));
+            let row = row(&id);
+            let case = format!("unresolved={unresolved} {status:?} {sid}");
+            assert_eq!(row.minted_launch.unwrap().confirmed, confirms, "{case}");
+            assert_eq!(row.unwritten_pin.is_none(), confirms, "{case}");
+            assert_eq!(
+                row.agent_session_binding.is_none(),
+                unresolved || sid == "other",
+                "{case}"
+            );
+        }
     }
 
     #[test]
