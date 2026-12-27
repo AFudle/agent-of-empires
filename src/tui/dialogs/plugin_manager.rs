@@ -1604,7 +1604,11 @@ impl PluginManagerDialog {
                 Style::default().fg(theme.waiting),
             )));
             for agent in &consent.agent_integrations {
-                for line in crate::plugin::agent_integration::consent_lines(&consent.id, agent) {
+                for line in crate::plugin::agent_integration::disclosed_consent_lines(
+                    &consent.id,
+                    agent,
+                    &consent.inherited_env_tools,
+                ) {
                     lines.push(Line::from(Span::styled(
                         format!("  {line}"),
                         Style::default().fg(theme.dimmed),
@@ -1692,7 +1696,11 @@ impl PluginManagerDialog {
                 Style::default().fg(theme.waiting),
             )));
             for agent in &consent.agent_integrations {
-                for line in crate::plugin::agent_integration::consent_lines(&consent.id, agent) {
+                for line in crate::plugin::agent_integration::disclosed_consent_lines(
+                    &consent.id,
+                    agent,
+                    &consent.inherited_env_tools,
+                ) {
                     lines.push(Line::from(Span::styled(
                         format!("  {line}"),
                         Style::default().fg(theme.dimmed),
@@ -1770,7 +1778,11 @@ impl PluginManagerDialog {
                 Style::default().fg(theme.waiting),
             )));
             for agent in &consent.agent_integrations {
-                for line in crate::plugin::agent_integration::consent_lines(&consent.id, agent) {
+                for line in crate::plugin::agent_integration::disclosed_consent_lines(
+                    &consent.id,
+                    agent,
+                    &consent.inherited_env_tools,
+                ) {
                     lines.push(Line::from(Span::styled(
                         format!("  {line}"),
                         Style::default().fg(theme.dimmed),
@@ -2468,6 +2480,7 @@ mod mouse_tests {
                         removed_capabilities: vec![],
                         ui: vec![],
                         build_steps: vec![],
+                        inherited_env_tools: Vec::new(),
                         agent_integrations: vec![],
                         sandbox_report_dir: crate::hooks::HOOK_STATUS_BASE_IN_CONTAINER.into(),
                         runtime_change: None,
@@ -2520,6 +2533,7 @@ mod mouse_tests {
                 capabilities: Vec::new(),
                 ui: Vec::new(),
                 build_steps: Vec::new(),
+                inherited_env_tools: Vec::new(),
                 agent_integrations: vec![
                     aoe_plugin_api::agent_integration::AgentIntegrationContribution {
                         tool: "session-helper".into(),
@@ -2547,6 +2561,7 @@ mod mouse_tests {
             validation: "verified".into(),
             capabilities: Vec::new(),
             ui: Vec::new(),
+            inherited_env_tools: Vec::new(),
             agent_integrations: vec![
                 aoe_plugin_api::agent_integration::AgentIntegrationContribution {
                     tool: "session-helper".into(),

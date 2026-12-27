@@ -254,4 +254,26 @@ describe("agentIntegrationDetails", () => {
       "ACP failure policy: start on the neutral boot",
     ]);
   });
+
+  it("labels an inherited ACP env and lists an empty compat table", () => {
+    const agent = {
+      tool: "claude",
+      acp: {
+        id: "claude",
+        display_name: "Claude",
+        proxy: { command: "bin/p" },
+        env: { allowlist: ["KEY"], defaults: { REGION: "eu" } },
+        compat: {},
+        failure_policy: "refuse" as const,
+      },
+    };
+    expect(agentIntegrationDetails(agent, "", true)).toEqual(
+      expect.arrayContaining([
+        "ACP env forwarded (kept from the bundled adapter): KEY",
+        "ACP env defaults (kept from the bundled adapter): REGION=eu",
+        "ACP compat: declares no name or version floors",
+      ]),
+    );
+    expect(agentIntegrationDetails(agent, "")).toContain("ACP env forwarded: KEY");
+  });
 });

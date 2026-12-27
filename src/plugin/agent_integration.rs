@@ -1177,13 +1177,12 @@ pub(crate) fn applies_sandbox_mounts(
         && crate::session::config::container_config::sandbox_mounts_apply(integration)
 }
 
-/// Digest of the bundled env every inheriting takeover in `integrations` keeps,
-/// so a grant is bound to it. `None` when no takeover inherits.
-pub(crate) fn inherited_env_policy(
+/// The tools whose takeover declares no env, with the bundled env each one keeps.
+pub(crate) fn inherited_envs(
     plugin_id: &str,
     integrations: &[AgentIntegrationContribution],
-) -> Option<String> {
-    let inherited: Vec<(String, AcpEnv)> = integrations
+) -> Vec<(String, AcpEnv)> {
+    integrations
         .iter()
         .filter(|integration| {
             integration
@@ -1196,8 +1195,16 @@ pub(crate) fn inherited_env_policy(
             let env = crate::acp::AgentRegistry::builtin_env_for(&integration.tool)?;
             Some((integration.tool.clone(), env))
         })
-        .collect();
-    inherited_env_digest(inherited)
+        .collect()
+}
+
+/// Digest of the bundled env every inheriting takeover in `integrations` keeps,
+/// so a grant is bound to it. `None` when no takeover inherits.
+pub(crate) fn inherited_env_policy(
+    plugin_id: &str,
+    integrations: &[AgentIntegrationContribution],
+) -> Option<String> {
+    inherited_env_digest(inherited_envs(plugin_id, integrations))
 }
 
 /// Digest of each declared ACP adapter's install inputs, by ACP agent id.
@@ -1709,6 +1716,23 @@ pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution
     lines
 }
 
+/// [`consent_lines`] for a consent entry, whose inherited env `disclosure_integrations` has
+/// already filled in. `inherited_tools` names those entries, so they keep the label.
+pub fn disclosed_consent_lines(
+    plugin_id: &str,
+    integration: &AgentIntegrationContribution,
+    inherited_tools: &[String],
+) -> Vec<String> {
+    if !inherited_tools.contains(&integration.tool) {
+        return consent_lines(plugin_id, integration);
+    }
+    let mut declared = integration.clone();
+    if let Some(acp) = &mut declared.acp {
+        acp.env = AcpEnv::default();
+    }
+    consent_lines(plugin_id, &declared)
+}
+
 /// `inherited` is the bundled adapter's env a takeover keeps when it declares none.
 fn acp_consent_lines(acp: &AcpDeclaration, inherited: Option<AcpEnv>) -> Vec<String> {
     let mut lines = vec![format!(
@@ -1821,7 +1845,13 @@ fn acp_consent_lines(acp: &AcpDeclaration, inherited: Option<AcpEnv>) -> Vec<Str
                 format!("{} from {}", display_command(name), display_command(min))
             }),
         );
-        lines.push(format!("    ACP compat: {}", parts.join("; ")));
+        // An empty table still replaces the built-in adapter checks, so it is listed.
+        let shown = if parts.is_empty() {
+            "declares no name or version floors".to_owned()
+        } else {
+            parts.join("; ")
+        };
+        lines.push(format!("    ACP compat: {shown}"));
     }
     if !acp.profile.modes.is_empty() {
         lines.push(format!(
@@ -5374,6 +5404,15 @@ api_version = 36
             );
         }
         assert!(!lines.contains('\u{202e}') && !lines.contains('\u{1b}'));
+        let mut empty_compat = integration.clone();
+        empty_compat.acp.as_mut().unwrap().compat = Some(AcpCompat {
+            expected_agent_name: None,
+            min_version: None,
+            capability_min_versions: Default::default(),
+        });
+        assert!(consent_lines("acme.helper", &empty_compat)
+            .iter()
+            .any(|line| line == "    ACP compat: declares no name or version floors"));
         let plain = AgentIntegrationContribution {
             acp: None,
             ..integration

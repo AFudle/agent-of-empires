@@ -97,10 +97,15 @@ function profileDetails(profile: PluginAgentProfile): string[] {
   return details;
 }
 
-/** Disclosure lines for one declaration. `sandboxReportDir` is the container
+/** Disclosure lines for one declaration. `envInherited` marks an ACP env the
+ *  daemon filled in from the bundled adapter. `sandboxReportDir` is the container
  *  path the daemon reads a sandboxed provider's reports from, so the text here
  *  cannot drift from where the host actually looks. */
-export function agentIntegrationDetails(agent: PluginAgentIntegration, sandboxReportDir: string): string[] {
+export function agentIntegrationDetails(
+  agent: PluginAgentIntegration,
+  sandboxReportDir: string,
+  envInherited = false,
+): string[] {
   const details: string[] = [];
   const launch = agent.launch;
   if (launch) {
@@ -231,13 +236,14 @@ export function agentIntegrationDetails(agent: PluginAgentIntegration, sandboxRe
       }
     }
     const hostOnly = acp.env?.host_only ?? [];
+    const origin = envInherited ? " (kept from the bundled adapter)" : "";
     if (acp.env?.allowlist?.length) {
       const keys = acp.env.allowlist.map((key) => (hostOnly.includes(key) ? `${key} (host only)` : key));
-      details.push(`ACP env forwarded: ${keys.join(", ")}`);
+      details.push(`ACP env forwarded${origin}: ${keys.join(", ")}`);
     }
     const defaults = Object.entries(acp.env?.defaults ?? {});
     if (defaults.length > 0) {
-      details.push(`ACP env defaults: ${defaults.map(([key, value]) => `${key}=${value}`).join(", ")}`);
+      details.push(`ACP env defaults${origin}: ${defaults.map(([key, value]) => `${key}=${value}`).join(", ")}`);
     }
     if (acp.compat) {
       const parts: string[] = [];
@@ -246,7 +252,7 @@ export function agentIntegrationDetails(agent: PluginAgentIntegration, sandboxRe
       for (const [name, min] of Object.entries(acp.compat.capability_min_versions ?? {})) {
         parts.push(`${name} from ${min}`);
       }
-      details.push(`ACP compat: ${parts.join("; ")}`);
+      details.push(`ACP compat: ${parts.join("; ") || "declares no name or version floors"}`);
     }
     if (acp.profile?.modes?.length) {
       details.push(`ACP modes: ${acp.profile.modes.map((m) => `${m.id} (${m.approval_class})`).join(", ")}`);
