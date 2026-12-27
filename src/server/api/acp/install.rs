@@ -150,14 +150,16 @@ macro_rules! container_prefix {
 
 /// `sh -c <this> sh <binary> <package>`. `--force` lets npm replace a link it did not make, and
 /// `--globalconfig` keeps the image's registry and proxy settings, which npm looks up under the
-/// prefix. It fails when PATH does not find the new copy; a version manager's shim, next to its `npm`
-/// and with the prefix off PATH, counts as the new one.
+/// prefix. It fails when PATH does not find the new copy. With the prefix off PATH, a version
+/// manager's shim counts as the new one: asdf and nodenv write a script, mise and Volta link each
+/// command to the program that `npm` links to.
 const CONTAINER_INSTALL_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"npm install -g --force --globalconfig "$(npm config get globalconfig)" "#,
-    r#"--prefix "$p" "$2" || exit; hash -r; a=$(command -v "$1"); n=$(command -v npm); "#,
+    r#"--prefix "$p" "$2" || exit; hash -r; a=$(command -v "$1"); "#,
     r#"[ "$a" -ef "$p/bin/$1" ] && exit; case ":$PATH:" in *":$p/bin:"*) ;; "#,
-    r#"*) [ "$a" ] && [ "${a%/*}" = "${n%/*}" ] && exit;; esac; "#,
+    r#"*) [ "$a" ] && { [ "$a" -ef "$(command -v npm)" ] "#,
+    r#"|| grep -qE '(asdf|nodenv)"? exec ' "$a"; } && exit;; esac; "#,
     r#"echo "npm installed $1 in $p/bin, but the Session's PATH finds ${a:-none} instead. "#,
     r#"Put $p/bin first on the PATH in the sandbox environment, or remove any other copy." >&2; exit 1"#,
 );
@@ -173,7 +175,8 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
     r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
     r#"[ "$(cat package.json package-lock.json | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)" = "$5" ] "#,
     r#"|| { echo "The plugin's files changed since AoE made this command. Copy it again." >&2; false; } "#,
-    r#"&& npm ci --ignore-scripts --no-audit --no-fund && chmod +x "$3" "#,
+    r#"&& npm ci --ignore-scripts --no-audit --no-fund "#,
+    r#"&& { [ -f "$3" ] || { echo "The package has no file $3." >&2; false; }; } && chmod +x "$3" "#,
     r#"|| { cd /; rm -rf "$n"; exit 1; }"#,
 );
 
@@ -189,6 +192,13 @@ const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     r#"ln -s "$t/$6/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
     r#"case $o in "$t"/*) o=${o#"$t"/}; rm -rf "$t/${o%%/*}" || :;; esac; "#,
     r#"find "$t" -mindepth 1 -maxdepth 1 ! -name "$6" -mmin +60 -exec rm -rf {} + || :"#,
+);
+
+/// Removes a staged version unless PATH was switched to it, with the same arguments.
+const CONTAINER_DISCARD_SCRIPT: &str = concat!(
+    container_prefix!(),
+    r#"n="$p/lib/aoe-plugin-adapters/$2/$6"; "#,
+    r#"[ "$(readlink "$p/bin/$1")" = "$n/$3" ] || rm -rf "$n""#,
 );
 
 /// The npm install of a session's adapter.
@@ -255,8 +265,8 @@ impl NpmInstall {
         }))
     }
 
-    /// The commands to run inside the container, in order. `version` names a plugin
-    /// adapter's new directory.
+    /// The commands to run inside the container. A plugin's adapter is staged, then published or
+    /// discarded, and `version` names its new directory.
     fn steps(&self, version: &str) -> Vec<Vec<String>> {
         let step = |script: &str, args: &[&str]| {
             ["sh", "-c", script, "sh", &self.binary]
@@ -269,9 +279,13 @@ impl NpmInstall {
             Some(lock) => {
                 let hash = crate::acp::adapters::sha256_hex(&lock.stdin);
                 let args: [&str; 5] = [&lock.key, &lock.bin, &lock.image_binary, &hash, version];
-                [CONTAINER_STAGE_SCRIPT, CONTAINER_PUBLISH_SCRIPT]
-                    .map(|script| step(script, &args))
-                    .into()
+                [
+                    CONTAINER_STAGE_SCRIPT,
+                    CONTAINER_PUBLISH_SCRIPT,
+                    CONTAINER_DISCARD_SCRIPT,
+                ]
+                .map(|script| step(script, &args))
+                .into()
             }
             None => vec![step(CONTAINER_INSTALL_SCRIPT, &[&self.package])],
         }
@@ -363,8 +377,14 @@ async fn install_in_container(
         "npm did not finish the install in the sandbox within 180s.",
     )
     .await?;
-    let (Some(publish), Some(AdapterRef::Plugin(adapter))) = (steps.get(1), owner) else {
+    let ([_, publish, discard], Some(AdapterRef::Plugin(adapter))) = (steps.as_slice(), owner)
+    else {
         return Ok(staged);
+    };
+    let discard = || async {
+        if let Err(error) = exec(discard, None, PUBLISH_TIMEOUT, PUBLISH_LATE).await {
+            tracing::warn!(target: "acp.adapters", session = %session_id, status = %error.status(), "staged sandbox adapter left behind");
+        }
     };
     if !staged.status.success() {
         return Ok(staged);
@@ -379,6 +399,7 @@ async fn install_in_container(
         Ok(grant) => grant,
         Err(error) => {
             tracing::warn!(target: "acp.adapters", session = %session_id, %error, "sandbox adapter install not published");
+            discard().await;
             return Err(api_error(
                 StatusCode::CONFLICT,
                 "adapter_changed",
@@ -413,11 +434,14 @@ async fn install_in_container(
         return Err(install_timed_out(PUBLISH_LATE));
     }
     // npm's output is the first step's.
-    Ok(if published.status.success() {
-        staged
-    } else {
-        published
-    })
+    if published.status.success() {
+        return Ok(staged);
+    }
+    // Without an exit code the switch may still run.
+    if published.status.code().is_some() {
+        discard().await;
+    }
+    Ok(published)
 }
 
 /// The agent a session's Structured view spawns as, and its adapter binary and owner.
@@ -654,15 +678,19 @@ pub async fn install_agent(
     if let Err(resp) = install_gate(&state) {
         return resp;
     }
-    let Some(instance) = find_instance(&state, &id).await else {
+    if find_instance(&state, &id).await.is_none() {
         return session_not_found();
-    };
+    }
 
     // Held before the adapter resolves, so a wait can't outlast the approval it installs under.
     // The session lock also keeps a same-session spawn from running mid-install.
     let _install_guard = INSTALL_LOCK.lock().await;
     let inst_lock = state.instance_lock(&id).await;
     let _guard = inst_lock.lock().await;
+    // An agent switch may have landed during the wait.
+    let Some(instance) = find_instance(&state, &id).await else {
+        return session_not_found();
+    };
 
     let (agent, resolved) = session_adapter(&state, &instance).await;
     let (binary, owner) = match resolved {
@@ -1249,9 +1277,21 @@ allowlist = ["ZZ_KEY"]
                 &["tools", "usr/bin"],
                 "usr",
             ),
+            (
+                "copy next to an npm shim",
+                "asdf/node",
+                "shims/npm",
+                "shims/zeta",
+                &["shims", "usr/bin"],
+                "asdf/node",
+            ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let at = |rel: &str| root.path().join(rel);
+            let copy_script = match layout {
+                "npm shim, adapter shim" => "#!/bin/sh\nexec asdf exec \"zeta\" \"$@\"\n",
+                _ => "#!/bin/sh\n",
+            };
             let npm_script = format!(
                 "#!/bin/sh\ncase $1 in prefix) echo '{}';; config) echo npmrc;; \
                  ci) mkdir -p node_modules/pkg; printf '#!/bin/sh\\necho ran' > node_modules/pkg/cli.js;; \
@@ -1259,7 +1299,7 @@ allowlist = ["ZZ_KEY"]
                  chmod +x \"$7/bin/zeta\";; esac\n",
                 at(npm_prefix).display()
             );
-            for (rel, script) in [(npm, npm_script.as_str()), (copy, "#!/bin/sh\n")] {
+            for (rel, script) in [(npm, npm_script.as_str()), (copy, copy_script)] {
                 if !rel.is_empty() {
                     std::fs::create_dir_all(at(rel).parent().unwrap()).unwrap();
                     std::fs::write(at(rel), script).unwrap();
@@ -1274,9 +1314,12 @@ allowlist = ["ZZ_KEY"]
             )
             .unwrap();
             // The shim's own bin dir is off PATH, so a plain link there can't be found.
-            let found = !layout.starts_with("npm shim") || layout == "npm shim, image copy";
+            let found = want != "asdf/node";
             // npm can't replace a copy outside a `bin` dir, so a core install reports it.
-            let core_ok = !matches!(layout, "npm shim" | "copy outside a bin dir");
+            let core_ok = !matches!(
+                layout,
+                "npm shim" | "copy outside a bin dir" | "copy next to an npm shim"
+            );
             let run = |args: &[String], stdin: &[u8], ok: bool| {
                 use std::io::{Seek, Write};
                 let mut input = tempfile::tempfile().unwrap();
@@ -1316,6 +1359,11 @@ allowlist = ["ZZ_KEY"]
                     before = link();
                     // A second run of the same version fails without touching the one in use.
                     run(&steps[0][1..], stdin, false);
+                    // A refused switch takes its staged version with it, never the live one.
+                    run(&steps[2][1..], b"", true);
+                    let refused = plugin.steps("refused");
+                    run(&refused[0][1..], stdin, true);
+                    run(&refused[2][1..], b"", true);
                 }
             }
             if !found {
