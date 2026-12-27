@@ -183,21 +183,28 @@ fn matches_bundled_store(entry: &AgentIntegrationContribution) -> bool {
 /// The first API whose hosts apply a store on a plugin's own tool.
 const OWN_STORE_API: u32 = 75;
 
-/// Whether a native agent's store or hooks move with `variable`. Another tool sharing it would
-/// write its hooks over that agent's.
-fn relocates_native_agent(variable: &str) -> bool {
-    // Codex's hooks variable is fixed in `hooks`, not declared on the agent.
-    let codex_hooks = variable == "CODEX_HOME";
-    codex_hooks
-        || crate::agents::native_agents().any(|agent| {
-            let store = agent
-                .native_store
-                .map(|store| store.config_dir_env.as_str());
-            let hooks = agent.hook_config.as_ref();
-            store == Some(variable)
-                || hooks.and_then(|hooks| hooks.config_dir_env_var) == Some(variable)
-        })
-}
+/// The variables core routes a native agent's store or hooks by. Another tool sharing one would
+/// keep its conversations and hooks in that agent's directory.
+const NATIVE_STORE_VARIABLES: [&str; 18] = [
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CODEX_SQLITE_HOME",
+    "COPILOT_CONFIG_DIR",
+    "COPILOT_HOME",
+    "CURSOR_CONFIG_DIR",
+    "GEMINI_CLI_HOME",
+    "GEMINI_CONFIG_DIR",
+    "HERMES_HOME",
+    "KIMI_CODE_HOME",
+    "KIMI_SHARE_DIR",
+    "KIRO_CONFIG_DIR",
+    "OPENCODE_CONFIG_DIR",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+    "PRIME_AGENT_CODING_AGENT_DIR",
+    "QWEN_CONFIG_DIR",
+    "VIBE_HOME",
+];
 
 /// Whether `entry` may declare its `store`: on a plugin's own tool under its own variable, or
 /// on a reserved-namespace takeover of a bundled tool when it equals the fallback's.
@@ -209,10 +216,9 @@ pub(crate) fn store_allowed(
         manifest.id.is_reserved_namespace() && matches_bundled_store(entry)
     } else {
         manifest.api_version >= OWN_STORE_API
-            && entry
-                .store
-                .as_ref()
-                .is_none_or(|store| !relocates_native_agent(&store.config_dir_env))
+            && entry.store.as_ref().is_none_or(|store| {
+                !NATIVE_STORE_VARIABLES.contains(&store.config_dir_env.as_str())
+            })
     }
 }
 
@@ -6646,6 +6652,14 @@ switches = ["--verbose", "--session"]
                 false,
             ),
             (75, "example", "acme.x", "CODEX_HOME", ".example", false),
+            (
+                75,
+                "example",
+                "acme.x",
+                "CURSOR_CONFIG_DIR",
+                ".example",
+                false,
+            ),
         ] {
             let manifest = format!(
                 "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n",
