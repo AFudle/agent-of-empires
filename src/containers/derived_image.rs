@@ -176,13 +176,21 @@ impl RuntimeBuilder<'_> {
         layers: &[AgentSandboxLayer],
     ) -> Result<()> {
         // Untagging an image named only by its ID would delete it, and an ID can't move on.
-        let hex = |id: &str| id.trim_start_matches("sha256:").to_owned();
-        let pinned = if hex(base_id).starts_with(&hex(base)) {
+        let tags = || {
+            let args = ["--format", "{{json .RepoTags}}"];
+            let tags = inspect_image(&self.runtime.base, &args, base_id, self.cancel)?;
+            // `null` when it has none.
+            Ok(serde_json::from_str::<Option<Vec<String>>>(&tags)
+                .ok()
+                .flatten()
+                .unwrap_or_default())
+        };
+        let pinned = if is_image_id(base, base_id, tags)? {
             None
         } else {
             Some(PinnedBase::new(self.runtime, base_id, self.cancel)?)
         };
-        let from = pinned.as_ref().map_or(base, |pinned| &pinned.name);
+        let from = pinned.as_ref().map_or(base_id, |pinned| &pinned.name);
         let base = self.runtime.base;
         // This host's I/O trouble, such as a full disk, says nothing about the runtime.
         let host_failure = |error: std::io::Error| {
@@ -292,6 +300,28 @@ impl Drop for PinnedBase<'_> {
             tracing::warn!(target: "containers.image", runtime = %self.runtime.base.name, name = %self.name, "could not remove the temporary base image tag");
         }
     }
+}
+
+/// Whether `image` can only be the ID, or its start, of the image `id`. `tags` are that image's.
+fn is_image_id(image: &str, id: &str, tags: impl FnOnce() -> Result<Vec<String>>) -> Result<bool> {
+    let hex = |id: &str| id.strip_prefix("sha256:").unwrap_or(id).to_owned();
+    let (given, full) = (hex(image), hex(id));
+    if !full.starts_with(&given) {
+        return Ok(false);
+    }
+    // A runtime takes no name that reads as a whole ID, but `cafe` can be either.
+    if given == full {
+        return Ok(true);
+    }
+    let name = if image.contains(':') {
+        image.to_owned()
+    } else {
+        format!("{image}:latest")
+    };
+    // Podman lists a short name with its registry.
+    Ok(!tags()?
+        .iter()
+        .any(|tag| *tag == name || tag.ends_with(&format!("/{name}"))))
 }
 
 /// A file, because the child must not wait on a pipe this thread fills.
@@ -533,6 +563,26 @@ esac
         assert_eq!(log.matches("build -t").count(), 1, "{log}");
         assert!(log.contains(&format!("FROM {pinned}\n")), "{log}");
         assert!(log.contains(&format!("rmi -f {pinned}\n")), "{log}");
+    }
+
+    #[test]
+    fn a_name_that_starts_like_the_image_id_is_no_id() {
+        let id = "sha256:cafe0123";
+        for (image, tag, is_id) in [
+            ("cafe", "cafe:latest", false),
+            ("cafe", "localhost/cafe:latest", false),
+            ("cafe", "decafe:latest", true),
+            ("sha256:cafe0123", "base:latest", true),
+            ("cafe0123", "base:latest", true),
+            ("base", "base:latest", false),
+        ] {
+            let tags = || Ok(vec![tag.to_owned()]);
+            assert_eq!(
+                is_image_id(image, id, tags).unwrap(),
+                is_id,
+                "{image} {tag}"
+            );
+        }
     }
 
     #[test]
