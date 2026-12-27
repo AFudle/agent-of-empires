@@ -240,7 +240,7 @@ impl McpRewriter for PluginMcpRewriter {
                 if let Some(plugin) = registry.paused_sandbox_rewriter() {
                     return Err(RewriteError {
                         plugin: plugin.to_owned(),
-                        cause: "sandbox MCP filtering is paused until the plugin is updated or approved again"
+                        cause: "sandbox MCP filtering is paused until the plugin is updated or uninstalled"
                             .into(),
                     });
                 }

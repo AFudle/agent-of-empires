@@ -149,6 +149,14 @@ zk/ogsyxyYvFiW6kbDEcTi/0DdlqNlPm5FRF0y3+SG7O11x6kMahiIHAow==
 -----END PUBLIC KEY-----
 ";
 
+    /// `verify` skips a key it cannot parse, and OpenSSL accepts curves it does not.
+    #[test]
+    fn every_built_in_key_parses() {
+        for pem in PUBLIC_KEYS {
+            VerifyingKey::from_public_key_pem(pem).unwrap();
+        }
+    }
+
     fn signed(serial: u64, key: u8) -> Vec<u8> {
         let payload = format!(r#"{{"serial":{serial},"plugins":{{}}}}"#);
         let signature: Signature = SigningKey::from_slice(&[key; 32])

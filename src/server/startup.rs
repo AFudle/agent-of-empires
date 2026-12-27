@@ -282,7 +282,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Keeps the signed featured list current, and applies one that any aoe process stored, so
 /// a withdrawn plugin's worker stops.
 async fn follow_featured_list(
-    host: Arc<crate::plugin::host::PluginHost>,
+    host: Option<Arc<crate::plugin::host::PluginHost>>,
+    read_only: bool,
     shutdown: CancellationToken,
 ) {
     use crate::plugin::featured_remote;
@@ -295,9 +296,10 @@ async fn follow_featured_list(
             _ = shutdown.cancelled() => return,
             _ = hourly.tick() => {}
         }
-        if crate::session::get_update_settings()
-            .update_check_mode
-            .is_enabled()
+        if !read_only
+            && crate::session::get_update_settings()
+                .update_check_mode
+                .is_enabled()
         {
             featured_remote::refresh().await;
         }
@@ -307,7 +309,9 @@ async fn follow_featured_list(
         }
         match tokio::task::spawn_blocking(crate::plugin::reload_registry_if_config_reads).await {
             Ok(Ok(registry)) => {
-                host.reconcile(&registry).await;
+                if let Some(host) = &host {
+                    host.reconcile(&registry).await;
+                }
                 applied = stored;
             }
             Ok(Err(e)) => {
@@ -1633,12 +1637,14 @@ pub(crate) async fn start_server(
             let _ = auto_update_complete_tx.send(());
         });
 
-    if let Some(host) = state.plugin_host.clone() {
-        state.runtime.work.spawn(
-            "server.featured_list",
-            follow_featured_list(host, state.shutdown.clone()),
-        );
-    }
+    state.runtime.work.spawn(
+        "server.featured_list",
+        follow_featured_list(
+            state.plugin_host.clone(),
+            state.read_only,
+            state.shutdown.clone(),
+        ),
+    );
 
     rate_limiter.spawn_cleanup_task(state.shutdown.clone());
     login_manager.spawn_cleanup_task(state.shutdown.clone());

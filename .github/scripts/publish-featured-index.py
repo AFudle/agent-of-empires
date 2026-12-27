@@ -28,6 +28,7 @@ INDEX = "plugins/featured.toml"
 KEYS = Path("src/plugin/featured_remote.rs")
 RELEASE = "featured-index"
 ASSET = "featured-index-v1.json"
+VERSION = re.compile(r"^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$")
 PEM = re.compile(r"-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----\n?", re.S)
 
 
@@ -54,6 +55,8 @@ def problems(old, new):
                 found.append(f"{plugin} {version} changed its hash; pin a new version instead")
         found += [f"{plugin} {v} was revoked, which is permanent; pin a new version instead"
                   for v in was["revoked"] if v not in now["revoked"]]
+    found += [f"{plugin} {v} is not a full version such as 1.0.0, so no install would pick it"
+              for plugin, e in new.items() for v in e["versions"] if not VERSION.match(v)]
     found += [f"{plugin} {v} is both pinned and revoked"
               for plugin, e in new.items() for v in e["revoked"] if v in e["versions"]]
     return found
@@ -141,6 +144,7 @@ def self_test():
         ("a reinstated version", entry({"0.9.0": "w", "1.0.0": "x", "1.1.0": "y"}), "0.9.0 was revoked"),
         ("pinned and revoked", entry({"1.0.0": "x", "1.1.0": "y"}, ["0.9.0", "1.0.0"]), "both pinned and revoked"),
         ("another source", entry({"1.0.0": "x", "1.1.0": "y"}, ["0.9.0"], "gh:o/b"), "changed its source"),
+        ("a partial version", entry({"1.0.0": "x", "1.1.0": "y", "1.2": "z"}, ["0.9.0"]), "1.2 is not a full version"),
         ("a removed plugin", {}, "was removed"),
     ]
     bad = [f"{name}: {got}" for name, new, want in cases

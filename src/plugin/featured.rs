@@ -168,13 +168,17 @@ impl FeaturedIndex {
     /// What to tell the user of an installed version that was withdrawn.
     pub fn withdrawal(&self, id: &str, version: &str, source: Option<&str>) -> Option<String> {
         let entry = self.get(id).filter(|e| e.revoked.contains(version))?;
-        // An update of a plugin installed at a ref fetches that ref again.
-        let fix = match source.and_then(|s| s.split_once('@')) {
-            _ if entry.versions.is_empty() => "no pinned release replaces it yet".to_string(),
-            Some((slug, _)) => format!(
-                "run `aoe plugin uninstall {id}`, then `aoe plugin install {slug}`, to get a pinned release"
-            ),
-            None => format!("run `aoe plugin update {id}` to get a pinned release"),
+        // An update takes a new release only for a repository installed without a ref.
+        let updates = source.is_some_and(|s| s.starts_with("gh:") && !s.contains('@'));
+        let fix = if entry.versions.is_empty() {
+            "no pinned release replaces it yet".to_string()
+        } else if updates {
+            format!("run `aoe plugin update {id}` to get a pinned release")
+        } else {
+            format!(
+                "run `aoe plugin uninstall {id}`, then `aoe plugin install {}`, to get a pinned release",
+                entry.source
+            )
         };
         Some(format!(
             "plugin {id:?} {version} was withdrawn and is no longer loaded; {fix}"
