@@ -5052,6 +5052,8 @@ async fn prepare_agent_session_inner(
                     ) {
                         return Err(duplicate_session_error(&candidate.title));
                     }
+                    // Admission settles it too; a refused restart must not bring it back.
+                    candidate.settle_interrupted_retry(crate::time::Timestamp::now());
                     restart_before =
                         (!candidate.is_structured()).then(|| Box::new(candidate.clone()));
                     admit_restart(candidate, body, account_swap, launched, false)?;
@@ -5192,6 +5194,7 @@ async fn prepare_agent_session_inner(
                         &profile,
                         expected_terminal_profile.as_deref(),
                     )?;
+                    row.settle_interrupted_retry(crate::time::Timestamp::now());
                     restart_before = (!row.is_structured()).then(|| Box::new(row.clone()));
                     row.source_profile.clone_from(&profile);
                     admit_restart(

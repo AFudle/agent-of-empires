@@ -1072,16 +1072,17 @@ impl Instance {
             {
                 // From here the retry may leave a live pane that nothing can prove, and a marker
                 // would make the next restart abandon its conversation.
-                match self.clear_resume_probe_failure(storage, &expected) {
+                match self.clear_resume_probe_failure(storage, sid, &expected) {
                     Ok(()) => {
                         tracing::info!(target: "session.store", session = %self.id, sid,
                             "starting the unconfirmed conversation again under the same id");
                         let spawned = self.spawn_prepared_launch(size, storage, prepared);
-                        if spawned
-                            .as_ref()
-                            .is_err_and(|failure| self.has_no_pane(failure))
-                        {
-                            self.restore_resume_probe_failure(storage, sid, &expected);
+                        if let Err(failure) = &spawned {
+                            if self.has_no_pane(failure) {
+                                self.restore_resume_probe_failure(storage, sid, &expected);
+                            } else {
+                                self.drop_unwritten_retry(storage);
+                            }
                         }
                         return Some(spawned);
                     }

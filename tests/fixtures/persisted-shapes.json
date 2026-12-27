@@ -1883,6 +1883,10 @@
         "launch_id": "string",
         "session_id": "string"
       },
+      "unwritten_retry": {
+        "generation": "number",
+        "session_id": "string"
+      },
       "view": "string",
       "workspace_info": {
         "branch": "string",

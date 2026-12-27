@@ -150,7 +150,7 @@ impl Instance {
         }
         self.merge_post_start(src);
         if self.agent_session_id == src.agent_session_id {
-            self.resume_probe_failed_sid = src.resume_probe_failed_sid.clone();
+            self.set_resume_failure(src.resume_failure());
         }
     }
 
@@ -169,7 +169,7 @@ impl Instance {
             || self.omp_capture_generation == src.omp_capture_generation;
         self.lifecycle_generation = src.lifecycle_generation;
         let conversation_unchanged = before.conversation_state().matches(self);
-        let marker_unchanged = self.resume_probe_failed_sid == before.resume_probe_failed_sid;
+        let marker_unchanged = self.resume_failure() == before.resume_failure();
 
         if generation_can_merge {
             self.omp_capture_generation = src.omp_capture_generation.clone();
@@ -188,7 +188,7 @@ impl Instance {
         );
         if generation_can_merge && marker_unchanged && self.agent_session_id == src.agent_session_id
         {
-            self.resume_probe_failed_sid = src.resume_probe_failed_sid.clone();
+            self.set_resume_failure(src.resume_failure());
         }
     }
 

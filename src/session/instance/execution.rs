@@ -428,6 +428,22 @@ pub struct UnwrittenPin {
     pub launch_id: String,
 }
 
+/// A same-id retry whose launch has not recorded a pane yet. It keeps the failure marker that the
+/// retry cleared, so that a retry AoE never got to spawn can have it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnwrittenRetry {
+    pub session_id: String,
+    /// The lifecycle generation of that launch.
+    pub generation: u64,
+}
+
+/// The resume loop breaker and the retry that suspends it, copied between rows as one value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResumeFailure {
+    pub failed_sid: Option<String>,
+    pub retry: Option<UnwrittenRetry>,
+}
+
 /// The launch that minted an unconfirmed conversation id, and whether a plugin report has
 /// since confirmed the conversation exists. Only an unconfirmed id from its minting launch
 /// can be reported absent.
@@ -3554,6 +3570,18 @@ impl Instance {
             minted_launch: self.minted_launch.clone(),
             unresolved_launch: self.unresolved_launch.clone(),
         }
+    }
+
+    pub fn resume_failure(&self) -> ResumeFailure {
+        ResumeFailure {
+            failed_sid: self.resume_probe_failed_sid.clone(),
+            retry: self.unwritten_retry.clone(),
+        }
+    }
+
+    pub fn set_resume_failure(&mut self, failure: ResumeFailure) {
+        self.resume_probe_failed_sid = failure.failed_sid;
+        self.unwritten_retry = failure.retry;
     }
 
     pub fn set_agent_conversation(

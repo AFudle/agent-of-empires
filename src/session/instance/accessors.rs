@@ -135,6 +135,7 @@ impl Instance {
             omp_capture_generation: None,
             lifecycle_generation: 0,
             resume_probe_failed_sid: None,
+            unwritten_retry: None,
             resume_intent: ResumeIntent::Default,
             force_fresh_next_launch: false,
             unwritten_retry_sid: None,

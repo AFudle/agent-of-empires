@@ -79,14 +79,14 @@ pub enum SidWrite {
 pub struct CaptureCommit {
     pub(crate) outcome: SidWrite,
     /// Meaningful only when `outcome` is `Applied`; otherwise do not adopt it.
-    pub(crate) failed_sid: Option<String>,
+    pub(crate) failure: ResumeFailure,
 }
 
 impl CaptureCommit {
     pub(crate) fn unapplied(outcome: SidWrite) -> Self {
         Self {
             outcome,
-            failed_sid: None,
+            failure: ResumeFailure::default(),
         }
     }
 }
@@ -299,7 +299,7 @@ impl Instance {
                     if let Ok(insts) = storage.load() {
                         if let Some(disk) = insts.into_iter().find(|i| i.id == self.id) {
                             self.adopt_conversation_state(disk.conversation_state());
-                            self.resume_probe_failed_sid = disk.resume_probe_failed_sid;
+                            self.set_resume_failure(disk.resume_failure());
                         }
                     }
                 }
@@ -311,7 +311,7 @@ impl Instance {
                 Ok(insts) => match insts.into_iter().find(|i| i.id == self.id) {
                     Some(disk) => {
                         self.adopt_conversation_state(disk.conversation_state());
-                        self.resume_probe_failed_sid = disk.resume_probe_failed_sid;
+                        self.set_resume_failure(disk.resume_failure());
                         SidPersistOutcome::Published
                     }
                     None => {
@@ -536,7 +536,7 @@ pub fn persist_session_and(
         applied(instance);
         Ok(CaptureCommit {
             outcome: SidWrite::Applied,
-            failed_sid: instance.resume_probe_failed_sid.clone(),
+            failure: instance.resume_failure(),
         })
     });
     match result {

@@ -2261,7 +2261,7 @@ async fn set_session_id(profile: &str, args: SetSessionIdArgs) -> Result<()> {
                 "ACP terminal handoff is supported only for an explicitly bound Claude conversation");
             inst.resume_binding = binding;
             inst.resume_intent = new_intent.clone();
-            inst.resume_probe_failed_sid = None;
+            inst.set_resume_failure(Default::default());
             if let Some((intent_id, stage)) = pending_recovery {
                 let context = match &new_intent {
                     crate::session::ResumeIntent::Use(_) => {

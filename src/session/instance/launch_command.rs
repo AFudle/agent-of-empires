@@ -1277,7 +1277,7 @@ impl Instance {
             expected_conversation
         };
         let expected_prior_omp_generation = self.omp_capture_generation.clone();
-        let prior_probe_failed_sid = self.resume_probe_failed_sid.clone();
+        let prior_failure = self.resume_failure();
         let preparation = (|| -> Result<_> {
             if matches!(self.resume_intent, ResumeIntent::Default) {
                 if let Some(observation) = self.capture_freshest_conversation_in(stores) {
@@ -1375,7 +1375,7 @@ impl Instance {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.adopt_conversation_state(expected_conversation);
-                self.resume_probe_failed_sid = prior_probe_failed_sid;
+                self.set_resume_failure(prior_failure);
                 self.omp_capture_generation = expected_prior_omp_generation;
                 return Err(error);
             }

@@ -587,7 +587,7 @@ impl Instance {
             if let Some(observation) = captured {
                 self.apply_conversation_observation(&observation);
             }
-            self.resume_probe_failed_sid = commit.failed_sid;
+            self.set_resume_failure(commit.failure);
             tracing::info!(
                 target: "session.store",
                 instance = %self.id,
@@ -1185,6 +1185,7 @@ impl Instance {
             if row.agent_session_id.as_deref() == Some(sid) {
                 row.resume_probe_failed_sid = Some(sid.to_owned());
             }
+            row.unwritten_retry = None;
             Ok(())
         })?;
         let disk = storage
@@ -1192,19 +1193,28 @@ impl Instance {
             .into_iter()
             .find(|row| row.id == self.id)
             .ok_or(LifecycleReservationError::Superseded)?;
+        self.set_resume_failure(disk.resume_failure());
         self.agent_session_id = disk.agent_session_id;
         self.resume_intent = disk.resume_intent;
-        self.resume_probe_failed_sid = disk.resume_probe_failed_sid;
         Ok(())
     }
 
-    /// Drop the failure marker of the conversation this launch is about to start again.
+    /// Exchange the failure marker of `sid`, which this launch is about to start again, for a
+    /// record of the retry.
     pub(super) fn clear_resume_probe_failure(
         &mut self,
         storage: &dyn crate::session::SessionStore,
+        sid: &str,
         expected: &ConversationState,
     ) -> Result<()> {
         let generation = self.lifecycle_generation;
+        let failure = ResumeFailure {
+            failed_sid: None,
+            retry: Some(UnwrittenRetry {
+                session_id: sid.to_owned(),
+                generation,
+            }),
+        };
         storage.update(|rows, _| {
             let row = rows
                 .iter_mut()
@@ -1215,11 +1225,27 @@ impl Instance {
                     && expected.matches_launch_observation(row),
                 LifecycleReservationError::Superseded
             );
-            row.resume_probe_failed_sid = None;
+            row.set_resume_failure(failure.clone());
             Ok(())
         })?;
-        self.resume_probe_failed_sid = None;
+        self.set_resume_failure(failure);
         Ok(())
+    }
+
+    /// Drop the record of a retry that may have a pane, without marking its id failed.
+    pub(super) fn drop_unwritten_retry(&mut self, storage: &dyn crate::session::SessionStore) {
+        let Some(retry) = self.unwritten_retry.take() else {
+            return;
+        };
+        if let Err(error) = storage.update(|rows, _| {
+            if let Some(row) = rows.iter_mut().find(|row| row.id == self.id) {
+                row.unwritten_retry.take_if(|stored| *stored == retry);
+            }
+            Ok(())
+        }) {
+            tracing::warn!(target: "session.store", session = %self.id,
+                error = %format_args!("{error:#}"), "could not drop the retry record");
+        }
     }
 }
 

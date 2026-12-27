@@ -100,9 +100,11 @@ pub use instance::DestinationContainerDeferred;
 pub use instance::FirstTurnHandoff;
 pub use instance::LastError;
 pub use instance::MintedLaunch;
+pub use instance::ResumeFailure;
 pub use instance::ScheduledPrompt;
 pub use instance::UnresolvedLaunch;
 pub use instance::UnwrittenPin;
+pub use instance::UnwrittenRetry;
 pub use instance::{
     compose_initial_prompt, initial_prompt_title_text, sandbox_login_command, AuxiliaryObservation,
     AuxiliaryTarget, ConversationBinding, ConversationProvenance, DetectionState,

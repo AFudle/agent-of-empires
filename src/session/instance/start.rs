@@ -1139,8 +1139,10 @@ impl Instance {
                         LifecycleReservationError::Superseded
                     );
                     row.native_birth_checkpoint = Some(Box::new(checkpoint));
+                    row.unwritten_retry = None;
                     Ok(())
                 })?;
+                self.unwritten_retry = None;
             }
             #[cfg(test)]
             test_support::observe(self, test_support::FinalizePhase::Before);
@@ -2352,6 +2354,8 @@ mod tests {
         lives: &'static str,
         /// How many panes run the agent.
         launches: usize,
+        /// AoE exited right after a same-id retry cleared the marker, with or without a live pane.
+        interrupted: Option<bool>,
     }
 
     const RELAUNCH: Relaunch = Relaunch {
@@ -2362,7 +2366,40 @@ mod tests {
         restart: true,
         lives: "*--session-id*) exec sleep 60 ;;",
         launches: 2,
+        interrupted: None,
     };
+
+    /// Leave `row` as a same-id retry has it between clearing the marker and recording its pane,
+    /// under a reservation nobody holds any more.
+    fn interrupt_retry(storage: &crate::session::Storage, row: &mut Instance, pane: bool) {
+        let sid = row.agent_session_id.clone().unwrap();
+        let expected = row.conversation_state();
+        let launch = LifecycleOperation::Launch;
+        let generation = row
+            .acquire_lifecycle_reservation(storage, launch, Some(Status::Starting))
+            .unwrap();
+        row.mark_resume_probe_failed(storage, &sid, generation, &expected)
+            .unwrap();
+        row.clear_resume_probe_failure(storage, &sid, &expected)
+            .unwrap();
+        *row = storage
+            .update(|rows, _| {
+                rows[0].lifecycle_reservation.as_mut().unwrap().at =
+                    Timestamp::now() - Instance::LIFECYCLE_RESERVATION_TTL;
+                Ok(rows[0].clone())
+            })
+            .unwrap();
+        assert_eq!(row.resume_probe_failed_sid, None);
+        if pane {
+            let name = row.tmux_session().unwrap().name().to_owned();
+            assert!(crate::tmux::tmux_command()
+                .args(["-f", "/dev/null", "new-session", "-d", "-s", &name])
+                .arg("exec /bin/sleep 60")
+                .status()
+                .unwrap()
+                .success());
+        }
+    }
 
     /// Reinstall `plugin` with `from` replaced by `to` in its manifest.
     fn rewrite_manifest(plugin: &str, (from, to): (&str, &str)) {
@@ -2456,6 +2493,9 @@ mod tests {
         let _pane = crate::tmux::test_helpers::TmuxTestSession::from_name(
             row.tmux_session().unwrap().name(),
         );
+        if let Some(pane) = relaunch.interrupted {
+            interrupt_retry(&storage, &mut row, pane);
+        }
         let outcome = if relaunch.restart {
             row.restart_with_resume_policy(None, true, ResumeAttemptPolicy::Allow)
         } else {
@@ -2509,7 +2549,7 @@ mod tests {
             assert!(stored.lifecycle_reservation.is_none());
             for row in [&row, &stored] {
                 assert_eq!(row.agent_session_id.as_deref(), Some(sid.as_str()));
-                assert_eq!(row.resume_probe_failed_sid, None);
+                assert_eq!(row.resume_failure(), ResumeFailure::default());
                 assert_eq!(row.unresolved_launch.is_some(), sandboxed);
                 let minted = row.minted_launch.as_ref().unwrap();
                 assert_eq!(
@@ -2629,7 +2669,7 @@ mod tests {
         assert_eq!(launches.len(), 2, "{launches:?}");
         assert!(stored.agent_session_id.is_some());
         for row in [&row, &stored] {
-            assert_eq!(row.resume_probe_failed_sid, None);
+            assert_eq!(row.resume_failure(), ResumeFailure::default());
         }
     }
 
@@ -2669,6 +2709,39 @@ mod tests {
         assert_eq!(stored.status, Status::Error);
         for row in [&row, &stored] {
             assert_eq!(row.resume_probe_failed_sid.as_ref(), Some(&sid));
+            assert_eq!(row.unwritten_retry, None);
+        }
+    }
+
+    /// AoE can exit between clearing the marker and recording the retry's pane (#7612). Without a
+    /// pane the id counts as failed again; a pane may hold a conversation, which is resumed.
+    #[test]
+    #[serial_test::serial]
+    fn an_interrupted_retry_is_marked_failed_again_only_without_a_pane() {
+        crate::tmux::test_helpers::require_tmux!();
+        for (pane, restart) in [(false, false), (false, true), (true, true)] {
+            let sid = std::cell::RefCell::new(None);
+            let (outcome, [_, stored], launches) = relaunch_unwritten(
+                Relaunch {
+                    interrupted: Some(pane),
+                    restart,
+                    lives: "*) exec sleep 60 ;;",
+                    launches: 1,
+                    ..RELAUNCH
+                },
+                |row| sid.replace(row.agent_session_id.clone()).map_or((), drop),
+            );
+            let sid = sid.into_inner().unwrap();
+            let next = stored.agent_session_id.clone().unwrap();
+            let expected = if pane {
+                (StartOutcome::Resumed, format!("--resume {sid}"))
+            } else {
+                assert_ne!(next, sid, "restart={restart}");
+                let fresh = format!("--session-id {next}");
+                (StartOutcome::FreshAfterFailedResume { sid }, fresh)
+            };
+            assert_eq!((outcome, launches), (expected.0, vec![expected.1]));
+            assert_eq!(stored.resume_failure(), ResumeFailure::default());
         }
     }
 

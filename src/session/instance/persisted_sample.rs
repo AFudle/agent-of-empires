@@ -314,6 +314,10 @@ pub(crate) fn instance() -> Value {
             .extend(part.as_object().unwrap().clone());
     }
     row.as_object_mut().unwrap().insert(
+        "unwritten_retry".to_owned(),
+        json!({"session_id": "sid", "generation": 5_000_000_000_u64}),
+    );
+    row.as_object_mut().unwrap().insert(
         "pending_attach_move".to_owned(),
         json!({
             "from": "/work/primary",

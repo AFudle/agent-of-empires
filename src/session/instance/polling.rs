@@ -772,7 +772,7 @@ impl Instance {
             if let Ok(rows) = storage.load() {
                 if let Some(row) = rows.into_iter().find(|row| row.id == self.id) {
                     self.adopt_conversation_state(row.conversation_state());
-                    self.resume_probe_failed_sid = row.resume_probe_failed_sid;
+                    self.set_resume_failure(row.resume_failure());
                     self.omp_capture_generation = row.omp_capture_generation;
                 }
             }

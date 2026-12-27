@@ -44,7 +44,7 @@ mod execution;
 pub use capture_slot::{Held, Unserved};
 pub use execution::{
     ActiveExecution, CaptureContext, ConversationKey, ConversationState, MintedLaunch,
-    SandboxLaunch, UnresolvedLaunch, UnwrittenPin,
+    ResumeFailure, SandboxLaunch, UnresolvedLaunch, UnwrittenPin, UnwrittenRetry,
 };
 pub use execution::{
     ConversationBinding, ConversationProvenance, ExecutionBinding, ExecutionLocation,
@@ -1093,6 +1093,10 @@ pub struct Instance {
     /// may retry after shared native-context validation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_probe_failed_sid: Option<String>,
+    /// Written when a same-id retry clears `resume_probe_failed_sid`, dropped once its pane is on
+    /// record. One left by a dead launch is settled when its reservation is reclaimed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwritten_retry: Option<UnwrittenRetry>,
 
     /// User intent gating `acquire_session_id`. See `ResumeIntent` for
     /// semantics. Non-`Default` values (`Use`, `Cleared`) are written only

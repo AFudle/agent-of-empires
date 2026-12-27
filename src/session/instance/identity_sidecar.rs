@@ -260,7 +260,7 @@ impl Instance {
         match commit.outcome {
             SidWrite::Applied => {
                 self.apply_conversation_observation(&observation);
-                self.resume_probe_failed_sid = commit.failed_sid;
+                self.set_resume_failure(commit.failure);
             }
             // Nothing was written in any of these arms: a peer wrote between
             // capture and CAS, a peer durably owns the sid, or the row pins

@@ -133,6 +133,7 @@ impl Instance {
             return Err(LifecycleReservationError::Busy(LifecycleOperation::Trash));
         }
         let generation = self.next_available_lifecycle_generation(ttl, now)?;
+        self.settle_interrupted_retry(now);
         self.lifecycle_generation = generation;
         self.failed_purge = None;
         self.lifecycle_reservation = Some(LifecycleReservation {
@@ -275,9 +276,32 @@ impl Instance {
                     && !self.lifecycle_reservation_holds(reservation, ttl, now)
         ) {
             self.lifecycle_reservation = None;
+            self.settle_interrupted_retry(now);
             true
         } else {
             false
+        }
+    }
+
+    /// Settle a same-id retry whose launch ended before it recorded a pane. The failed resume's
+    /// session was removed before the marker was cleared, so any agent session is the retry's.
+    /// Only proof that there is none marks the id failed again: a pane may hold its conversation.
+    pub fn settle_interrupted_retry(&mut self, now: Timestamp) {
+        let held = self.has_fresh_launch_reservation(now);
+        let generation = self.lifecycle_generation;
+        let Some(retry) = self
+            .unwritten_retry
+            .take_if(|retry| !held || retry.generation != generation)
+        else {
+            return;
+        };
+        if self.agent_session_id.as_ref() == Some(&retry.session_id)
+            && matches!(
+                crate::tmux::unique_agent_session_presence(&self.id),
+                Ok(crate::tmux::SessionExistence::Absent)
+            )
+        {
+            self.resume_probe_failed_sid = Some(retry.session_id);
         }
     }
 
@@ -312,7 +336,7 @@ impl Instance {
             stored.active_execution = self.active_execution.clone();
             stored.unresolved_launch.clone_from(&self.unresolved_launch);
             if restart && stored.agent_session_id == self.agent_session_id {
-                stored.resume_probe_failed_sid = self.resume_probe_failed_sid.clone();
+                stored.set_resume_failure(self.resume_failure());
             }
             stored.first_launch_names_agent = false;
             stored.unproven_native_birth_generation = None;
