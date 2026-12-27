@@ -1505,7 +1505,8 @@ struct Prepared {
     stays_active_if_declined: bool,
 }
 
-/// `integration` without a store that no launch applies, as every consent prompt lists it.
+/// `integration` without a store or sandbox mounts that no launch applies, as every consent
+/// prompt lists it.
 fn applied_integration(
     manifest: &PluginManifest,
     integration: &AgentIntegrationContribution,
@@ -1513,6 +1514,9 @@ fn applied_integration(
     let mut out = integration.clone();
     if !super::agent_integration::applies_store(manifest, integration) {
         out.store = None;
+    }
+    if !super::agent_integration::applies_sandbox_mounts(manifest.id.as_str(), integration) {
+        out.sandbox_mounts.clear();
     }
     out
 }
@@ -1536,9 +1540,6 @@ fn disclosure_integrations(manifest: &PluginManifest) -> Vec<AgentIntegrationCon
             let mut out = applied_integration(manifest, integration);
             if let Some(command) = &out.command {
                 out.command = Some(super::agent_integration::display_command(command));
-            }
-            if !super::agent_integration::applies_sandbox_mounts(plugin_id, integration) {
-                out.sandbox_mounts.clear();
             }
             if let Some(acp) = &mut out.acp {
                 if acp.env == AcpEnv::default()
