@@ -135,7 +135,7 @@ impl ImageBuilder for RuntimeBuilder<'_> {
         };
         let (built, base, base_id) = (tag.to_owned(), base.to_owned(), base_id.to_owned());
         let layers = layers.to_vec();
-        image_pull::join_with(self.runtime.pull_key(tag), move |flight| {
+        image_pull::join_with(self.runtime.build_key(tag), move |flight| {
             let builder = RuntimeBuilder {
                 runtime: &runtime,
                 cancel: flight.kill,
@@ -560,8 +560,8 @@ esac
             })
         };
         let starts = [start(), start()];
-        let key =
-            ContainerRuntime::docker().pull_key(&layered_tag("sha256:0123456789abcdef", &layers()));
+        let key = ContainerRuntime::docker()
+            .build_key(&layered_tag("sha256:0123456789abcdef", &layers()));
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while image_pull::waiters_for_test(&key) < 2 {
             assert!(std::time::Instant::now() < deadline, "no shared build");

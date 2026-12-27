@@ -1,4 +1,4 @@
-//! One image pull, or build of sandbox image layers, per Container runtime and image in this
+//! One image pull, and one build of sandbox image layers, per Container runtime and image in this
 //! process. Every caller waits on the running one as a waiter, so a second caller never starts a
 //! second runtime process.
 
@@ -88,8 +88,16 @@ pub enum PullState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PullKey {
+    pub operation: Operation,
     pub runtime: &'static str,
     pub image: String,
+}
+
+/// In the key, so a pull and a build of the same tag never share a result or a cancel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Operation {
+    Pull,
+    Build,
 }
 
 struct Flight {
@@ -495,6 +503,7 @@ mod tests {
 
     fn key(runtime: &'static str, image: &str) -> PullKey {
         PullKey {
+            operation: Operation::Pull,
             runtime,
             image: image.to_string(),
         }
@@ -666,6 +675,40 @@ mod tests {
             "the replacement's outcome took the first one's id"
         );
         drop(second);
+    }
+
+    #[test]
+    fn a_pull_and_a_build_of_one_tag_are_separate() {
+        let pull_key = key("Docker", "both");
+        let build_key = PullKey {
+            operation: Operation::Build,
+            ..pull_key.clone()
+        };
+        let (finish, finished) = mpsc::channel();
+        let build = join_with(build_key.clone(), move |build: &PullContext| {
+            finished.recv_timeout(DEADLINE).unwrap();
+            assert!(
+                !build.kill.is_cancelled(),
+                "the pull's cancel hit the build"
+            );
+            Ok(())
+        });
+        let pull = join_with(pull_key.clone(), |pull: &PullContext| {
+            until_killed(pull.kill)?;
+            Err(DockerError::Cancelled("pull".into()))
+        });
+        let id = pull.flight_id();
+        assert_eq!(
+            cancel(&pull_key, None, DEADLINE),
+            Ok((PullState::Cancelled, Some(id)))
+        );
+        assert!(matches!(
+            within("the pull", move || pull.wait(&CancellationToken::new())),
+            Err(DockerError::PullCancelled(_))
+        ));
+        finish.send(()).unwrap();
+        within("the build", move || build.wait(&CancellationToken::new())).unwrap();
+        assert_eq!(state(&pull_key), PullState::Cancelled);
     }
 
     #[test]

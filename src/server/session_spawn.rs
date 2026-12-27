@@ -1526,7 +1526,7 @@ mod tests {
     #[serial_test::serial]
     async fn a_create_without_hooks_cancelled_during_its_setup_pull_reads_as_cancelled() {
         use crate::containers::error::DockerError;
-        use crate::containers::image_pull::{self, PullKey};
+        use crate::containers::image_pull;
         use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, Instant};
         const IMAGE: &str = "aoe-test/launch-setup-pull:1";
@@ -1579,10 +1579,7 @@ mod tests {
             .unwrap();
         let state = crate::server::test_support::build_test_app_state(Vec::new());
         crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
-        let key = PullKey {
-            runtime: crate::containers::get_container_runtime().display_name(),
-            image: IMAGE.to_string(),
-        };
+        let key = crate::containers::get_container_runtime().pull_key(IMAGE);
         let rows = || {
             crate::session::Storage::open_unwatched(profile)
                 .unwrap()
