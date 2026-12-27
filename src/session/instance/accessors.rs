@@ -1380,6 +1380,24 @@ impl Instance {
         attested
     }
 
+    /// Move the recorded store to `sid`. Only a reattached worker of a store-declaring agent
+    /// reports none, and it opens each conversation in the store it was launched on.
+    fn carry_acp_store(&mut self, sid: &str) -> bool {
+        if self.is_sandboxed() {
+            return false;
+        }
+        let Some(binding) = self.acp_store_binding.as_mut().filter(|binding| {
+            binding.session_id != sid
+                && binding.execution.as_ref().is_some_and(|execution| {
+                    crate::session::capture::store::declared_store(&execution.agent).is_some()
+                })
+        }) else {
+            return false;
+        };
+        binding.session_id = sid.to_owned();
+        true
+    }
+
     /// Persist the store a worker observed for the ACP id it was just assigned,
     /// so a dormant session can still prove it at the next terminal switch.
     pub fn record_observed_acp_store(
@@ -1388,7 +1406,7 @@ impl Instance {
         observed: Option<&ExecutionBinding>,
     ) -> bool {
         let Some(observed) = observed.filter(|o| o.filesystem == "host") else {
-            return false;
+            return self.carry_acp_store(sid);
         };
         if observed.agent != "claude" {
             let binding = ConversationBinding {
