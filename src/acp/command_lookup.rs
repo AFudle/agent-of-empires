@@ -13,20 +13,20 @@ pub fn doctor_environment() -> Vec<(String, String)> {
     )
 }
 
+/// Whether `command` can be started: an executable regular file on PATH, or at its path.
 pub fn command_present(spec: &crate::acp::AgentSpec) -> bool {
     let command = spec.command.as_str();
     if command.contains("${aoe_data_dir}") {
         return crate::session::get_app_dir()
             .map(|dir| {
-                std::path::Path::new(&command.replace("${aoe_data_dir}", &dir.to_string_lossy()))
-                    .exists()
+                find_in_path(&command.replace("${aoe_data_dir}", &dir.to_string_lossy())).is_some()
             })
             .unwrap_or(false);
     }
     if command.contains("${") {
         false
     } else if command.contains('/') || command.contains('\\') {
-        std::path::Path::new(command).exists()
+        find_in_path(command).is_some()
     } else {
         if let Some(adapter) = spec.adapter_ref() {
             return crate::acp::adapters::pinned_launch_block(

@@ -1468,8 +1468,8 @@ fn switch_refusal(session: &str, target: &str, label: &str, why: CannotStart) ->
             let message = match reason {
                 Some(reason) => format!("{refused} {}.", reason.trim_end_matches('.')),
                 None => format!(
-                    "{refused} The command that starts it was not found. Check the setup steps \
-                     for {label} and try again, or pick another Agent."
+                    "{refused} The command that starts it was not found or can't be run. Check \
+                     the setup steps for {label} and try again, or pick another Agent."
                 ),
             };
             super::super::api_error(StatusCode::BAD_REQUEST, "acp_adapter_missing", message)
@@ -3391,6 +3391,7 @@ mod tests {
             let session = &mut config.session;
             for (name, command) in [
                 ("ghost", "/nonexistent/ghost-acp"),
+                ("folder", "/tmp"),
                 ("broken", "broken-acp \"unterminated"),
             ] {
                 session.agent_acp_cmd.insert(name.into(), command.into());
@@ -3402,6 +3403,7 @@ mod tests {
         .unwrap();
         for (target, code, message) in [
             ("ghost", "acp_adapter_missing", "was not found"),
+            ("folder", "acp_adapter_missing", "can't be run"),
             ("broken", "agent_unavailable", "can't be used"),
         ] {
             let mut instance = crate::session::Instance::new(target, "/tmp/aoe-missing");

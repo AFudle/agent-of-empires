@@ -1640,7 +1640,9 @@ pub mod structured {
             // Spawned from the project, so a relative path resolves there; a launch
             // directory that doesn't exist yet may still gain it.
             return command.contains("${")
-                || project_path.is_none_or(|cwd| !cwd.is_dir() || cwd.join(path).exists());
+                || project_path.is_none_or(|cwd| {
+                    !cwd.is_dir() || which::which_in(command, None::<&str>, cwd).is_ok()
+                });
         }
         if spec.adapter_ref().is_some() {
             return pinned_block(spec, config, host_environment, project_path).is_none();
