@@ -3381,22 +3381,23 @@ mod tests {
     async fn switch_rejects_a_target_that_cannot_start_without_stopping_the_worker() {
         let _home = crate::session::test_support::isolate_app_dir();
         crate::session::config::update_config(|config| {
-            let command = "/nonexistent/ghost-acp".to_string();
-            config.session.agent_acp_cmd.insert("ghost".into(), command);
+            let session = &mut config.session;
+            for (name, command) in [
+                ("ghost", "/nonexistent/ghost-acp"),
+                ("broken", "broken-acp \"unterminated"),
+            ] {
+                session.agent_acp_cmd.insert(name.into(), command.into());
+            }
+            session
+                .agent_detect_as
+                .insert("broken".into(), "claude".into());
         })
         .unwrap();
-        for (target, command, code, message) in [
-            ("ghost", "", "acp_adapter_missing", "was not found"),
-            (
-                "opencode",
-                "opencode \"unterminated",
-                "agent_unavailable",
-                "can't be used",
-            ),
+        for (target, code, message) in [
+            ("ghost", "acp_adapter_missing", "was not found"),
+            ("broken", "agent_unavailable", "can't be used"),
         ] {
             let mut instance = crate::session::Instance::new(target, "/tmp/aoe-missing");
-            instance.tool = "opencode".into();
-            instance.command = command.into();
             instance.agent_name = Some("claude".into());
             instance.view = crate::session::View::Structured;
             instance.source_profile = "default".into();

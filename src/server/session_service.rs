@@ -6549,6 +6549,8 @@ mod tests {
             .send_classified_turn(&SessionCaller::User, id, request("hello"), Some(cut))
             .await;
         assert!(!matches!(outcome, Err(SendTurnError::AgentChanged)));
+        service.acp_supervisor.test_flush_worker_commands(id).await;
+        assert_eq!(*recorded.lock().unwrap(), ["prompt"]);
         crate::process::worker_registry::delete(id).ok();
     }
 
