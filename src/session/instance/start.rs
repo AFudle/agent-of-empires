@@ -748,21 +748,23 @@ impl Instance {
 
     /// The conversation a fresh launch abandons, for the capture-exclusion log.
     ///
-    /// A launch that re-emits the id it started from, preallocated or observed
-    /// under this launch's execution, is running that conversation: nothing is
-    /// abandoned, and a stale exclusion for it must be dropped instead. Only an
-    /// id the launch did not keep is recorded as abandoned.
+    /// A launch keeps the id it started from if it still holds it, bound to its
+    /// execution when it resolved one. A kept id is not abandoned, and a stale
+    /// exclusion for it is dropped instead.
     fn abandoned_prior_conversation(
         &self,
         expected: &ConversationState,
         prior_sid: &str,
     ) -> Option<ConversationBinding> {
         let kept = self.agent_session_id.as_deref() == Some(prior_sid)
-            && self.agent_session_binding.as_ref().is_some_and(|binding| {
-                binding.session_id == prior_sid
-                    && self.active_execution.as_ref().is_some_and(|execution| {
-                        Self::same_execution(binding.execution.as_ref(), Some(&execution.binding))
-                    })
+            && self.active_execution.as_ref().is_none_or(|execution| {
+                self.agent_session_binding.as_ref().is_some_and(|binding| {
+                    binding.session_id == prior_sid
+                        && Self::same_execution(
+                            binding.execution.as_ref(),
+                            Some(&execution.binding),
+                        )
+                })
             });
         if kept {
             return None;
@@ -2094,6 +2096,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("the start was refused: {error:#}"));
         assert_eq!(prepared.execution.is_none(), unresolved);
         inst.apply_prepared_launch_state(&mut prepared, None);
+        inst.record_abandoned_launch_conversation(&prepared);
         assert_eq!(
             inst.persist_session_id_with_storage(&storage, &prepared.expected_conversation),
             SidPersistOutcome::Published
@@ -2203,6 +2206,8 @@ mod tests {
             let command = prepared.command.unwrap();
             assert!(command.contains(&format!("{flag} {sid}")), "{command}");
             assert_eq!(next.unresolved_launch.is_some(), unresolved);
+            let excluded = &next.retroactive_capture_excludes;
+            assert!(excluded.is_empty(), "the held id is excluded: {excluded:?}");
             assert_eq!(next.active_execution.is_some(), !unresolved);
             assert_eq!(
                 next.minted_launch.as_ref().unwrap().launch_id == launch,
