@@ -2063,17 +2063,30 @@ fn validate_agent_store(
     integration: &crate::agent_integration::AgentIntegrationContribution,
     check: &mut impl FnMut(bool, String),
 ) {
+    let var = store.config_dir_env.as_str();
     check(
-        declaration_config_dir_var_ok(&store.config_dir_env),
+        declaration_config_dir_var_ok(var)
+            && !crate::agent_integration::acp_env_denied(var)
+            && (var.ends_with("_DIR") || var.ends_with("_HOME")),
         format!(
-            "agent_integrations[{i}].store.config_dir_env must be a non-credential environment variable name"
+            "agent_integrations[{i}].store.config_dir_env must be a non-credential, non-runtime environment variable name ending in _DIR or _HOME"
+        ),
+    );
+    check(
+        integration
+            .launch
+            .as_ref()
+            .and_then(|launch| launch.container_env.get(var))
+            .is_none_or(|dir| crate::agent_integration::container_dir_ok(dir)),
+        format!(
+            "agent_integrations[{i}].store.config_dir_env must have a normalized absolute directory as its launch.container_env value"
         ),
     );
     check(
         !integration
             .launch
             .as_ref()
-            .is_some_and(|launch| launch.env.contains_key(&store.config_dir_env)),
+            .is_some_and(|launch| launch.env.contains_key(var)),
         format!("agent_integrations[{i}].store.config_dir_env must not also be a launch.env key"),
     );
     check(

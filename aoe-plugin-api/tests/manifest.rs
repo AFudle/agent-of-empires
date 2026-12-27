@@ -143,6 +143,25 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
             body("EXAMPLE_TOKEN", ".example", true),
             "store.config_dir_env",
         ),
+        (
+            68,
+            body("NODE_OPTIONS", ".example", true),
+            "store.config_dir_env",
+        ),
+        (
+            68,
+            body("AOE_HOME", ".example", true),
+            "store.config_dir_env",
+        ),
+        (
+            68,
+            ok.replace(
+                "[agent_integrations.store]",
+                "[agent_integrations.launch.container_env]\nEXAMPLE_HOME = \"relative\"\n\
+                 [agent_integrations.store]",
+            ),
+            "launch.container_env value",
+        ),
         (68, body("EXAMPLE_HOME", "/abs", true), "store.default_dir"),
         (
             68,
