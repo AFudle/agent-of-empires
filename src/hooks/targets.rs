@@ -125,20 +125,19 @@ pub(crate) fn iter_hook_targets() -> Vec<HookTarget> {
                             .as_ref()
                             .and_then(|binding| binding.execution.as_ref()),
                         instance
+                            .acp_store_binding
+                            .as_ref()
+                            .and_then(|binding| binding.execution.as_ref()),
+                        instance
                             .active_execution
                             .as_ref()
                             .map(|active| &active.binding),
                     ];
-                    let prior_bindings =
-                        instance
-                            .prior_tool_session_ids
-                            .values()
-                            .filter_map(|prior| {
-                                prior
-                                    .agent_session_binding
-                                    .as_ref()
-                                    .and_then(|binding| binding.execution.as_ref())
-                            });
+                    let prior_bindings = instance
+                        .prior_tool_session_ids
+                        .values()
+                        .flat_map(|prior| [&prior.agent_session_binding, &prior.acp_store_binding])
+                        .filter_map(|binding| binding.as_ref()?.execution.as_ref());
                     for binding in bindings.into_iter().flatten().chain(prior_bindings) {
                         if binding.filesystem != "host" {
                             continue;
@@ -626,6 +625,7 @@ mod tests {
         ));
         // A recorded store holds the declaration's own hooks file, never Claude's.
         let recorded = home.path().join("recorded");
+        let structured = home.path().join("structured");
         crate::session::test_support::install_agent_plugin(
             "acme.declared-hooks",
             &format!(
@@ -638,21 +638,23 @@ mod tests {
         );
         let mut instance = crate::session::Instance::new("recorded", "/tmp/x");
         instance.tool = "example-helper".into();
-        instance.agent_session_binding = Some(
+        let binding = |store: &Path| {
             serde_json::from_value(serde_json::json!({
                 "session_id": "sid",
                 "provenance": "observed",
                 "execution": {
                     "agent": "example-helper",
-                    "stores": [recorded],
+                    "stores": [store],
                     "configuration": [],
                     "cwd": "/tmp/x",
                     "cwd_filesystem": "host",
                     "filesystem": "host",
                 },
             }))
-            .unwrap(),
-        );
+            .unwrap()
+        };
+        instance.agent_session_binding = Some(binding(&recorded));
+        instance.acp_store_binding = Some(binding(&structured));
         crate::session::Storage::new_unwatched("declared-profile")
             .unwrap()
             .update(|rows, _| {
@@ -660,6 +662,9 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+        assert!(iter_hook_targets()
+            .iter()
+            .any(|target| target.path == structured.join("example-hooks.json")));
         let in_store: Vec<_> = iter_hook_targets()
             .into_iter()
             .filter(|target| target.path.starts_with(&recorded))
