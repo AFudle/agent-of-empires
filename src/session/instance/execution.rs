@@ -4771,7 +4771,7 @@ sandbox = "pane_scoped"
             transcript_path: None,
         };
         let (resumed, exported) = routed(&instance, Some(("sid", Some(&binding), false)));
-        assert_eq!(resumed.stores, [recorded.clone()]);
+        assert_eq!(resumed.stores, std::slice::from_ref(&recorded));
         assert_eq!(exported, Some(recorded));
     }
 
