@@ -929,9 +929,9 @@ a plugin's adapter installs is decided when the Session starts or by `doctor --f
 see [Structured view troubleshooting](structured-view/troubleshooting.md).
 
 For a sandboxed Session, `install-agent` runs npm inside the container, and
-`container_install_command` is that command. It replaces the copy in the
-`bin` directory where the container's `PATH` finds the adapter, or installs beside
-`npm` when there is none. A plugin's adapter installs at the plugin's `upstream_pin`.
+`container_install_command` is that command. It installs to npm's own
+prefix, or over the copy that shadows that prefix on the container's `PATH`. A
+plugin's adapter installs at the plugin's `upstream_pin`.
 
 ## POST /api/sessions
 

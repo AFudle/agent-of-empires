@@ -99,10 +99,17 @@ pub(super) async fn container_running(session_id: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// Installs into the prefix of the `$1` that PATH finds, else of `npm` itself, so the install is
-/// always the copy that runs. npm's own prefix can be shadowed (the sandbox image links its
-/// adapters in /usr/local/bin) or off PATH (the dev image's nvm). `--force` replaces such a link.
-const CONTAINER_INSTALL_SCRIPT: &str = r#"b=$(command -v "$1"); case $b in ?*/bin/"$1") ;; *) b=$(command -v npm);; esac; shift; exec npm install -g --force --prefix "${b%/bin/*}" "$@""#;
+/// Installs the package where PATH finds it first. npm's own prefix `p` stands unless the copy
+/// of `$1` shadows it (the sandbox image links its adapters in /usr/local/bin) or it is off PATH
+/// (the dev image's nvm): then the `bin` dir of that copy, else of `npm`, takes the install.
+/// `--force` lets npm replace a link it did not make.
+const CONTAINER_INSTALL_SCRIPT: &str = concat!(
+    r#"b=$(command -v "$1"); d=${b%/*}; p=$(npm prefix -g); s=":$PATH:"; "#,
+    r#"case "${s%%":$d:"*}:$d:" in *":$p/bin:"*) ;; "#,
+    r#"*) [ "$b" ] || { b=$(command -v npm); d=${b%/*}; }; "#,
+    r#"case $d in ?*/bin) p=${d%/bin};; esac;; esac; "#,
+    r#"shift; exec npm install -g --force --prefix "$p" "$@""#,
+);
 
 /// The npm install of a sandboxed session's adapter.
 #[derive(Debug)]
@@ -761,48 +768,97 @@ package_dir = "adapter"
         assert_eq!(refused["error"], "container_not_running");
     }
 
-    /// The install replaces the copy in a `bin` dir PATH finds, and otherwise lands beside npm.
+    /// The install lands where PATH finds it first, in the layouts sandbox images use.
     #[cfg(unix)]
     #[test]
-    fn container_install_targets_the_prefix_of_the_copy_on_path() {
+    fn container_install_lands_where_path_finds_it() {
         use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let executable = |rel: &str, script: &str| {
-            let path = root.path().join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, script).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let install = NpmInstall {
+            binary: "zeta".to_string(),
+            package: "pkg@1.0.0".to_string(),
+            ignore_scripts: true,
         };
-        executable("shims/shim", "#!/bin/sh\n");
-        executable("local/bin/zeta", "#!/bin/sh\n");
-        executable("usr/bin/zeta", "#!/bin/sh\n");
-        executable("usr/bin/npm", "#!/bin/sh\necho \"$*\"\n");
-        let path = std::env::join_paths(
-            ["shims", "local/bin", "usr/bin"].map(|dir| root.path().join(dir)),
-        );
-        let path = path.unwrap();
-        let run = |binary: &str| {
-            let install = NpmInstall {
-                binary: binary.to_string(),
-                package: "pkg@1.0.0".to_string(),
-                ignore_scripts: true,
-            };
-            let argv = install.argv();
+        let argv = install.argv();
+        // (layout, npm's prefix, npm, the adapter's copy, PATH, where the install goes)
+        for (layout, npm_prefix, npm, copy, path, want) in [
+            (
+                "image link",
+                "usr",
+                "usr/bin/npm",
+                "local/bin/zeta",
+                &["local/bin", "usr/bin"],
+                "local",
+            ),
+            (
+                "no copy",
+                "usr",
+                "usr/bin/npm",
+                "",
+                &["local/bin", "usr/bin"],
+                "usr",
+            ),
+            (
+                "nvm off PATH",
+                "nvm",
+                "home/bin/npm",
+                "",
+                &["home/bin", "usr/bin"],
+                "home",
+            ),
+            (
+                "own prefix first",
+                "own",
+                "local/bin/npm",
+                "local/bin/zeta",
+                &["own/bin", "local/bin"],
+                "own",
+            ),
+            (
+                "npm shim",
+                "asdf/node",
+                "shims/npm",
+                "",
+                &["shims", "usr/bin"],
+                "asdf/node",
+            ),
+            (
+                "adapter shim",
+                "asdf/node",
+                "shims/npm",
+                "shims/zeta",
+                &["shims", "usr/bin"],
+                "asdf/node",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let at = |rel: &str| root.path().join(rel);
+            let npm_script = format!(
+                "#!/bin/sh\n[ \"$1\" = prefix ] && echo '{}' || echo \"$*\"\n",
+                at(npm_prefix).display()
+            );
+            for (rel, script) in [(npm, npm_script.as_str()), (copy, "#!/bin/sh\n")] {
+                if !rel.is_empty() {
+                    std::fs::create_dir_all(at(rel).parent().unwrap()).unwrap();
+                    std::fs::write(at(rel), script).unwrap();
+                    let mode = std::fs::Permissions::from_mode(0o755);
+                    std::fs::set_permissions(at(rel), mode).unwrap();
+                }
+            }
             let output = std::process::Command::new("/bin/sh")
                 .args(&argv[1..])
-                .env("PATH", &path)
+                .env(
+                    "PATH",
+                    std::env::join_paths(path.iter().map(|dir| at(dir))).unwrap(),
+                )
                 .output()
                 .unwrap();
-            String::from_utf8(output.stdout).unwrap()
-        };
-        for (binary, prefix) in [("zeta", "local"), ("absent", "usr"), ("shim", "usr")] {
             assert_eq!(
-                run(binary),
+                String::from_utf8(output.stdout).unwrap(),
                 format!(
                     "install -g --force --prefix {} --ignore-scripts pkg@1.0.0\n",
-                    root.path().join(prefix).display()
+                    at(want).display()
                 ),
-                "{binary}"
+                "{layout}"
             );
         }
     }

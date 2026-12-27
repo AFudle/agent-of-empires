@@ -49,7 +49,7 @@ pub struct PluginAdapter {
     pub upstream_pin: String,
     pub package_dir: String,
     pub agent_cli: Option<AgentCli>,
-    /// The inputs digest the plugin's grant approved; `None` installs and runs nothing.
+    /// The inputs digest the plugin's grant approved; `None` installs and runs nothing on the host.
     pub granted_digest: Option<String>,
 }
 
