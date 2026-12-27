@@ -256,7 +256,9 @@ impl StartupErrorDetail {
     pub fn user_message(&self) -> String {
         let how = match self.install_command() {
             Some(command) => format!("Run: {command}"),
-            None => "Its plugin's documentation says how to update it".to_string(),
+            None => {
+                "Update it from the Web dashboard, or see the plugin's documentation".to_string()
+            }
         };
         match self {
             Self::IncompatibleAgentVersion {

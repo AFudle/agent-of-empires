@@ -92,9 +92,13 @@ pub struct SpawnSpec {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentRegistry {
     pub agents: HashMap<String, ResolvedAcpAgent>,
+    /// Why AoE refuses a plugin's agent, by every name it answered to. Read only where no row
+    /// serves the name.
+    #[serde(skip)]
+    refused: HashMap<String, String>,
 }
 
-/// Why [`AgentRegistry::resolve_spec`] has a row and no command to launch.
+/// Why [`AgentRegistry::resolve_spec`] knows an agent and has no command to launch.
 #[derive(Debug, thiserror::Error)]
 pub enum SpecError {
     /// `session.agent_acp_cmd` does not parse.
@@ -212,13 +216,16 @@ impl AgentRegistry {
                 )
             })
             .collect();
-        Self { agents }
+        Self {
+            agents,
+            refused: HashMap::new(),
+        }
     }
 
     /// Add each active plugin's `acp` declaration that passes the same gate as plugin launch
     /// declarations. Plugin-vs-plugin name collisions drop both sides. A takeover of a bundled
     /// tool replaces the built-in rows paired to it; any other built-in id or alias wins. An
-    /// edited plugin only refuses what it took over, so it is no rival to an active one.
+    /// edited plugin only refuses its own agents, so it is no rival to an active one.
     fn merge_plugin_agents(&mut self, plugins: &crate::plugin::PluginRegistry) {
         use crate::plugin::agent_integration::acp_declaration_applies;
         let candidates: Vec<_> = plugins
@@ -332,7 +339,7 @@ impl AgentRegistry {
                             "a file the plugin runs or its adapter lock changed since the approval; its ACP agent is unavailable");
                     }
                     let reason = crate::acp::adapters::files_not_approved(plugin.id());
-                    self.refuse_takeover(plugin, tool, acp, reason);
+                    self.refuse(plugin, tool, acp, reason);
                 }
                 continue;
             }
@@ -365,7 +372,7 @@ impl AgentRegistry {
                         "Plugin `{}` can't run `{tool}`. Ask the plugin's author for a fixed version.",
                         plugin.id()
                     );
-                    self.refuse_takeover(plugin, tool, acp, reason);
+                    self.refuse(plugin, tool, acp, reason);
                     continue;
                 }
             };
@@ -406,9 +413,9 @@ impl AgentRegistry {
             .collect()
     }
 
-    /// An approved takeover that refuses on failure must not fall back to the bundled adapter
-    /// it replaces, which would run without its proxy.
-    fn refuse_takeover(
+    /// Records why `plugin`'s agent can't run. An approved takeover that refuses on failure must
+    /// not fall back to the bundled adapter it replaces, which would run without its proxy.
+    fn refuse(
         &mut self,
         plugin: &crate::plugin::LoadedPlugin,
         tool: &str,
@@ -416,6 +423,12 @@ impl AgentRegistry {
         reason: String,
     ) {
         use aoe_plugin_api::agent_integration::AcpFailurePolicy;
+        for name in [tool, acp.id.as_str()]
+            .into_iter()
+            .chain(acp.aliases.iter().map(String::as_str))
+        {
+            self.refused.insert(name.to_string(), reason.clone());
+        }
         if acp.failure_policy != AcpFailurePolicy::Refuse
             || !crate::plugin::bundled_agents::contains(tool)
         {
@@ -522,10 +535,27 @@ impl AgentRegistry {
                 .map_err(SpecError::InvalidCommand);
         }
         let row = self.launched_row(name, session);
-        match row.and_then(|agent| agent.unavailable.clone()) {
-            Some(reason) => Err(SpecError::Unavailable(reason)),
+        let refusal = match row {
+            Some(agent) => agent.unavailable.as_ref(),
+            None => self.refusal(name, session),
+        };
+        match refusal {
+            Some(reason) => Err(SpecError::Unavailable(reason.clone())),
             None => Ok(row.map(|agent| from_registry(&agent.spec, agent.proxy.as_ref()))),
         }
+    }
+
+    /// Why AoE refuses the plugin agent that would serve `name`, or its `agent_detect_as` base.
+    fn refusal(
+        &self,
+        name: &str,
+        session: &crate::session::config::SessionConfig,
+    ) -> Option<&String> {
+        session
+            .agent_detect_as
+            .get(name)
+            .and_then(|base| self.refused.get(base))
+            .or_else(|| self.refused.get(name))
     }
 
     pub fn get(&self, name: &str) -> Option<&AgentSpec> {
@@ -658,7 +688,10 @@ pub(crate) fn pick_own_acp_agent_name(
     if let Some(base) = registry.inherited_base(tool, &session.agent_detect_as) {
         return Some(base);
     }
-    let agent = registry.for_tool(tool)?;
+    let Some(agent) = registry.for_tool(tool) else {
+        // Keeps the tool's own name, so the launch gives the reason and runs no other agent.
+        return registry.refusal(tool, session).map(|_| tool.to_string());
+    };
     // A spawn applies `agent_acp_cmd` and `agent_detect_as` to the id it is given, so
     // name the row by its tool when the user's entry for that id would send it elsewhere.
     let diverted = session.agent_acp_cmd.contains_key(&agent.id)
@@ -1073,6 +1106,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The agent a plugin adds itself has no built-in row to refuse, so its changed files left the
+    /// Session with "not in registry", or on the default agent.
+    #[test]
+    #[serial_test::serial]
+    fn an_edited_plugins_own_agent_says_why_under_every_name() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        let dir = plugin_dir(&crate::plugin::plugins_dir().unwrap(), "acme.zeta");
+        let manifest = acp_manifest("acme.zeta", "zzzeta", "zeta-acp", &["zeta-cli"])
+            .replace(", \"LD_PRELOAD\"", "");
+        crate::session::test_support::install_agent_plugin("acme.zeta", &manifest);
+        std::fs::write(dir.join("bin/proxy"), "edited").unwrap();
+        crate::plugin::reload_registry();
+        let registry = AgentRegistry::with_snapshot(&crate::plugin::registry());
+        let mut session = crate::session::config::SessionConfig {
+            agent_detect_as: [("wrapper".to_string(), "zeta-acp".to_string())].into(),
+            ..Default::default()
+        };
+        for name in ["zzzeta", "zeta-acp", "zeta-cli", "wrapper"] {
+            let refused = registry.resolve_spec(name, &session).unwrap_err();
+            assert!(
+                refused.to_string().contains("not the ones you approved"),
+                "{name}: {refused}"
+            );
+        }
+        let acp = crate::session::config::AcpConfig::default();
+        for tool in ["zzzeta", "wrapper"] {
+            let picked = pick_acp_agent_name(&registry, &session, &acp, tool, None);
+            assert_eq!(picked, tool);
+        }
+        // The user's own command still runs.
+        session.agent_acp_cmd = [("zzzeta".to_string(), "mine".to_string())].into();
+        let own = registry.resolve_spec("zzzeta", &session).unwrap().unwrap();
+        assert_eq!(own.spec.command, "mine");
+        assert!(registry.resolve_spec("nope", &session).unwrap().is_none());
     }
 
     /// Two plugins that claim one tool replaced nothing, so edits to both block nothing.
