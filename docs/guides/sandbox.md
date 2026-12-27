@@ -109,19 +109,30 @@ This covers sessions started through AoE. It does not restrict someone who can e
 
 On Docker and Podman, Claude's `~/.claude.json` and `~/.sandbox-gitconfig` are file mounts from the session's store. On Apple Container they are links into the mounted store instead, because Apple Container drops a folder's mount when a file directly inside that folder is mounted too ([apple/container#2148](https://github.com/apple/container/issues/2148)). The same happens to your own `extra_volumes`, `~/.gitconfig` or Google Cloud credentials file if you also mount the folder that holds it; AoE logs a warning. If a program in the container replaces a link with a regular file, that file stays on the container's disk and is lost with the container, and what AoE later writes to the store's copy, such as folder trust, does not reach it.
 
+AoE makes no link under one of your own mounts, because the link would replace your file on the host. With an `extra_volumes` entry that covers `/root`, for example, the agent uses the `.claude.json` and `.sandbox-gitconfig` of the folder you mounted, if they exist. It then has none of what AoE keeps in its own copies: Claude's completed first-run setup and folder trust, and the git setup that signs in to GitHub with the sandbox's token. AoE logs a warning.
+
 #### Apple containers created by an older AoE
 
-Apple containers that an older AoE created for Claude run without the store: the conversation exists only on the container's disk, and removing or recreating the container deletes it. Deleting the session or switching it to another agent does too. AoE does not recreate such a container for this reason; it warns when it reuses one, in the structured view or at the top of the terminal. To keep the conversation, copy it out first. This needs Apple Container 1.0.0 or newer and a running container:
+Apple containers that an older AoE created for Claude run without the store: the conversation exists only on the container's disk, and removing or recreating the container deletes it. AoE warns when it reuses one, in the structured view or at the top of the terminal.
+
+AoE never removes such a container on its own. Whatever needs a new container is refused instead, with the steps below: switching the session to another agent, provider or account, moving its worktree (a rename, or the move to the trash), attaching a repo, a change of the shared credential mount, and the store migration of an older AoE. When the old container can no longer be used for the launch, AoE stops it but keeps it, so no agent goes on in it with the old mounts and credentials. AoE can't check a stopped container, so it also refuses for one that would mount its store on an Apple Container version without the bug. Two actions still delete the container and the conversation in it, because you ask for that: **Recreate container** and deleting the session.
+
+To keep the conversation, copy it out first. This needs Apple Container 1.0.0 or newer:
 
 1. Wait until the agent is idle.
-2. Run the command from the warning on your Mac. It has this form, where `<container>` is the session's `aoe-sandbox-...` name and `<instance-id>` its full id:
+2. Run the command from the message on your Mac. It has this form, where `<container>` is the session's `aoe-sandbox-...` name and `<instance-id>` its full id. `container cp` needs a running container; leave out the first line if it runs already:
 
    ```sh
+   container start <container>
    container cp <container>:/root/.claude/projects ~/.claude/sandbox-v2/<instance-id>
    ```
 
+   Starting the container this way starts no agent. Do not start the session until the copy is done.
+
 3. Check that `~/.claude/sandbox-v2/<instance-id>/projects` holds the `.jsonl` files.
-4. Open the session's context menu in the web dashboard and choose **More > Recreate container**. The new container mounts the store, and the conversation resumes from it.
+4. Open the session's context menu in the web dashboard and choose **More > Recreate container**. The new container mounts the store, and the conversation resumes from it. Then repeat the action AoE refused.
+
+If you do not need the conversation, choose **More > Recreate container** without the copy.
 
 ### Git config and hooks
 
