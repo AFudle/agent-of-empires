@@ -1494,8 +1494,13 @@ async fn launch_definition(
     prepare_agent_command(agent, spec_from_registry, command_override, &mut spec)?;
     // Resolved here, before the worker is installed, so no await sits between the install
     // and `set_mode`, and pinned on the worker for its prompts.
-    let resolved =
+    let mut resolved =
         crate::acp::agent_profiles::resolve_session(&registry, &resolved_cfg.session, agent);
+    resolved.execution.launched = Some(crate::acp::agent_profiles::Launched::of(
+        &registry,
+        &resolved_cfg.session,
+        agent,
+    ));
     let wrapper_substitution = wrapper_substitution_for(
         &registry,
         tool,
@@ -1612,6 +1617,7 @@ fn core_execution_of(
 ) -> crate::acp::agent_profiles::Execution {
     crate::acp::agent_profiles::Execution {
         own_command: resolved.execution.own_command,
+        launched: resolved.execution.launched.clone(),
         ..resolved.profile.execution.clone()
     }
 }

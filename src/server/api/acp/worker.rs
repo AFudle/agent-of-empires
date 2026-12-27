@@ -3,6 +3,7 @@
 use crate::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::acp::agent_profiles::Launched;
 use crate::acp::protocol::{
     StopAcpWorkerBody, StopAcpWorkerReceipt, SwitchAgentRequest, SwitchAgentResponse,
     SwitchProviderRequest, SwitchProviderResponse,
@@ -1241,6 +1242,10 @@ pub struct AcpAgentInfo {
     /// Other ids, such as its tool, whose launch runs this agent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    /// Whether the Session's live worker runs this row. Absent without a live worker whose
+    /// launch was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
     pub description: String,
     pub command: String,
     #[serde(skip_serializing_if = "crate::agents::AgentLifecycle::is_active")]
@@ -1258,11 +1263,13 @@ pub async fn list_acp_agents(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(query): axum::extract::Query<AcpAgentsQuery>,
 ) -> Response {
+    let mut launched = None;
     let session = match query.session_id {
         Some(id) => {
             let Some(instance) = find_instance(&state, &id).await else {
                 return session_not_found();
             };
+            launched = running_launch(&state, &id).await;
             blocking_on_instance_session(&instance, |session| session).await
         }
         None => {
@@ -1276,13 +1283,20 @@ pub async fn list_acp_agents(
     .unwrap_or_default();
     let registry = state.acp_supervisor.registry_snapshot().await;
     let policy = super::super::agent_policy().await;
-    Json(acp_agent_entries(&registry, &policy, &session)).into_response()
+    Json(acp_agent_entries(
+        &registry,
+        &policy,
+        &session,
+        launched.as_ref(),
+    ))
+    .into_response()
 }
 
 fn acp_agent_entries(
     registry: &crate::acp::AgentRegistry,
     policy: &crate::acp::agent_policy::AgentPolicy,
     session: &crate::session::config::SessionConfig,
+    launched: Option<&Launched>,
 ) -> Vec<AcpAgentInfo> {
     let mut entries: Vec<AcpAgentInfo> = registry
         .list()
@@ -1292,6 +1306,7 @@ fn acp_agent_entries(
             name: name.clone(),
             display_name: registry.display_name(name, session).to_string(),
             aliases: session_aliases(registry, session, name),
+            current: launched.map(|launched| matches!(launched, Launched::Row(id) if id == name)),
             description: spec.description.clone(),
             command: spec.command.clone(),
             lifecycle: crate::agents::registry_lifecycle(name),
@@ -1334,6 +1349,11 @@ pub async fn get_option_catalog() -> impl IntoResponse {
     Json(catalog).into_response()
 }
 
+/// What the Session's live worker was launched as, when that was recorded.
+async fn running_launch(state: &AppState, id: &str) -> Option<Launched> {
+    state.acp_supervisor.pinned(id).await?.execution.launched
+}
+
 /// Validate a switch target before the current worker is torn down, returning
 /// the agent the session is switching away from.
 async fn check_switch_target(
@@ -1364,7 +1384,21 @@ async fn check_switch_target(
             .into_response());
     }
     let from_agent = pick_agent(state, instance, instance.agent_name.as_deref()).await;
-    if from_agent == target {
+    // A live worker may run something other than what its stored name launches now.
+    let already_runs = from_agent == target
+        && match running_launch(state, &instance.id).await {
+            Some(running) => {
+                let registry = state.acp_supervisor.registry_snapshot().await;
+                let target = target.to_string();
+                blocking_on_instance_session(instance, move |session| {
+                    Launched::of(&registry, &session, &target) == running
+                })
+                .await
+                .unwrap_or(true)
+            }
+            None => true,
+        };
+    if already_runs {
         return Err((
             StatusCode::BAD_REQUEST,
             format!("session is already using {target}"),
@@ -1936,7 +1970,7 @@ mod tests {
         let policy = crate::acp::agent_policy::AgentPolicy::for_test(false, &[]);
         let mut session = crate::session::config::SessionConfig::default();
         let entry = |session: &_, id: &str| {
-            let entries = acp_agent_entries(&registry, &policy, session);
+            let entries = acp_agent_entries(&registry, &policy, session, None);
             entries.into_iter().find(|e| e.name == id).unwrap()
         };
         let zeta = entry(&session, "zeta-acp");

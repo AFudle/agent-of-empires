@@ -1510,6 +1510,10 @@ impl<S: BroadcastSink> Drain<S> {
                 .execution
                 .as_ref()
                 .is_some_and(|execution| execution.own_command);
+            core.launched = config
+                .execution
+                .as_ref()
+                .and_then(|execution| execution.launched.clone());
             core
         });
         if let Some(core) = &core {

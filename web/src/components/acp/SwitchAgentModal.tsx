@@ -15,6 +15,11 @@ function entryFor(agents: AcpAgentInfo[], agent: string | null) {
   return agents.find((a) => a.name === agent) ?? agents.find((a) => a.aliases?.includes(agent));
 }
 
+/** The entry the Session runs: the Daemon's word on its live worker, else the one `agent` names. */
+function currentEntryFor(agents: AcpAgentInfo[], agent: string | null) {
+  return agents.some((a) => a.current !== undefined) ? agents.find((a) => a.current) : entryFor(agents, agent);
+}
+
 interface Props {
   open: boolean;
   sessionId: string;
@@ -66,7 +71,7 @@ export function SwitchAgentModal({
       .then((list) => {
         if (cancelled) return;
         // The current agent stays listed but disabled; picks come from the others.
-        const current = entryFor(list, currentAgent);
+        const current = currentEntryFor(list, currentAgent);
         const offered = eligible
           ? list.filter((a) => a === current || eligible.some((id) => entryFor(list, id) === a))
           : list;
@@ -108,16 +113,18 @@ export function SwitchAgentModal({
 
   if (!open) return null;
 
-  const currentEntry = entryFor(agents, currentAgent);
+  const currentEntry = currentEntryFor(agents, currentAgent);
   const nameOf = (id: string) => ownName(id) ?? entryFor(agents, id)?.display_name ?? agentName(id);
   // Aliases share a name, so their ids tell the choices apart. A declared name can spell a
   // suffixed label, so repeat until none is shared; each label takes its id once.
-  const labels = new Map(agents.map((a) => [a.name, nameOf(a.name)]));
+  // The Session's name is for what it runs, which an entry reported as not current is not.
+  const plain = new Map(agents.map((a) => [a.name, (a.current === false && a.display_name) || nameOf(a.name)]));
+  const labels = new Map(plain);
   for (let changed = true; changed;) {
     changed = false;
     const all = [...labels.values()];
     for (const [id, label] of labels) {
-      if (label === nameOf(id) && all.indexOf(label) !== all.lastIndexOf(label)) {
+      if (label === plain.get(id) && all.indexOf(label) !== all.lastIndexOf(label)) {
         labels.set(id, `${label} (${id})`);
         changed = true;
       }

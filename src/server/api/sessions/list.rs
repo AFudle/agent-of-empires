@@ -233,7 +233,12 @@ pub(crate) async fn project_sessions(
                     &inst.source_profile,
                     &inst.repo_config_path().to_string_lossy(),
                 );
-                acp_registry.display_name(name, cfg).to_string()
+                let launched = pinned_executions
+                    .get(&inst.id)
+                    .and_then(|pin| pin.execution.launched.as_ref());
+                acp_registry
+                    .running_display_name(name, cfg, launched)
+                    .to_string()
             });
             let agent = match worker_agent_keys.get(&inst.id) {
                 Some(key) => SessionAgent::Worker(key.clone()),

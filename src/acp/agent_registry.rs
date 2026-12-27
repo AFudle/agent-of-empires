@@ -554,12 +554,36 @@ impl AgentRegistry {
         name: &'a str,
         session: &crate::session::config::SessionConfig,
     ) -> Cow<'a, str> {
+        self.name_of_row(name, session, self.launched_row(name, session))
+    }
+
+    /// [`Self::display_name`] for a worker that launched `launched`, whatever the config says now.
+    pub fn running_display_name<'a>(
+        &'a self,
+        name: &'a str,
+        session: &crate::session::config::SessionConfig,
+        launched: Option<&crate::acp::agent_profiles::Launched>,
+    ) -> Cow<'a, str> {
+        use crate::acp::agent_profiles::Launched;
+        let row = match launched {
+            Some(Launched::Row(id)) => self.agents.get(id),
+            Some(Launched::OwnCommand) => None,
+            None => self.launched_row(name, session),
+        };
+        self.name_of_row(name, session, row)
+    }
+
+    fn name_of_row<'a>(
+        &'a self,
+        name: &'a str,
+        session: &crate::session::config::SessionConfig,
+        row: Option<&'a ResolvedAcpAgent>,
+    ) -> Cow<'a, str> {
         let wrapper = self.builtin_row(name).is_none()
             && self
                 .inherited_base(name, &session.agent_detect_as)
                 .is_some();
-        self.launched_row(name, session)
-            .filter(|_| !wrapper)
+        row.filter(|_| !wrapper)
             .map(|row| row.display_name.as_str())
             .or_else(|| display_name_for(name))
             .map(Cow::Borrowed)

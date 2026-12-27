@@ -2272,6 +2272,8 @@ export interface AcpAgentInfo {
   display_name?: string;
   /** Other ids that run this agent. Omitted when empty, or by an older Daemon. */
   aliases?: string[];
+  /** Whether the Session's live worker runs this entry; absent when the Daemon doesn't know. */
+  current?: boolean;
   description: string;
   command: string;
   /** Registry lifecycle state, same contract as `/api/agents`: omitted

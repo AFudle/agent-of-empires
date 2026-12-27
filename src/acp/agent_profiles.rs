@@ -169,6 +169,36 @@ pub struct Execution {
     /// The worker was launched through the agent's own valid `agent_acp_cmd`. Not sent to
     /// clients; it decides whether `live_execution` reads the configured reset alias.
     pub own_command: bool,
+    /// What the worker was launched as. Not sent to clients; unset except on a launch, and
+    /// in records from before it was stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launched: Option<Launched>,
+}
+
+/// What a worker runs: a registry row's adapter, or the user's own command or wrapper.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Launched {
+    Row(String),
+    OwnCommand,
+}
+
+impl Launched {
+    /// What a launch of `agent` runs under `session`.
+    pub fn of(
+        registry: &crate::acp::AgentRegistry,
+        session: &crate::session::config::SessionConfig,
+        agent: &str,
+    ) -> Self {
+        let wrapper = registry.builtin_row(agent).is_none()
+            && registry
+                .inherited_base(agent, &session.agent_detect_as)
+                .is_some();
+        registry
+            .launched_row(agent, session)
+            .filter(|_| !wrapper)
+            .map_or(Self::OwnCommand, |row| Self::Row(row.id.clone()))
+    }
 }
 
 impl Execution {

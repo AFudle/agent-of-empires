@@ -130,6 +130,14 @@ describe("SwitchAgentModal (rate_limit)", () => {
     getByText("Claude Code (claude) (copy) (copy2)");
   });
 
+  it("trusts the Daemon over aliases for what a live worker runs", async () => {
+    mockFetchAgents.mockResolvedValue([
+      { name: "zeta-acp", aliases: ["zeta"], current: false, display_name: "Zeta", description: "", command: "z" },
+    ]);
+    const { findByDisplayValue } = mount({ currentAgent: "zeta", trigger: "manual" });
+    expect(((await findByDisplayValue("zeta-acp")) as HTMLInputElement).disabled).toBe(false);
+  });
+
   it("asks for the Session's own list and offers the agent behind an eligible tool", async () => {
     mockFetchAgents.mockResolvedValue([
       { name: "claude", description: "", command: "a" },
