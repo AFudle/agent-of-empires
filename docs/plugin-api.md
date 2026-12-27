@@ -179,10 +179,10 @@ The example's `detection` requires `session.integration` in the manifest's capab
 - `detection.mode = "native_only"` requires `session.integration`; the integration owns status rather than falling back to pane parsing when a report is missing or invalid. A sandboxed session is the exception: its reports arrive through the bind-mounted hook directory, which a container built before that mount existed, or a provider that has not written yet, leaves empty, so a missing or invalid report keeps pane detection rather than an owned `Unknown`. A pane that has ended is the other exception, and it holds in both modes and inside a sandbox too: the session reads `Error` rather than an owned `Unknown` or a `detection.pane` verdict. Pane rules are rejected with this mode, because it says the report alone decides.
 - `detection.mode = "native_or_pane"` (`api_version >= 39`) keeps a report's status when one describes the session. For a plugin-defined agent without a usable report or configured status rules, `detection.pane` applies when there is no hook status or a `running` hook has gone 900 seconds without another write. After the agent returns to a shell, if a `waiting` rule matches only in scrollback, the first rule matching the visible rows decides. If none matches, the host checks the shell for signs that the agent exited. Disabling or removing the plugin restores the host's detector for that tool, if any.
 
-  A built-in agent keeps its own detector unless the session's recorded launch declaration matches the plugin's takeover declaration and command. Configured status rules still decide the result, including `idle` on a miss. Without configured rules, a matching `detection.pane` rule wins, followed by a hook status, then `idle`. The same 900-second limit applies to `running`. Core skips its hook and screen reconciliation but still reads the mode line, the prompt box for MCP readiness and any dialog that blocks input regardless of the declared status. A plugin cannot supply those rule ids. If the visible rows cannot be read, MCP `send` answers `waiting` and the Daemon's initial prompt fails with `agent_blocked`.
+  A built-in agent keeps its own detector unless the session's recorded launch declaration matches the plugin's takeover declaration and command. Configured status rules still decide the result, including `idle` on a miss. Without configured rules, a matching `detection.pane` rule wins, followed by a hook status, then `idle`. The same 900-second limit applies to `running`. Core's hook and screen reconciliation does not run, so a rule that needs both declares `hook`. Core still reads the mode line, the prompt box for MCP readiness and any dialog that blocks input regardless of the declared status. A plugin cannot supply those rule ids. If the visible rows cannot be read, MCP `send` answers `waiting` and the Daemon's initial prompt fails with `agent_blocked`.
 
   A configured custom command of that name is a different program and never reads through a declaration. Two active plugins claiming one command-bearing tool are an ambiguous claim, so neither one's rules are installed, whether or not the other declares any.
-- `detection.pane` holds at most 32 rules, applied in declaration order with the first match winning and no match reading `idle`, against the same ANSI-stripped capture configured status rules read. Each rule names `status` and exactly one of `contains` (a case-insensitive substring, 1 to 256 characters) or `regex` (Rust syntax, 1 to 256 bytes); anything else is rejected at install. It requires `mode = "native_or_pane"`, which in turn needs at least one rule and a `command`, the program those rules read.
+- `detection.pane` holds at most 32 rules, applied in declaration order with the first match winning, against the ANSI-stripped capture. No match reads the hook status in a takeover, else `idle`. It requires `mode = "native_or_pane"`, which in turn needs at least one rule and a `command`, the program those rules read. See [Pane rules](#pane-rules).
 - `extension` declares agent-side extension files AoE installs, on the user's request, into the agent's own config directory. It requires `api_version >= 46` and holds `config_dir`, a relative directory under the home directory, an optional `config_dir_env_var` that relocates it, and 1 to 16 `files` of a plugin-relative `source` and a `target` under that directory. Both paths are relative, hold no `.` or `..` segment, and targets appear once each, do not contain another target, and do not differ only by case. It requires the entry's `command` and, like the other declarations, an approved and active plugin. Installation is opt-in and never a side effect of selecting an agent: the Daemon offers the extension once, when a Client first creates a Session for that tool, and the TUI, the web dashboard and `aoe add --interactive` ask it; the answer is recorded per plugin, tool and resolved config directory, and skip writes nothing. Every file AoE writes is recorded with its content hash and the directory it was written in, and an update, a later declaration or an uninstall touches only a file that still matches that hash in that directory; a target another tool wrote, or one AoE cannot read or verify, is left untouched and refuses the install before any file is written. AoE writes under the resolved directory, with symlinks already followed, so the record names the directory it really wrote into; writes and removals below it do not follow links. Uninstalling or removing the plugin removes the extension and keeps a file the user changed. A sandboxed Session is offered the files only when its sandbox mounts the agent's config directory, since that seed is how a host file reaches the container; an agent without that mount is not offered the install.
 - `session_id` declares that the plugin worker owns session-id capture for the tool, so the provider's store layout and wire formats stay in the plugin. It requires `api_version >= 22` and a manifest that declares a `[runtime]` worker. The declared worker reports what it captured with the `session.capture.set` RPC, taking `session_id` (the session to attribute) and `agent_session_id` (the provider's id) and requiring `session.write`. Only the plugin that owns the session's tool may report; any other caller gets `not_capture_owner`. The host applies the id through `persist_session_with_storage`, the guarded observation path the pollers use, and answers `applied = false` with one of three reasons: `pinned` (the row pins a different conversation for its next launch), `owned_elsewhere` (another session durably owns the id), or `stale` (the row changed since the host read it, or the id is capture-excluded).
 
@@ -191,6 +191,39 @@ A `session.capture.set` report is not tied to a launch. The host mints no launch
 - `reply_fallback` contains nonempty `allow` and `deny` arrays, and an optional nonempty `allow_always` array, of literal or named keys. Named keys are `Enter`, `Tab`, `Escape`, `Space`, `Backspace`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, and `F1` through `F12`. Fallback is allowed only with `replies = false` and does not automatically approve a prompt.
 
 For reply-enabled integrations, the provider report's `reply_keys` must contain at most eight distinct function-key names from `F1` through `F12`; the host rejects a report with more than eight keys or any duplicate. AoE sends those keys only after the user submits a response. A status-only report may omit `reply_keys` or send an empty array. Prompts are ignored unless the integration enables replies and the report supplies wake keys. Missing or invalid reports for reply-enabled integrations never fall back to terminal approval keystrokes.
+
+### Pane rules
+
+Below `api_version` 75 a rule is a `status` and exactly one of `contains` or `regex`, as one string. From 75:
+
+```toml
+[agent_integrations.detection.input_box]
+prompt = '^\s*>'
+chrome = ['^\[hint\]']
+
+[agent_integrations.detection.markers.menu]
+contains = "select a model"
+
+[[agent_integrations.detection.pane]]
+id = "background_task"
+status = "running"
+region = "last_non_empty_above_prompt_box"
+line_regex = 'still running$'
+not = [{ region = "after(menu)", contains_any = ["cancel", "esc"] }]
+hook = { status = "idle", max_age_secs = 1800 }
+visible = true
+```
+
+- A rule sets `status` or `keep_status = true` (the last status stands), and every other condition it names must hold.
+- `contains` (all) and `contains_any` (any) are case-insensitive substrings. `regex` (all, over the region) and `line_regex` (each on some line, or on `min_lines` lines) use Rust syntax. Each takes a string or a list.
+- `any`, `all` and `not` hold clauses, which take those keys, `min_lines`, `region` and further clauses.
+- `region` is the whole capture when absent, and a clause without one reads its parent's. The named ones are cut from the last 30 non-empty lines: `whole_recent`, `collapsed_recent` (whitespace collapsed), `unstacked_recent` (one-character lines joined), `bottom_non_empty_lines(n)`, `after_last_horizontal_rule`, `after(marker)`, `after(marker, n)` and `above(marker, n)`. `last_non_empty_above_prompt_box` and `prompt_box_body` need `input_box`. `osc_title` is the terminal title. A rule never matches an empty region.
+- `hook` is the hook status that must also stand, no older than `max_age_secs`. A rule with `hook` and no region or matcher reads the hook alone. A plugin-defined agent that is not a takeover reads a hook status before its pane rules.
+- `visible = true` says the match is the agent's live chrome: the status publishes without a second poll, and a `waiting` skips the check for a shell left by an exited agent.
+- `input_box` and `markers` only cut regions. A marker is the last line holding every `contains` and matching any `line_regex`, joining up to `wrap` lines.
+- Limits: 32 rules, clauses nested 3 deep, 64 clauses, 128 patterns, 16 markers, `wrap` 1 to 8, and 256 characters per `contains` or 256 bytes per regex, which must compile within 1 MiB. Ids and marker names are 1 to 64 lowercase letters, digits or `_`. The ids `ready_prompt`, `live_prompt_box`, `no_rule`, `owned_hook`, `configured_status_rule`, `capture_failed` and `pane_unreadable` are reserved. Unknown keys are refused.
+
+`aoe agents detect --manifest aoe-plugin.toml --pane capture.txt` reads a saved pane as a takeover would. `--hook <file>` adds a hook status, and `--tool` picks one of several integrations.
 
 ### Agent profile (API 35)
 
