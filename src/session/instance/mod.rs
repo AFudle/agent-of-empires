@@ -37,12 +37,12 @@ mod container;
 #[cfg(any(test, debug_assertions))]
 pub use container::before_start_slot_waiters;
 pub use container::{
-    forget_before_start_resolution, BeforeStartHook, BeforeStartHookError,
-    DestinationContainerDeferred, Releasing,
+    begin_sandbox_image_build, hold_sandbox_image_build, sessions_building_sandbox_image,
+    SandboxImageBuildHold,
 };
 pub use container::{
-    hold_sandbox_image_build, release_sandbox_image_build, sessions_building_sandbox_image,
-    set_building_sandbox_image,
+    forget_before_start_resolution, BeforeStartHook, BeforeStartHookError,
+    DestinationContainerDeferred, Releasing,
 };
 mod execution;
 pub use capture_slot::{Held, Unserved};

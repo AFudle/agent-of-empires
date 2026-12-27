@@ -374,6 +374,7 @@ pub struct ResumeReservation {
     pub expected_lifecycle_generation: Option<u64>,
     /// Set only after the explicit restart has secured the next turn on disk.
     pub manual_rate_limit_resume: Option<crate::time::Timestamp>,
+    image_build: Option<crate::session::SandboxImageBuildHold>,
     attach_record: Option<Box<crate::process::worker_registry::WorkerRecord>>,
     lifecycle: Arc<std::sync::Mutex<LifecycleTable>>,
     notify: Arc<tokio::sync::Notify>,
@@ -527,6 +528,12 @@ impl ResumeReservation {
 
     pub fn cancellation(&self) -> &CancellationToken {
         self.lease.cancellation()
+    }
+
+    /// Hands over the launch's hold, which ends when the spawn starts.
+    pub fn holding(mut self, image_build: crate::session::SandboxImageBuildHold) -> Self {
+        self.image_build = Some(image_build);
+        self
     }
 }
 

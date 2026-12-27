@@ -179,7 +179,7 @@ fn refused_admission(id: &str, what: &str, error: SupervisorError) -> ResumeOutc
 
 pub(super) async fn resume_one(state: Arc<AppState>, target: ResumeTarget) -> ResumeOutcome {
     let id = target.id.clone();
-    let _image_build = crate::session::hold_sandbox_image_build(&id);
+    let image_build = crate::session::hold_sandbox_image_build(&id);
     let in_flight_turn = target.in_flight_turn;
 
     // Take the lease before any preparation so a stop landing from here on is honored.
@@ -369,7 +369,11 @@ pub(super) async fn resume_one(state: Arc<AppState>, target: ResumeTarget) -> Re
         Err(PrepFailure::Raced) => return ResumeOutcome::Retry,
     };
     let agent = req.agent.clone();
-    match state.acp_supervisor.spawn_inner(req, reservation).await {
+    match state
+        .acp_supervisor
+        .spawn_inner(req, reservation.holding(image_build))
+        .await
+    {
         Err(e @ SupervisorError::CapacityFull { .. }) => {
             return ResumeOutcome::CapacityDeferred {
                 message: e.to_string(),
@@ -746,7 +750,7 @@ pub(crate) async fn trigger_resume_observing(
         "acp.prompt_wake_resume",
         crate::task_util::PanicPolicy::Log,
         async move {
-            let _image_build = crate::session::hold_sandbox_image_build(&target.id);
+            let image_build = crate::session::hold_sandbox_image_build(&target.id);
             // Close a turn a dead worker left open before a new prompt lands (#3686).
             if orphaned_turn {
                 service
@@ -757,7 +761,11 @@ pub(crate) async fn trigger_resume_observing(
                 return;
             };
             let agent = req.agent.clone();
-            match service.acp_supervisor.spawn_inner(req, reservation).await {
+            match service
+                .acp_supervisor
+                .spawn_inner(req, reservation.holding(image_build))
+                .await
+            {
                 // The supervisor already parked the session; a startup error would bury it,
                 // and a prompt into a live limit lands here by design now that one can wake a
                 // parked session. Same exemption `resume_one` makes.

@@ -749,7 +749,6 @@ pub async fn ensure_container_terminal(
         Ok(body) => body.map(|Json(body)| body).unwrap_or_default(),
         Err(error) => return error.into_response(),
     };
-    let _image_build = crate::session::hold_sandbox_image_build(&id);
     let namespace = state.profile_namespace.read().await;
     if *state.canonical_health.read().await != crate::daemon::RuntimeHealth::Healthy {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();

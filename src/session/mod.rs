@@ -103,6 +103,10 @@ pub use instance::MintedLaunch;
 pub use instance::ScheduledPrompt;
 pub use instance::UnwrittenPin;
 pub use instance::{
+    begin_sandbox_image_build, hold_sandbox_image_build, sessions_building_sandbox_image,
+    SandboxImageBuildHold,
+};
+pub use instance::{
     compose_initial_prompt, initial_prompt_title_text, sandbox_login_command, AuxiliaryObservation,
     AuxiliaryTarget, ConversationBinding, ConversationProvenance, DetectionState,
     DirectoryIdentity, EnsureReadyError, EnsureReadyOutcome, ExecutionBinding, ExecutionLocation,
@@ -122,10 +126,6 @@ pub use instance::{
 };
 pub use instance::{
     forget_before_start_resolution, BeforeStartHook, BeforeStartHookError, Releasing,
-};
-pub use instance::{
-    hold_sandbox_image_build, release_sandbox_image_build, sessions_building_sandbox_image,
-    set_building_sandbox_image,
 };
 pub use instance::{
     host_hook_agent, host_hook_declared_agent, host_hook_disclosure,

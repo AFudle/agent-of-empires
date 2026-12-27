@@ -884,6 +884,7 @@ pub(crate) async fn ensure_native_container_terminal(
     let worker_state = state.clone();
     let worker_id = id.to_owned();
     let target = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let _image_build = crate::session::hold_sandbox_image_build(&worker_id);
         let handle = tokio::runtime::Handle::current();
         let acquire_scope = || {
             let namespace = handle.block_on(worker_state.profile_namespace.read());

@@ -109,6 +109,7 @@ impl<S> Drain<S> {
             lease,
             expected_lifecycle_generation: None,
             manual_rate_limit_resume: None,
+            image_build: None,
             attach_record: None,
             lifecycle: Arc::clone(&self.lifecycle),
             notify: Arc::clone(&self.notify),

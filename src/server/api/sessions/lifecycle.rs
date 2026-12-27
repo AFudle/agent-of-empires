@@ -3858,6 +3858,7 @@ struct StructuredRestartLaunch {
     /// A limit rejecting this launch is the target account's: it comes back on the error and
     /// parks nothing.
     defers_rate_limit: bool,
+    image_build: crate::session::SandboxImageBuildHold,
 }
 
 /// Without auto-resume a terminal launch starts a fresh conversation and still reports success,
@@ -3925,6 +3926,7 @@ async fn finish_structured_restart(
             carry,
             reason: _,
             defers_rate_limit,
+            image_build,
         } = launch;
         // Read before the spawn: the new worker's session assignment retires the park.
         let resumes_rate_limit = if account_swap {
@@ -4028,7 +4030,7 @@ async fn finish_structured_restart(
         drop(namespace);
         let spawned = state
             .acp_supervisor
-            .spawn_inner(request, reservation)
+            .spawn_inner(request, reservation.holding(image_build))
             .await
             .map_err(anyhow::Error::new);
         crate::server::session_spawn::finish_structured_launch(
@@ -4516,7 +4518,7 @@ async fn prepare_agent_session_inner(
     failover_claim: Option<Arc<FailoverClaim>>,
     send_admission: Option<Arc<super::send::SendAdmission>>,
 ) -> axum::response::Response {
-    let _image_build = crate::session::hold_sandbox_image_build(&id);
+    let image_build = crate::session::hold_sandbox_image_build(&id);
     if preparation == AgentPreparation::Ensure && state.cityhall_mode {
         return crate::server::api::cityhall_response();
     }
@@ -5382,6 +5384,7 @@ async fn prepare_agent_session_inner(
                     carry: carry.1,
                     reason,
                     defers_rate_limit: failover_claim.is_some(),
+                    image_build,
                 },
             )
             .await;

@@ -346,7 +346,7 @@ fn spawn_enabled_worker(
     let session_id = expected.id.clone();
     let work = state.runtime.work.clone();
     work.spawn("server.acp_enable", async move {
-        let _image_build = crate::session::hold_sandbox_image_build(&session_id);
+        let image_build = crate::session::hold_sandbox_image_build(&session_id);
         let exclusion =
             match crate::server::acp_sandbox::LaunchExclusion::acquire(state.clone(), &session_id, false)
                 .await
@@ -388,7 +388,7 @@ fn spawn_enabled_worker(
         };
         if let Err(e) = supervisor
             .spawn_inner(
-                request, reservation)
+                request, reservation.holding(image_build))
             .await
         {
             let message = structured_spawn_error_message(&e, &agent_name);
@@ -2390,6 +2390,7 @@ pub(crate) async fn recover_pending_terminal_handoffs(
         let log_driver = driver.clone();
         let result = work
             .run("server.terminal_handoff_recovery", async move {
+                let _image_build = crate::session::hold_sandbox_image_build(&id);
                 drive_terminal_handoff(
                     recovery_state,
                     HandoffTarget {

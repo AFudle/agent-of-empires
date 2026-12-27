@@ -26,7 +26,7 @@ async fn a_row_says_while_its_sandbox_image_is_built() {
     let id = row.id.clone();
     let state = crate::server::test_support::build_test_app_state(vec![row]);
     for building in [true, false] {
-        crate::session::set_building_sandbox_image(&id, building);
+        let _build = building.then(|| crate::session::begin_sandbox_image_build(&id));
         let rows = super::list::project_sessions(
             &state,
             &Default::default(),

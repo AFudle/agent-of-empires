@@ -249,6 +249,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             lease,
             expected_lifecycle_generation: None,
             manual_rate_limit_resume: None,
+            image_build: None,
             attach_record,
             lifecycle: Arc::clone(&self.lifecycle),
             notify: Arc::clone(&self.worker_notify),
@@ -259,7 +260,7 @@ impl<S: BroadcastSink> Supervisor<S> {
     pub async fn spawn_inner(
         &self,
         mut req: SpawnRequest,
-        reservation: ResumeReservation,
+        mut reservation: ResumeReservation,
     ) -> Result<(), SupervisorError> {
         if self.native_admission_required
             && req.source_profile.is_none()
@@ -270,8 +271,9 @@ impl<S: BroadcastSink> Supervisor<S> {
         self.sink
             .launch_started(&req.session_id, req.account.as_deref());
         let lease = reservation.lease().clone();
-        // The reservation reads as a starting Worker from here.
-        crate::session::release_sandbox_image_build(&req.session_id);
+        // The reservation reads as a starting Worker from here, and the Agent handshake has no
+        // bound: its Restart and Retry must stay reachable.
+        reservation.image_build = None;
         if req.launch_admission.is_none() {
             match await_resume_to_completion(
                 reservation.cancellation(),

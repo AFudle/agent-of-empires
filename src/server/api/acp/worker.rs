@@ -127,7 +127,7 @@ pub async fn spawn_acp(
         Ok(request) => request,
         Err(error) => return supervisor_error_response("spawn cancelled", &error),
     };
-    let _image_build = crate::session::hold_sandbox_image_build(&id);
+    let image_build = crate::session::hold_sandbox_image_build(&id);
     // A stop must be able to cancel a launch waiting on either exclusion guard.
     let exclusion = tokio::select! {
         biased;
@@ -298,7 +298,11 @@ pub async fn spawn_acp(
     };
     drop(exclusion);
     if let Some(reservation) = reservation {
-        if let Err(e) = state.acp_supervisor.spawn_inner(request, reservation).await {
+        if let Err(e) = state
+            .acp_supervisor
+            .spawn_inner(request, reservation.holding(image_build))
+            .await
+        {
             if let Some(starting) = starting {
                 starting.fail(&agent, &e);
             }
@@ -409,7 +413,7 @@ impl Drop for AbandonCarried {
 }
 
 async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpRequest) -> Response {
-    let _image_build = crate::session::hold_sandbox_image_build(&id);
+    let image_build = crate::session::hold_sandbox_image_build(&id);
     let restart = match state
         .acp_supervisor
         .try_begin_restart_with_reason(&id)
@@ -826,7 +830,11 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
         None => RetryStartingGuard::begin(&state, &id, origin, reservation.lease().epoch()).await,
     };
     drop(exclusion);
-    match state.acp_supervisor.spawn_inner(request, reservation).await {
+    match state
+        .acp_supervisor
+        .spawn_inner(request, reservation.holding(image_build))
+        .await
+    {
         Ok(()) => {
             abandon.armed = false;
             if let Some(starting) = starting {
@@ -1389,7 +1397,7 @@ pub async fn switch_acp_agent(
         Ok(request) => request,
         Err(error) => return supervisor_error_response("agent switch failed", &error),
     };
-    let _image_build = crate::session::hold_sandbox_image_build(&id);
+    let image_build = crate::session::hold_sandbox_image_build(&id);
     let exclusion = match crate::server::acp_sandbox::LaunchExclusion::acquire(
         state.clone(),
         &id,
@@ -1525,7 +1533,11 @@ pub async fn switch_acp_agent(
     };
     let launch_epoch = reservation.lease().epoch();
     drop(exclusion);
-    if let Err(e) = state.acp_supervisor.spawn_inner(request, reservation).await {
+    if let Err(e) = state
+        .acp_supervisor
+        .spawn_inner(request, reservation.holding(image_build))
+        .await
+    {
         return supervisor_error_response("spawn failed", &e);
     }
     let _exclusion =
@@ -1652,7 +1664,7 @@ pub async fn switch_acp_provider(
         Ok(request) => request,
         Err(error) => return supervisor_error_response("provider switch failed", &error),
     };
-    let _image_build = crate::session::hold_sandbox_image_build(&id);
+    let image_build = crate::session::hold_sandbox_image_build(&id);
     let exclusion = match crate::server::acp_sandbox::LaunchExclusion::acquire(
         state.clone(),
         &id,
@@ -1810,7 +1822,11 @@ pub async fn switch_acp_provider(
         Err(e) => return supervisor_error_response("spawn failed after provider switch", &e),
     };
     drop(exclusion);
-    if let Err(e) = state.acp_supervisor.spawn_inner(request, reservation).await {
+    if let Err(e) = state
+        .acp_supervisor
+        .spawn_inner(request, reservation.holding(image_build))
+        .await
+    {
         return supervisor_error_response("spawn failed after provider switch", &e);
     }
     tracing::info!(
