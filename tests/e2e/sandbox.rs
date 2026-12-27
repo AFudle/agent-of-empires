@@ -691,7 +691,7 @@ fn declared_image_layers_build_on_each_runtime() {
         assert_eq!(refused.image, onbuild.image, "{binary}");
         assert_eq!(
             refused.error,
-            Some(aoe_daemon_client::SandboxImageError::BuildFailed),
+            Some(aoe_daemon_client::SandboxImageError::BaseImageOnbuild),
             "{binary}"
         );
         for base in [base, untagged, inherited.image.clone()] {
