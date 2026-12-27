@@ -2515,6 +2515,68 @@ mod tests {
         }
     }
 
+    /// The id is started again only where the launch that minted it ran, as far as the two
+    /// launches can be compared; one that resolved nothing has no context to refuse by.
+    #[test]
+    #[serial_test::serial]
+    fn an_unwritten_id_is_not_started_again_in_another_context() {
+        crate::tmux::test_helpers::require_tmux!();
+        let moved = |row: &mut Instance| {
+            row.active_execution.as_mut().unwrap().binding.cwd = "/elsewhere".into();
+        };
+        let was_resolved = |row: &mut Instance| {
+            let launch = row.unresolved_launch.take().unwrap();
+            let mut resolved = super::super::test_helpers::reserved_claude_instance(
+                std::path::Path::new(&row.project_path),
+                "resolved",
+            )
+            .active_execution
+            .unwrap();
+            resolved.launch_id = launch.launch_id;
+            resolved.capture_plugin = Some(launch.plugin);
+            row.active_execution = Some(resolved);
+        };
+        let other_plugin = |row: &mut Instance| {
+            row.unresolved_launch.as_mut().unwrap().plugin = "acme.other".into();
+        };
+        let was_unresolved = |row: &mut Instance| {
+            let active = row.active_execution.take().unwrap();
+            row.agent_session_binding = None;
+            row.unresolved_launch = Some(UnresolvedLaunch {
+                launch_id: active.launch_id,
+                plugin: active.capture_plugin.unwrap(),
+            });
+        };
+        type Edit<'a> = &'a dyn Fn(&mut Instance);
+        let cases: [(&str, bool, Edit, usize); 4] = [
+            ("moved", false, &moved, 1),
+            ("resolved to unresolved", true, &was_resolved, 1),
+            ("another plugin", true, &other_plugin, 1),
+            ("unresolved to resolved", false, &was_unresolved, 2),
+        ];
+        for (case, sandboxed, edit, count) in cases {
+            let (outcome, [_, stored], launches) = relaunch_unwritten(
+                Relaunch {
+                    sandboxed,
+                    ..RELAUNCH
+                },
+                edit,
+            );
+            assert_eq!(launches.len(), count, "{case}: {launches:?}");
+            let sid = stored.agent_session_id.clone().unwrap();
+            if count == 2 {
+                assert_eq!(outcome, StartOutcome::Fresh, "{case}");
+            } else {
+                assert_eq!(
+                    outcome,
+                    StartOutcome::ResumeFailed { sid: sid.clone() },
+                    "{case}"
+                );
+                assert_eq!(stored.resume_probe_failed_sid, Some(sid), "{case}");
+            }
+        }
+    }
+
     /// A `claude` conversation recorded in `store` by the fallback, then a sidecar takeover.
     fn sidecar_takeover(
         root: &std::path::Path,

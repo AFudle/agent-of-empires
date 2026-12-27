@@ -177,6 +177,32 @@ impl LaunchProbe {
     }
 }
 
+/// An unconfirmed id and the launch that minted it.
+struct UnwrittenMint {
+    session_id: String,
+    plugin: String,
+    /// `None` when that launch resolved no execution.
+    execution: Option<crate::session::ExecutionBinding>,
+}
+
+impl UnwrittenMint {
+    /// Whether `next` runs where the id was minted, as far as the two can be compared: a mint
+    /// that resolved nothing has no context to refuse a resolved launch by.
+    fn allows(&self, next: &PreparedLaunch) -> bool {
+        match (&self.execution, &next.execution) {
+            (Some(minted), Some(next)) => {
+                Instance::execution_identity_matches(minted, &next.binding)
+            }
+            (Some(_), None) => false,
+            (None, Some(_)) => true,
+            (None, None) => next
+                .unresolved_launch
+                .as_ref()
+                .is_some_and(|launch| launch.plugin == self.plugin),
+        }
+    }
+}
+
 type SpawnedLaunch = std::result::Result<(LaunchSidOutcome, LaunchProbe), Box<LaunchFailure>>;
 
 pub(super) struct LaunchFailure {
@@ -988,7 +1014,7 @@ impl Instance {
     }
 
     /// The unconfirmed id the last launch minted, when this declaration ran it and still mints.
-    fn unconfirmed_minted_sid(&self) -> Option<String> {
+    fn unconfirmed_mint(&self) -> Option<UnwrittenMint> {
         let declared = self
             .declared_agent()
             .filter(|agent| agent.preassigns_in(self.is_sandboxed()))?;
@@ -1014,17 +1040,25 @@ impl Instance {
         self.minted_launch
             .as_ref()
             .filter(|minted| ran_it && !minted.confirmed && minted.launch_id == *launch_id)
-            .map(|minted| minted.session_id.clone())
+            .map(|minted| UnwrittenMint {
+                session_id: minted.session_id.clone(),
+                plugin: declared.plugin_id().to_owned(),
+                execution: self
+                    .active_execution
+                    .as_ref()
+                    .map(|active| active.binding.clone()),
+            })
     }
 
-    /// Start `sid`, whose resume just died, through `new_session`. `None` when it can't be
-    /// prepared that way, which leaves the failed resume as the outcome.
+    /// Start `mint`'s id, whose resume just died, through `new_session`. `None` when it can't be
+    /// prepared that way or would run in another context: the failed resume stays the outcome.
     fn spawn_unwritten_retry(
         &mut self,
         size: Option<(u16, u16)>,
         storage: &dyn crate::session::SessionStore,
-        sid: &str,
+        mint: &UnwrittenMint,
     ) -> Option<SpawnedLaunch> {
+        let sid = mint.session_id.as_str();
         let expected = self.conversation_state();
         self.unwritten_retry_sid = Some(sid.to_owned());
         let prepared =
@@ -1032,7 +1066,9 @@ impl Instance {
         self.unwritten_retry_sid = None;
         match prepared {
             Ok(prepared)
-                if !prepared.is_existing && self.agent_session_id.as_deref() == Some(sid) =>
+                if !prepared.is_existing
+                    && self.agent_session_id.as_deref() == Some(sid)
+                    && mint.allows(&prepared) =>
             {
                 tracing::info!(target: "session.store", session = %self.id, sid,
                     "starting the unconfirmed conversation again under the same id");
@@ -1250,7 +1286,7 @@ impl Instance {
         } = options;
         // Capture may refresh memory, but publication must compare against durable prior state.
         let prior = self.conversation_state();
-        let mut retryable = self.unconfirmed_minted_sid();
+        let mut retryable = self.unconfirmed_mint();
         let skipped_failed_resume_sid =
             self.capture_then_apply_resume_policy(storage, resume_policy);
         let mut abandoned = None;
@@ -1370,8 +1406,11 @@ impl Instance {
                 }
             };
             match &outcome {
-                StartOutcome::ResumeFailed { sid } if retryable.take().as_ref() == Some(sid) => {
-                    if let Some(retry) = self.spawn_unwritten_retry(size, storage, sid) {
+                StartOutcome::ResumeFailed { sid } => {
+                    let mint = retryable.take().filter(|mint| mint.session_id == *sid);
+                    let retry =
+                        mint.and_then(|mint| self.spawn_unwritten_retry(size, storage, &mint));
+                    if let Some(retry) = retry {
                         retried = Some(sid.clone());
                         spawned = retry;
                         continue;
