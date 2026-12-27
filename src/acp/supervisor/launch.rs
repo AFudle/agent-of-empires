@@ -6265,10 +6265,10 @@ time.sleep(60)
     async fn a_takeover_keeps_its_own_proxy_over_the_requests() {
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let (_home, tmp) = isolate_home();
-        crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "antigravity");
+        crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
         let (_, definition) = launch_definition(
-            "antigravity",
-            "antigravity",
+            "claude",
+            "claude",
             None,
             tmp.path().into(),
             None,
