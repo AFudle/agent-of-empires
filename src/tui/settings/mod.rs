@@ -564,7 +564,8 @@ impl SettingsView {
             None
         };
         let staged = std::mem::take(&mut self.global_config.plugins);
-        let baseline_val = serde_json::to_value(&disk.plugins);
+        // Through the whole config, which leaves an empty map out.
+        let baseline_val = config_to_json(&disk).get("plugins").cloned();
         let saved = disk.plugins.clone();
         self.global_config.plugins = merge_staged_plugins(&old_baseline, &staged, disk.plugins);
         for (id, plugin) in &self.global_config.plugins {
@@ -572,8 +573,11 @@ impl SettingsView {
                 self.plugin_manager.set_row_enabled(id, plugin.enabled);
             }
         }
-        if let (Some(obj), Ok(plugins_val)) = (self.baseline_global.as_object_mut(), baseline_val) {
-            obj.insert("plugins".to_string(), plugins_val);
+        if let Some(obj) = self.baseline_global.as_object_mut() {
+            match baseline_val {
+                Some(plugins) => obj.insert("plugins".to_string(), plugins),
+                None => obj.remove("plugins"),
+            };
         }
         self.recompute_dirty();
         // An install/uninstall/re-approve changes the active plugin set, and
