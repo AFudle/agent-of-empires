@@ -2559,8 +2559,12 @@ fn validate_agent_pane_rules(
         format!("{at}.input_box and markers require api_version >= 75"),
     );
 
-    // (where, pattern, whether it is a regex)
-    let mut patterns: Vec<(String, &str, bool)> = Vec::new();
+    // Rules in the pre-75 form keep the regex crate's own default.
+    const REGEX_SIZE: usize = 1 << 20;
+    const LEGACY_REGEX_SIZE: usize = 10 << 20;
+
+    // (where, pattern, size limit if it is a regex)
+    let mut patterns: Vec<(String, &str, Option<usize>)> = Vec::new();
     let mut clauses = 0;
     let mut ids = std::collections::HashSet::new();
     for (j, rule) in pane.iter().enumerate() {
@@ -2596,6 +2600,11 @@ fn validate_agent_pane_rules(
         let mut nodes = Vec::new();
         collect_pane_clauses(at, 0, rule, &mut nodes);
         clauses += nodes.len() - 1;
+        let regex_size = if rule.single_pattern().is_some() {
+            LEGACY_REGEX_SIZE
+        } else {
+            REGEX_SIZE
+        };
         for (at, depth, node) in nodes {
             check(
                 depth <= AGENT_PANE_CLAUSE_DEPTH_MAX,
@@ -2627,14 +2636,14 @@ fn validate_agent_pane_rules(
                     .is_none_or(|n| n > 0 && !node.line_regex.is_empty()),
                 format!("{at}.min_lines must be at least 1 and needs line_regex"),
             );
-            for (key, list, is_regex) in [
-                ("contains", &node.contains, false),
-                ("contains_any", &node.contains_any, false),
-                ("regex", &node.regex, true),
-                ("line_regex", &node.line_regex, true),
+            for (key, list, limit) in [
+                ("contains", &node.contains, None),
+                ("contains_any", &node.contains_any, None),
+                ("regex", &node.regex, Some(regex_size)),
+                ("line_regex", &node.line_regex, Some(regex_size)),
             ] {
                 for pattern in list.as_slice() {
-                    patterns.push((format!("{at}.{key}"), pattern, is_regex));
+                    patterns.push((format!("{at}.{key}"), pattern, limit));
                 }
             }
         }
@@ -2646,9 +2655,13 @@ fn validate_agent_pane_rules(
                 .is_ok_and(|prompt| !prompt.is_match("")),
             format!("{at}.input_box.prompt must be a regex that does not match an empty line"),
         );
-        patterns.push((format!("{at}.input_box.prompt"), &input_box.prompt, true));
+        patterns.push((
+            format!("{at}.input_box.prompt"),
+            &input_box.prompt,
+            Some(REGEX_SIZE),
+        ));
         for chrome in &input_box.chrome {
-            patterns.push((format!("{at}.input_box.chrome"), chrome, true));
+            patterns.push((format!("{at}.input_box.chrome"), chrome, Some(REGEX_SIZE)));
         }
     }
     check(
@@ -2672,10 +2685,10 @@ fn validate_agent_pane_rules(
             format!("{at}.wrap must be 1..={AGENT_PANE_MARKER_WRAP_MAX}"),
         );
         for pattern in marker.contains.as_slice() {
-            patterns.push((format!("{at}.contains"), pattern, false));
+            patterns.push((format!("{at}.contains"), pattern, None));
         }
         for pattern in marker.line_regex.as_slice() {
-            patterns.push((format!("{at}.line_regex"), pattern, true));
+            patterns.push((format!("{at}.line_regex"), pattern, Some(REGEX_SIZE)));
         }
     }
     check(
@@ -2686,11 +2699,9 @@ fn validate_agent_pane_rules(
         patterns.len() <= AGENT_PANE_PATTERNS_MAX,
         format!("{at} must hold at most {AGENT_PANE_PATTERNS_MAX} patterns"),
     );
-    // Older manifests keep the regex crate's own default.
-    let regex_size = if api_version >= 75 { 1 << 20 } else { 10 << 20 };
-    for (at, pattern, is_regex) in patterns {
+    for (at, pattern, regex_size) in patterns {
         let text_ok = !pattern.trim().is_empty() && pattern.chars().all(declaration_character_ok);
-        if is_regex {
+        if let Some(regex_size) = regex_size {
             check(
                 text_ok
                     && pattern.len() <= AGENT_PANE_RULE_TEXT_MAX
@@ -4233,6 +4244,8 @@ mod tests {
         };
         let hook_only = "status = \"running\"\nhook = { status = \"running\", max_age_secs = 30 }";
         rule(75, hook_only).expect("a hook-only rule needs no matcher");
+        rule(75, "status = \"idle\"\nregex = '\\w{100}'")
+            .expect("the pre-75 form keeps the default size limit");
         let error = rule(74, hook_only).unwrap_err();
         assert!(error.contains("requires api_version >= 75"), "{error}");
         for (keys, expected) in [
@@ -4252,7 +4265,7 @@ mod tests {
                 "status = \"idle\"\nall = [{ all = [{ all = [{ all = [{ contains = \"a\" }] }] }] }]",
                 "nested deeper than 3",
             ),
-            ("status = \"idle\"\nregex = '\\w{250}'", "regex must be a regex"),
+            ("status = \"idle\"\nid = \"x\"\nregex = '\\w{100}'", "regex must be a regex"),
             ("status = \"idle\"\nhook = { status = \"idle\", max_age_secs = 86401 }", "must be 1..=86400"),
         ] {
             let error = rule(75, keys).unwrap_err();
