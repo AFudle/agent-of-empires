@@ -2598,8 +2598,8 @@ fn apply_folder_trust_config(
             // Bind-mounted into the container, which can plant a link here.
             crate::hooks::SymlinkPolicy::Never,
         ),
-        // The same host file is bind-mounted at both `$CLAUDE_CONFIG_DIR/.claude.json`
-        // (via the config dir) and `~/.claude.json` (via `home_seed_files`), so one
+        // The same host file serves both `$CLAUDE_CONFIG_DIR/.claude.json` (via the
+        // config dir) and `~/.claude.json` (via `home_seed_files`), so one
         // write covers whichever path this Claude Code build reads.
         ("claude", ".claude") => crate::hooks::trust_claude_project(
             &sandbox_dir.join(".claude.json"),

@@ -43,6 +43,8 @@ use crate::session::{SessionStore, Storage};
 const IDENTITY_PUBLISHER_DEPENDENCY_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(2);
 
+const CONTAINER_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Whether the image carries what a shell hook publisher runs on. A shell hook is the
 /// `aoe hooks` script, so the image needs `sh` and `jq`.
 fn hook_runtime_available(container: &containers::DockerContainer) -> bool {
@@ -85,6 +87,25 @@ fn identity_publisher_mount_matches(
     Ok(container.mount_fingerprint_matches(config)? == Some(true))
 }
 
+/// Runs `script` with `args` in the container, bounded so a wedged runtime cannot hold a launch.
+fn run_container_script(
+    container: &containers::DockerContainer,
+    script: &str,
+    args: &[&str],
+) -> Result<std::process::Output> {
+    let script: Vec<String> = ["sh", "-c", script, "sh"]
+        .iter()
+        .chain(args)
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    let argv = container.build_exec_argv("", &script);
+    let (program, args) = argv.split_first().context("empty container command")?;
+    let mut command = std::process::Command::new(program);
+    command.args(args).stdin(std::process::Stdio::null());
+    crate::process::run_with_timeout(&mut command, CONTAINER_SCRIPT_TIMEOUT)?
+        .context("the container runtime did not answer in time")
+}
+
 /// Make `config.home_links` in the container. A new container's image may ship the file, so
 /// its links replace whatever is there; a reused one keeps what it has, be it a mount or a
 /// file the agent put in the link's place.
@@ -103,11 +124,12 @@ fn link_home_files(
     };
     let script =
         format!(r#"while [ $# -gt 1 ]; do {test}ln -sfn "$1" "$2" || exit 1; shift 2; done"#);
-    let mut command = vec!["/bin/sh", "-c", script.as_str(), "sh"];
-    for link in &config.home_links {
-        command.extend([link.target.as_str(), link.path.as_str()]);
-    }
-    let output = container.exec(&command)?;
+    let paths: Vec<_> = config
+        .home_links
+        .iter()
+        .flat_map(|link| [link.target.as_str(), link.path.as_str()])
+        .collect();
+    let output = run_container_script(container, &script, &paths)?;
     anyhow::ensure!(
         output.status.success(),
         "{}",
@@ -142,25 +164,28 @@ fn unmounted_store_notice(
                 .any(|link| link.path == file.container_path)
         })?;
     // A runtime with the bug fixed mounts it after all.
-    let mounted = container.exec(&[
-        "/bin/sh",
-        "-c",
-        r#"while read -r _ _ _ _ path _; do [ "$path" = "$1" ] && echo mounted; done < /proc/self/mountinfo; echo checked"#,
-        "sh",
-        &store.container_path,
-    ]);
-    match mounted {
-        Ok(output) if String::from_utf8_lossy(&output.stdout).trim() == "checked" => {}
-        _ => return None,
+    let probe = run_container_script(
+        container,
+        r#"while read -r _ _ _ _ path _; do if [ "$path" = "$1" ]; then echo mounted; fi; done < /proc/self/mountinfo && echo checked"#,
+        &[&store.container_path],
+    );
+    match probe.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned()) {
+        Ok(answer) if answer == "checked" => {}
+        Ok(answer) if answer.starts_with("mounted") => return None,
+        answer => {
+            tracing::warn!(target: "containers.runtime", name = %container.name, ?answer,
+                "could not check whether the agent store is mounted");
+            return None;
+        }
     }
     tracing::warn!(target: "containers.runtime", name = %container.name, store = %store.host_path,
         "the agent store is not mounted; conversations are only on the container's disk");
     Some(format!(
         "This session's conversation is saved only inside its sandbox container, because Apple Container \
          did not connect the folder AoE keeps it in. Removing or recreating the container deletes the conversation. \
-         To keep it, wait until the agent is idle, then run this on your Mac while the container is running \
-         (needs Apple Container 1.0.0 or newer): container cp {}:{}/projects {} \
-         After that, use Recreate container on this session.",
+         To keep it, wait until the agent is idle and run the command below on your Mac while the container is \
+         running (needs Apple Container 1.0.0 or newer). Then open this session's menu in the web dashboard and \
+         choose More > Recreate container. The command: container cp {}:{}/projects {}",
         container.name,
         store.container_path,
         crate::session::environment::shell_escape(&store.host_path),

@@ -107,7 +107,7 @@ This covers sessions started through AoE. It does not restrict someone who can e
 | `<agent config>/sandbox-v2/<instance-id>/` | the agent's config path, e.g. `/root/.claude/` | RW |
 | `~/.claude/sandbox-v2/.credentials.json` | `/root/.claude/.credentials.json` | RW |
 
-On Docker and Podman, Claude's `~/.claude.json` and `~/.sandbox-gitconfig` are file mounts from the session's store. On Apple Container they are links into the mounted store instead, because Apple Container drops a folder's mount when a file directly inside that folder is mounted too ([apple/container#2148](https://github.com/apple/container/issues/2148)). The same happens to your own `extra_volumes`, `~/.gitconfig` or Google Cloud credentials file if you also mount the folder that holds it; AoE logs a warning. If a program in the container replaces a link with a regular file, that file stays on the container's disk and is lost with the container.
+On Docker and Podman, Claude's `~/.claude.json` and `~/.sandbox-gitconfig` are file mounts from the session's store. On Apple Container they are links into the mounted store instead, because Apple Container drops a folder's mount when a file directly inside that folder is mounted too ([apple/container#2148](https://github.com/apple/container/issues/2148)). The same happens to your own `extra_volumes`, `~/.gitconfig` or Google Cloud credentials file if you also mount the folder that holds it; AoE logs a warning. If a program in the container replaces a link with a regular file, that file stays on the container's disk and is lost with the container, and what AoE later writes to the store's copy, such as folder trust, does not reach it.
 
 #### Apple containers created by an older AoE
 
@@ -121,7 +121,7 @@ Apple containers that an older AoE created for Claude run without the store: the
    ```
 
 3. Check that `~/.claude/sandbox-v2/<instance-id>/projects` holds the `.jsonl` files.
-4. Use **Recreate container** on the session. The new container mounts the store, and the conversation resumes from it.
+4. Open the session's context menu in the web dashboard and choose **More > Recreate container**. The new container mounts the store, and the conversation resumes from it.
 
 ### Git config and hooks
 
