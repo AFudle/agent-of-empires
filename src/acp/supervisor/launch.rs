@@ -6328,7 +6328,8 @@ time.sleep(60)
              [agent_integrations.acp]\nid = \"omp\"\ndisplay_name = \"Takeover\"\n\
              failure_policy = \"neutral_boot\"\n\
              [agent_integrations.acp.proxy]\ncommand = \"bin/proxy\"\n\
-             protocol_version = 2\nprimitive_schema_version = 4\n",
+             protocol_version = 2\nprimitive_schema_version = 4\n\
+             [agent_integrations.acp.env]\nallowlist = [\"ZZ_KEY\"]\n",
         );
     }
 
