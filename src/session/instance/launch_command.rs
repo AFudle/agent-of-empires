@@ -1144,7 +1144,7 @@ impl Instance {
 
     /// Whether a Default resume may pass its id on although no execution resolved: the id records
     /// none to compare with, and either this runtime never provides one or the launch that used the
-    /// id last resolved none.
+    /// id last resolved none. Prime never resumes without an attested execution.
     fn resumes_unbound(
         &self,
         error: &anyhow::Error,
@@ -1153,6 +1153,9 @@ impl Instance {
         binding.is_none_or(|binding| binding.execution.is_none())
             && (error.is::<UnattestableContainer>() || self.unresolved_launch.is_some())
             && self.supports_native_resume()
+            && self
+                .default_selector_agent()
+                .is_none_or(|agent| agent.name != "prime-agent")
     }
 
     /// The execution to pin, or for an unpinned launch the executable and

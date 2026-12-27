@@ -2035,6 +2035,22 @@ mod tests {
             .is_err());
     }
 
+    /// Prime needs its execution attested, so a stored id stays a managed refusal there.
+    #[test]
+    #[serial_test::serial]
+    fn an_apple_container_prime_resume_is_a_managed_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = crate::session::test_support::isolate_app_dir_at(tmp.path());
+        let (_path, mut inst) =
+            super::super::test_helpers::apple_container_instance(tmp.path(), "prime-agent");
+        inst.agent_session_id = Some("11111111-2222-3333-4444-555555555555".into());
+        let error = inst
+            .prepare_launch_command(inst.conversation_state())
+            .err()
+            .expect("the resume is refused");
+        assert!(error.is::<ManagedResumeRefused>(), "{error:#}");
+    }
+
     /// A stopped row whose tool `plugin` preassigns ids for and captures, on the host or in an
     /// Apple Container.
     fn preassigned_row(
