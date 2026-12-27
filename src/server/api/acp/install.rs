@@ -158,14 +158,17 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
 );
 
 /// Builds a plugin's adapter in a directory of its own, which nothing runs yet:
-/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path> <image binary> <version dir>`, with `package.json` on
-/// the first line of stdin and `package-lock.json` after it.
+/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path> <image binary> <sha256 of stdin> <version dir>`,
+/// with `package.json` on the first line of stdin and `package-lock.json` after it. The hash stops a
+/// command run by hand from installing files that changed since the approval it was made under.
 const CONTAINER_STAGE_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"case ":$PATH:" in *":$p/bin:"*) ;; *) echo "$p/bin is not on PATH" >&2; exit 1;; esac; "#,
-    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; n="$t/$5"; mkdir -p "$t"; mkdir "$n"; cd "$n"; "#,
+    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; n="$t/$6"; mkdir -p "$t"; mkdir "$n"; cd "$n"; "#,
     r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
-    r#"npm ci --ignore-scripts --no-audit --no-fund && chmod +x "$3" "#,
+    r#"[ "$(cat package.json package-lock.json | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)" = "$5" ] "#,
+    r#"|| { echo "The plugin's files changed since AoE made this command. Copy it again." >&2; false; } "#,
+    r#"&& npm ci --ignore-scripts --no-audit --no-fund && chmod +x "$3" "#,
     r#"|| { cd /; rm -rf "$n"; exit 1; }"#,
 );
 
@@ -176,11 +179,11 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 /// one another install just staged.
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
-    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$5"; [ -x "$t/$5/$3" ]; "#,
+    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$6"; [ -x "$t/$6/$3" ]; "#,
     r#"mkdir -p "$p/bin"; o=$(readlink "$p/bin/$1" || :); "#,
-    r#"ln -s "$t/$5/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
+    r#"ln -s "$t/$6/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
     r#"case $o in "$t"/*) o=${o#"$t"/}; rm -rf "$t/${o%%/*}" || :;; esac; "#,
-    r#"find "$t" -mindepth 1 -maxdepth 1 ! -name "$5" -mmin +60 -exec rm -rf {} + || :"#,
+    r#"find "$t" -mindepth 1 -maxdepth 1 ! -name "$6" -mmin +60 -exec rm -rf {} + || :"#,
 );
 
 /// The npm install of a session's adapter.
@@ -258,9 +261,13 @@ impl NpmInstall {
                 .collect()
         };
         match &self.plugin {
-            Some(lock) => [CONTAINER_STAGE_SCRIPT, CONTAINER_PUBLISH_SCRIPT]
-                .map(|script| step(script, &[&lock.key, &lock.bin, &lock.image_binary, version]))
-                .into(),
+            Some(lock) => {
+                let hash = crate::acp::adapters::sha256_hex(&lock.stdin);
+                let args: [&str; 5] = [&lock.key, &lock.bin, &lock.image_binary, &hash, version];
+                [CONTAINER_STAGE_SCRIPT, CONTAINER_PUBLISH_SCRIPT]
+                    .map(|script| step(script, &args))
+                    .into()
+            }
             None => vec![step(CONTAINER_INSTALL_SCRIPT, &[&self.package])],
         }
     }
@@ -895,11 +902,13 @@ package_dir = "adapter"
         let command = body["container_install_command"].as_str().unwrap();
         for part in [
             format!("cat {}; }} | podman exec -i ", lock_path.display()),
-            " acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js claude-agent-acp \"$v\" && podman exec "
+            " acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js claude-agent-acp "
                 .to_string(),
+            " \"$v\" && podman exec ".to_string(),
         ] {
             assert!(command.contains(&part), "{part}: {command}");
         }
+        assert!(!command.contains(" '' \"$v\""), "{command}");
         assert!(
             command.contains(" sh aoe-connector-") && !command.contains(" sh claude-agent-acp "),
             "the image's copy keeps its name: {command}"
@@ -1273,6 +1282,8 @@ allowlist = ["ZZ_KEY"]
             let mut before = None;
             for version in ["v1", "v2"] {
                 let steps = plugin.steps(version);
+                // Files other than the approved ones leave nothing behind.
+                run(&steps[0][1..], b"{}\nanother lock\n", false);
                 run(&steps[0][1..], stdin, found);
                 let link = || std::fs::read_link(at(want).join("bin/own-zeta")).ok();
                 assert_eq!(link(), before, "{layout}: staging replaces nothing");

@@ -945,8 +945,9 @@ ones approved, a lock that is not valid or needs an install script, and, also fo
 a host Session, a plugin that takes over a bundled Agent and can't run it. A
 `409` with `error: "adapter_changed"` means the plugin's approval changed during
 the install or could not be confirmed: the container keeps the connector it had,
-so send the request again. The command by hand reads the plugin's files when it
-runs, without those checks.
+so send the request again. The command by hand installs only the
+files that were approved when AoE made it, and stops when they have changed
+since. It does not check the approval again.
 
 `install-agent` returns `504` with `error: "install_timeout"` when npm runs for
 more than 180 seconds, or when the sandbox takes more than 30 seconds to switch
