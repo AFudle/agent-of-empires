@@ -3140,14 +3140,22 @@ time.sleep(60)
         dir: &std::path::Path,
         export_default: bool,
     ) -> crate::plugin::TestRegistryGuard {
+        install_zeta_with(
+            dir,
+            &format!(
+                "[agent_integrations.store]\nconfig_dir_env = \"ZETA_HOME\"\n\
+                 default_dir = \".zeta\"\nexport_default = {export_default}\n"
+            ),
+        )
+    }
+
+    fn install_zeta_with(dir: &std::path::Path, store: &str) -> crate::plugin::TestRegistryGuard {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("bin/proxy"), "").unwrap();
         let manifest = format!(
             "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
              api_version = 75\ncapabilities = [\"acp.agent.provide\"]\n\
-             [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n\
-             [agent_integrations.store]\nconfig_dir_env = \"ZETA_HOME\"\n\
-             default_dir = \".zeta\"\nexport_default = {export_default}\n\
+             [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n{store}\
              [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta\"\n\
              failure_policy = \"neutral_boot\"\n[agent_integrations.acp.proxy]\n\
              command = \"bin/proxy\"\nprotocol_version = 2\nprimitive_schema_version = 4\n"
@@ -3232,6 +3240,18 @@ time.sleep(60)
         Drain::<VecSink>::refresh_launch_env("store-change", &mut config, Default::default()).await;
         assert_eq!(zeta_home(&config), None);
         assert!(check(&mut config).is_ok());
+
+        // Without a store, nothing can route the folder this conversation was recorded in.
+        config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
+            agent: "zeta".into(),
+            store: temp.path().join("recorded"),
+            exported_default_store: Some(false),
+        });
+        drop(_registry);
+        let _registry = install_zeta_with(temp.path(), "");
+        Drain::<VecSink>::refresh_launch_env("store-change", &mut config, Default::default()).await;
+        assert!(check(&mut config).is_err());
+        assert!(redefine(&mut config, None, None).await.is_err());
     }
 
     /// A plugin agent's structured conversation keeps the store its worker observed, never the

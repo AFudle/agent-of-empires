@@ -1587,10 +1587,14 @@ impl<S: BroadcastSink> Drain<S> {
         }
 
         // The environment below routes by the store declared now. Read before it, so a later
-        // change still differs from the row this launch was admitted with.
+        // change still differs from the row this launch was admitted with. A removed store
+        // cannot route the pinned conversation, so it stays a difference and refuses the respawn.
         if let Some(admitted) = config.admitted.as_deref_mut() {
             let registry = crate::acp::agent_registry::AgentRegistry::with_defaults();
-            if let Some(row) = registry.current_row(admitted) {
+            let current = registry
+                .current_row(admitted)
+                .filter(|row| row.declared_store.is_some() || config.claude_store_pin.is_none());
+            if let Some(row) = current {
                 admitted.declared_store = row.declared_store.clone();
             }
         }
