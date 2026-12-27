@@ -928,11 +928,14 @@ impl Instance {
                 .is_some_and(|(capture, context)| capture.reads_hook_sidecar(context))
     }
 
-    /// Whether the `session_id` file is that of a tool this row left, whose agent may still run.
+    /// Whether capture would read the `session_id` file of a tool this row left, whose agent may
+    /// still run. A launch with an execution reads a file named after itself instead.
     pub(super) fn session_id_file_is_foreign(&self) -> bool {
-        self.session_id_file_tool
-            .as_ref()
-            .is_some_and(|owner| *owner != self.tool)
+        self.active_execution.is_none()
+            && self
+                .session_id_file_tool
+                .as_ref()
+                .is_some_and(|owner| *owner != self.tool)
     }
 
     pub(super) fn source_capture_backend(&self) -> Option<crate::agents::SessionCaptureBackend> {

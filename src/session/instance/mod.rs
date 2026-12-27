@@ -1064,6 +1064,7 @@ pub struct Instance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) unwritten_pin: Option<UnwrittenPin>,
     /// The tool the `session_id` file belongs to while `tool` has not launched since a switch.
+    /// Empty when a launch could not remove the file, so no tool reads it until one does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id_file_tool: Option<String>,
     /// Poller observations must carry this through the storage CAS to update the sid.

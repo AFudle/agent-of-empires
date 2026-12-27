@@ -846,11 +846,15 @@ impl Instance {
             );
 
             // No pane is left to write it, and this launch's own file must be read again.
-            if self.session_id_file_tool.take().is_some() {
-                if let Err(error) = crate::hooks::unlink_session_id_via_guard(&self.id) {
-                    tracing::warn!(target: "session.store", session = %self.id, %error,
-                        "could not remove the previous tool's session id file");
-                }
+            if self.session_id_file_tool.is_some() {
+                self.session_id_file_tool = crate::hooks::unlink_session_id_via_guard(&self.id)
+                    .err()
+                    .map(|error| {
+                        tracing::warn!(target: "session.store", session = %self.id, %error,
+                            "could not remove the previous tool's session id file");
+                        // This launch may write it too, so from here it is no tool's to read.
+                        String::new()
+                    });
             }
             self.clear_pane_identity_sidecar();
             // The outgoing process is gone, so its last status says nothing about this launch.
@@ -979,7 +983,8 @@ impl Instance {
                         .expect("validated handoff")
                         .launch = handoff_launch.clone();
                 }
-                row.session_id_file_tool = None;
+                row.session_id_file_tool
+                    .clone_from(&self.session_id_file_tool);
                 if handoff_key.is_none() {
                     row.unproven_native_birth_generation = Some(generation);
                     row.native_birth_checkpoint = None;

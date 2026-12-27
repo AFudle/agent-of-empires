@@ -434,7 +434,7 @@ impl Instance {
     }
 
     /// Keep naming the tool that last launched, so a switch back before `new_tool` launches reads
-    /// its file again.
+    /// its file again. An unknown owner stays unknown.
     fn leave_session_id_file(&mut self, new_tool: &str) {
         let owner = self
             .session_id_file_tool

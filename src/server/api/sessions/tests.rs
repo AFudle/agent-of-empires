@@ -15394,6 +15394,66 @@ async fn a_failed_tool_switch_keeps_the_id_file_of_the_agent_still_running() {
     assert_eq!(file, None);
 }
 
+/// An id file the launch could not remove stays unread under every tool, and the next launch
+/// removes it.
+#[tokio::test]
+#[serial_test::serial]
+async fn an_id_file_that_could_not_be_removed_is_never_read() {
+    crate::tmux::test_helpers::require_tmux!();
+    let home = crate::session::test_support::isolate_app_dir();
+    let _agent = crate::session::test_support::install_login_shell_path_command(
+        home.path(),
+        "claude",
+        "#!/bin/sh\nexec sleep 60\n",
+    );
+    crate::session::config::update_app_state(|state| {
+        state.has_acknowledged_agent_hooks = true;
+    })
+    .unwrap();
+    let parked = "11111111-2222-3333-4444-555555555555";
+    let mut row = Instance::new("stuck-file", home.path().to_str().unwrap());
+    row.source_profile = "default".into();
+    row.tool = "claude".into();
+    row.agent_session_id = Some(parked.into());
+    row.session_id_file_tool = Some("codex".into());
+    row.status = Status::Stopped;
+    let _pane =
+        crate::tmux::test_helpers::TmuxTestSession::from_name(row.tmux_session().unwrap().name());
+    crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+    let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
+    crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+    let stored = || {
+        let storage = crate::session::Storage::open_unwatched("default").unwrap();
+        storage.load().unwrap().remove(0)
+    };
+
+    // A directory in its place makes the removal fail, also for root.
+    let file = crate::hooks::ensure_instance_dir_path(&row.id)
+        .unwrap()
+        .join("session_id");
+    std::fs::create_dir(&file).unwrap();
+    let (first, response) = restart_with(&state, &row.id, Default::default()).await;
+    assert!(first.is_success(), "{first}: {response}");
+    let mut back = stored();
+    assert!(back.session_id_file_tool.is_some(), "the owner was dropped");
+    // Claude may have written it since, so Codex must not read it either.
+    back.swap_tool("codex");
+    assert!(back
+        .session_id_file_tool
+        .is_some_and(|owner| owner != "codex"));
+
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, "99999999-2222-3333-4444-555555555555").unwrap();
+    let (second, response) = restart_with(&state, &row.id, Default::default()).await;
+    let left = file.exists();
+    crate::hooks::cleanup_hook_status_dir(&row.id);
+    assert!(second.is_success(), "{second}: {response}");
+    assert!(!left);
+    let stored = stored();
+    assert_eq!(stored.agent_session_id.as_deref(), Some(parked));
+    assert_eq!(stored.session_id_file_tool, None);
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn a_restart_moves_a_pooled_session_to_the_first_free_account_if_any() {
