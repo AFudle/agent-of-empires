@@ -238,8 +238,8 @@ mod tests {
     }
 
     /// A whole-capture match may be scrollback an agent that has exited left
-    /// behind, so a declared rule must not claim the agent's live chrome: a
-    /// `waiting` rule that did would skip the shell check in `status_update` and
+    /// behind, so a declared rule must not claim the agent's live chrome unless it
+    /// sets `visible`: a `waiting` rule that did would skip the shell check in `status_update` and
     /// publish Waiting while a live shell owns the pane.
     #[test]
     #[serial_test::serial(hook_base)]
