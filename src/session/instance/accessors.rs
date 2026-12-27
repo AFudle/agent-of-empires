@@ -1285,7 +1285,7 @@ impl Instance {
 
     /// The host execution whose store the next launch keeps: the one a plugin agent's structured
     /// conversation opened, else the selected conversation's.
-    fn selected_store_execution(&self) -> Option<&ExecutionBinding> {
+    pub(super) fn selected_store_execution(&self) -> Option<&ExecutionBinding> {
         if self.is_sandboxed() {
             return None;
         }

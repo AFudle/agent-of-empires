@@ -230,6 +230,42 @@ fn routed_settings_path(
     Some(routed_root?.join(Path::new(hook_cfg.settings_rel_path).file_name()?))
 }
 
+/// The directory `agent` reads its trust file from, `declared` unless its store's variable moves
+/// that file: then the store the launch routes, or home when it leaves the variable unset.
+fn trust_config_dir(
+    agent: &crate::agents::AgentDef,
+    home: &Path,
+    environment: &[String],
+    declared: Option<PathBuf>,
+    recorded: Option<(&Path, Option<bool>)>,
+) -> Option<PathBuf> {
+    use crate::session::capture::store::{resolve, StoreInputs};
+    let variable = agent
+        .trust
+        .and_then(|trust| trust.config_dir_env_var.as_ref());
+    let Some(store) = agent
+        .native_store
+        .filter(|store| variable == Some(&store.config_dir_env))
+    else {
+        return declared;
+    };
+    let ambient = crate::hooks::resolve_config_dir_override(&store.config_dir_env, environment)
+        .map(PathBuf::from);
+    let inputs = StoreInputs {
+        recorded,
+        declared: declared.as_deref(),
+        ambient: ambient.as_deref(),
+        home: Some(home),
+        container: false,
+    };
+    let route = resolve(store, &inputs, |path| Ok(path.to_path_buf())).ok()?;
+    Some(if route.export {
+        route.dir
+    } else {
+        home.to_path_buf()
+    })
+}
+
 /// Resolve the disclosure for `tool_name`, which a launch runs as `agent`.
 /// `config` is the profile-merged config whose environment and session config
 /// decide the paths.
@@ -257,9 +293,14 @@ pub fn host_hook_disclosure(
                 trust,
                 &home,
                 host_env,
-                session_config
-                    .agent_config_dir_for(tool_name, &home)
-                    .as_deref(),
+                trust_config_dir(
+                    agent,
+                    &home,
+                    host_env,
+                    session_config.agent_config_dir_for(tool_name, &home),
+                    None,
+                )
+                .as_deref(),
             )
             .to_string_lossy()
             .into_owned(),
@@ -673,15 +714,7 @@ impl Instance {
         let mut config = crate::session::config::profile_config::resolve_config_or_warn(
             &self.effective_profile(),
         );
-        let unrouted = agent.native_store.is_some()
-            && !self.is_sandboxed()
-            && self
-                .conversation_target()
-                .and_then(|(_, binding, _)| binding)
-                .filter(|binding| binding.is_known())
-                .and_then(|binding| binding.execution.as_ref())
-                .is_some_and(|execution| execution.stores.is_empty());
-        if unrouted {
+        if self.resumes_unrouted(agent) {
             config.session.agent_config_dir.remove(&self.tool);
         }
         config
@@ -755,50 +788,38 @@ impl Instance {
     }
 
     /// The host store `agent`'s conversation recorded, and whether its launch exported it as an
-    /// implicit default.
+    /// implicit default. A structured view has its own conversation.
     fn recorded_host_store(
         &self,
         agent: &crate::agents::AgentDef,
     ) -> Option<(&Path, Option<bool>)> {
-        let (_, binding, _) = self.conversation_target()?;
-        let binding = binding.filter(|binding| binding.is_known())?;
-        let execution = binding.execution.as_ref()?;
+        let execution = if self.is_structured() {
+            self.selected_store_execution()?
+        } else {
+            let (_, binding, _) = self.conversation_target()?;
+            let binding = binding.filter(|binding| binding.is_known())?;
+            binding.execution.as_ref()?
+        };
         let store = execution.stores.first()?;
         (execution.agent == agent.name && execution.filesystem == "host")
             .then_some((store.as_path(), execution.exported_default_store))
     }
 
-    /// The directory the agent reads its trust file from when the store's variable moves it and
-    /// the conversation recorded a store: that store, or home when the launch leaves the
-    /// variable unset.
-    fn routed_trust_root(
-        &self,
-        agent: &crate::agents::AgentDef,
-        home: &Path,
-        environment: &[String],
-        declared: Option<&Path>,
-    ) -> Option<PathBuf> {
-        use crate::session::capture::store::{resolve, StoreInputs};
-        let store = agent.native_store?;
-        if agent.trust?.config_dir_env_var.as_ref() != Some(&store.config_dir_env) {
-            return None;
+    /// Whether this launch resumes a conversation from before `agent` declared a store.
+    fn resumes_unrouted(&self, agent: &crate::agents::AgentDef) -> bool {
+        if agent.native_store.is_none() || self.is_sandboxed() {
+            return false;
         }
-        let recorded = self.recorded_host_store(agent)?;
-        let ambient = crate::hooks::resolve_config_dir_override(&store.config_dir_env, environment)
-            .map(PathBuf::from);
-        let inputs = StoreInputs {
-            recorded: Some(recorded),
-            declared,
-            ambient: ambient.as_deref(),
-            home: Some(home),
-            container: false,
-        };
-        let route = resolve(store, &inputs, |path| Ok(path.to_path_buf())).ok()?;
-        Some(if route.export {
-            route.dir
-        } else {
-            home.to_path_buf()
-        })
+        if self.is_structured() {
+            return crate::agents::native_definition(agent.name).is_none()
+                && self.acp_session_id.is_some()
+                && self.recorded_host_store(agent).is_none();
+        }
+        self.conversation_target()
+            .and_then(|(_, binding, _)| binding)
+            .filter(|binding| binding.is_known())
+            .and_then(|binding| binding.execution.as_ref())
+            .is_some_and(|execution| execution.stores.is_empty())
     }
 
     /// Install optional status-reporting agent hooks and mandatory authoritative identity hooks.
@@ -948,9 +969,14 @@ impl Instance {
         if let Some(trust) = agent.trust {
             let trust_path = |home: &Path, environment: &[String]| {
                 let config_dir = config.session.agent_config_dir_for(&self.tool, home);
-                let dir = self
-                    .routed_trust_root(agent, home, environment, config_dir.as_deref())
-                    .or(config_dir);
+                // An unrouted structured launch leaves the variable as it is, even for a store
+                // that exports its default.
+                let dir = if self.is_structured() && self.resumes_unrouted(agent) {
+                    None
+                } else {
+                    let recorded = self.recorded_host_store(agent);
+                    trust_config_dir(agent, home, environment, config_dir, recorded)
+                };
                 crate::hooks::declared_trust_path(trust, home, environment, dir.as_deref())
             };
             let path = trust_path(&home, &environment);
@@ -1531,6 +1557,19 @@ mod tests {
         );
     }
 
+    const STORE_AND_TRUST_PLUGIN: &str =
+        "id = \"acme.older\"\nname = \"Older\"\nversion = \"1.0.0\"\napi_version = 75\n\
+             [[agent_integrations]]\ntool = \"example-helper\"\ncommand = \"example-helper\"\n\
+             [agent_integrations.launch.container_env]\nEXAMPLE_HOME = \"/opt/example\"\n\
+             [agent_integrations.store]\nconfig_dir_env = \"EXAMPLE_HOME\"\n\
+             default_dir = \".example\"\n[agent_integrations.hooks]\n\
+             settings_rel_path = \".example/settings.json\"\nformat = \"json_settings\"\n\
+             config_dir_env_var = \"EXAMPLE_HOME\"\n[[agent_integrations.hooks.events]]\n\
+             event = \"Stop\"\nstatus = \"idle\"\n[agent_integrations.trust]\n\
+             file = \".example.json\"\nlocation = \"config_dir_or_home\"\n\
+             config_dir_env_var = \"EXAMPLE_HOME\"\n\
+             pointer = \"/projects/{path}/trusted\"\nvalue = true\nsandbox = \"always\"\n";
+
     /// Hooks and trust go where the resumed agent reads them, not where `agent_config_dir`
     /// points now: a conversation keeps its recorded store, and one from before its agent
     /// declared a store resumes without the setting.
@@ -1542,20 +1581,7 @@ mod tests {
         let _home_guard = crate::session::test_support::isolate_home(tmp.path());
         let _app = crate::session::test_support::isolate_app_dir_at(tmp.path());
         let _env = EnvGuard::unset(&["EXAMPLE_HOME"]);
-        crate::session::test_support::install_agent_plugin(
-            "acme.older",
-            "id = \"acme.older\"\nname = \"Older\"\nversion = \"1.0.0\"\napi_version = 75\n\
-             [[agent_integrations]]\ntool = \"example-helper\"\ncommand = \"example-helper\"\n\
-             [agent_integrations.launch.container_env]\nEXAMPLE_HOME = \"/opt/example\"\n\
-             [agent_integrations.store]\nconfig_dir_env = \"EXAMPLE_HOME\"\n\
-             default_dir = \".example\"\n[agent_integrations.hooks]\n\
-             settings_rel_path = \".example/settings.json\"\nformat = \"json_settings\"\n\
-             config_dir_env_var = \"EXAMPLE_HOME\"\n[[agent_integrations.hooks.events]]\n\
-             event = \"Stop\"\nstatus = \"idle\"\n[agent_integrations.trust]\n\
-             file = \".example.json\"\nlocation = \"config_dir_or_home\"\n\
-             config_dir_env_var = \"EXAMPLE_HOME\"\n\
-             pointer = \"/projects/{path}/trusted\"\nvalue = true\nsandbox = \"always\"\n",
-        );
+        crate::session::test_support::install_agent_plugin("acme.older", STORE_AND_TRUST_PLUGIN);
         acknowledge_hooks();
         crate::session::config::update_config(|config| {
             config.session.pre_trust_agent_folders = true;
@@ -1621,6 +1647,83 @@ mod tests {
         launch(&mut inst);
         let recorded = std::fs::read_to_string(tmp.path().join("recorded/settings.json")).unwrap();
         assert!(!recorded.contains("aoe-hooks"), "{recorded}");
+    }
+
+    /// Trust lands where a launch with these settings makes the agent read it, for a new
+    /// conversation, for a structured one, and in what the approval dialog names.
+    #[test]
+    #[serial_test::serial]
+    fn trust_follows_the_store_route_of_the_active_view() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _home_guard = crate::session::test_support::isolate_home(tmp.path());
+        let _app = crate::session::test_support::isolate_app_dir_at(tmp.path());
+        let _env = EnvGuard::unset(&["EXAMPLE_HOME"]);
+        acknowledge_hooks();
+        let mut inst = tool_instance("example-helper", tmp.path().to_str().unwrap());
+        let recorded: ConversationBinding = serde_json::from_value(serde_json::json!({
+            "session_id": "acp",
+            "provenance": "observed",
+            "execution": {
+                "agent": "example-helper", "stores": [tmp.path().join("recorded")],
+                "configuration": [], "cwd": tmp.path(), "cwd_filesystem": "host",
+                "filesystem": "host",
+            },
+        }))
+        .unwrap();
+        // (configured directory, `export_default`, structured conversation and its binding, trust)
+        for (dir, export, structured, trust) in [
+            (".example", false, None, ".example.json"),
+            (".example", true, None, ".example/.example.json"),
+            ("work", false, None, "work/.example.json"),
+            (
+                "work",
+                false,
+                Some(Some(recorded)),
+                "recorded/.example.json",
+            ),
+            ("work", true, Some(None), ".example.json"),
+        ] {
+            let store = format!("[agent_integrations.store]\nexport_default = {export}\n");
+            crate::session::test_support::install_agent_plugin(
+                "acme.older",
+                &STORE_AND_TRUST_PLUGIN.replace("[agent_integrations.store]\n", &store),
+            );
+            crate::session::config::update_config(|config| {
+                config.session.pre_trust_agent_folders = true;
+                let dir = tmp.path().join(dir).to_string_lossy().into_owned();
+                let dirs = &mut config.session.agent_config_dir;
+                dirs.insert("example-helper".into(), dir);
+            })
+            .unwrap();
+            let fresh = structured.is_none();
+            if let Some(binding) = structured {
+                inst.view = crate::session::View::Structured;
+                inst.acp_session_id = Some("acp".into());
+                inst.acp_store_binding = binding;
+            }
+            let files =
+                ["", ".example/", "work/", "recorded/"].map(|dir| format!("{dir}.example.json"));
+            for file in &files {
+                let _ = std::fs::remove_file(tmp.path().join(file));
+            }
+            let disclosed = inst.with_hook_agent(|this, agent| {
+                this.ensure_disclosed_host_hook_path(agent).unwrap();
+                this.install_agent_hooks(agent);
+                this.ensure_host_folder_trust(agent);
+                let config = this.launch_config(agent.unwrap());
+                host_hook_disclosure(&this.tool, agent.unwrap(), &config).trust_paths
+            });
+            let written: Vec<_> = files
+                .iter()
+                .filter(|file| tmp.path().join(file).exists())
+                .collect();
+            assert_eq!(written, [trust], "{dir} {export}");
+            if fresh {
+                assert_eq!(disclosed, [tmp.path().join(trust).to_string_lossy()]);
+            }
+        }
+        assert!(tmp.path().join("recorded/settings.json").exists());
     }
 
     /// #4159: an event can install both an identity extractor and a status
