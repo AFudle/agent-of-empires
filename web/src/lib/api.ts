@@ -2745,7 +2745,7 @@ export interface AgentInstallInfo {
     | "prebuilt"
     | null;
   sandboxed: boolean;
-  /** `<runtime> exec <container> npm install -g <pkg>` for a sandboxed npm adapter. */
+  /** The command `install-agent` runs in the container, for a sandboxed npm adapter. */
   container_install_command: string | null;
   /** How AoE supplies this Session's pinned adapter, whatever this dashboard may do; null for others. */
   managed_by: "managed" | "auto_install_off" | "prebuilt" | null;

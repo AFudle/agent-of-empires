@@ -239,7 +239,6 @@ pub async fn agent_install_info(
         Ok((binary, owner)) => (Some(binary), owner),
         Err(_) => (None, None),
     };
-    let plugin_owned = matches!(owner, Some(AdapterRef::Plugin(_)));
     let install = binary
         .as_deref()
         .and_then(|binary| NpmInstall::of(binary, owner.as_ref()));
@@ -263,7 +262,7 @@ pub async fn agent_install_info(
             .unwrap_or(&agent)
             .to_string(),
         install_command: match &install {
-            Some(install) if plugin_owned => Some(shell_words::join(install.argv())),
+            Some(install) if instance.is_sandboxed() => Some(shell_words::join(install.argv())),
             _ => binary
                 .as_deref()
                 .and_then(crate::acp::install_hints::install_hint_for)
@@ -556,12 +555,12 @@ package_dir = "adapter"
             c.sandbox.container_runtime = crate::session::config::ContainerRuntimeName::Podman
         })
         .unwrap();
-        let claude_npm = "npm install -g @agentclientprotocol/claude-agent-acp@latest";
-        let in_container = format!(
-            "podman exec aoe-sandbox-sandboxe sh -c {} sh claude-agent-acp {}",
+        let claude_npm = format!(
+            "sh -c {} sh claude-agent-acp {}",
             shell_words::quote(CONTAINER_INSTALL_SCRIPT),
             crate::acp::adapters::pinned_npm_spec("claude-agent-acp").unwrap()
         );
+        let in_container = format!("podman exec aoe-sandbox-sandboxe {claude_npm}");
         // Installs are off; the sandboxed session's container never ran, which wins, and aoe
         // installs its own copy of a pinned adapter for a host Session.
         for (id, agent, name, command, npm, sandboxed, container) in [
@@ -589,7 +588,7 @@ package_dir = "adapter"
                 "sandboxed",
                 "claude",
                 "Claude Code",
-                Some(claude_npm),
+                Some(claude_npm.as_str()),
                 true,
                 true,
                 Some(in_container.as_str()),
