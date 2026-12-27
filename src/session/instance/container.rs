@@ -27,8 +27,9 @@
 //!   already-running container attaches with it without consuming it, and forwards that
 //!   fresh resolution rather than an older row cache.
 //! - A come-up that has to mint again gates again, with the admission's agent and request
-//!   environment kept on the row ([`LaunchAdmission`]), before any destructive step unless it
-//!   replaces one gone stale during the image steps.
+//!   environment kept on the row ([`LaunchAdmission`]), before any destructive step. A
+//!   container this launch replaces is removed only after the image steps and that last gate,
+//!   except where its store has to move first.
 //! - A restart resolves the hook first, before the title and lifecycle locks and before it
 //!   stops or discards anything, wanting [`RESTART_RESOLUTION_MARGIN`] of life left. Under the
 //!   locks it re-checks strictly and runs no hook.
@@ -591,6 +592,8 @@ impl Instance {
             .transpose()?;
         self.warn_legacy_agent_config_mounts(profile_config);
         let mut transition_lock = self.container_transition_lock()?;
+        // The container to replace, by ID, and whether to force its removal.
+        let mut replaced: Option<(String, bool)> = None;
         // A container built for another agent mounts that agent's config.
         // Decide on the disk row and a resolved profile: a stale in-memory copy
         // or a defaulted config would remove a valid container. A failed reload
@@ -604,7 +607,7 @@ impl Instance {
                 tracing::info!(
                     target: "containers.runtime",
                     session = %self.id,
-                    "removing sandbox container built for another tool; it will be recreated"
+                    "sandbox container was built for another tool; it will be replaced"
                 );
                 if self.terminal_destination_preflight && container.is_running()? {
                     return Err(DestinationContainerDeferred.into());
@@ -612,8 +615,7 @@ impl Instance {
                 if acp_workspace_guard {
                     self.ensure_planned_mount_is_project(&launch_config)?;
                 }
-                checkpoint()?;
-                container.remove(true)?;
+                replaced = Some((container.id()?, true));
             } else if let Err(error) = reloaded {
                 tracing::warn!(
                     target: "session.store",
@@ -678,7 +680,7 @@ impl Instance {
             },
         );
 
-        if container.is_running()? {
+        if replaced.is_none() && container.is_running()? {
             if acp_workspace_guard {
                 self.ensure_container_mounts_project(&container)?;
             }
@@ -731,13 +733,12 @@ impl Instance {
             );
         }
 
-        if container.exists()? {
+        if replaced.is_none() && container.exists()? {
             if container.sandbox_store_generation_matches()? == Some(false) {
                 if acp_workspace_guard {
                     self.ensure_planned_mount_is_project(&launch_config)?;
                 }
-                checkpoint()?;
-                container.remove(false)?;
+                replaced = Some((container.id()?, false));
             } else {
                 // Restart of a stopped container is a come-up: refresh so a
                 // short-lived token is re-minted.
@@ -762,8 +763,7 @@ impl Instance {
                     if acp_workspace_guard {
                         self.ensure_config_mounts_project(&config)?;
                     }
-                    checkpoint()?;
-                    container.remove(false)?;
+                    replaced = Some((container.id()?, false));
                 } else {
                     if acp_workspace_guard {
                         self.ensure_container_mounts_project(&container)?;
@@ -834,6 +834,16 @@ impl Instance {
         // requested image again.
         if let Some(sandbox) = self.sandbox_info.as_mut() {
             sandbox.image = used_image;
+        }
+        // Only now, so a failed image step or a refusal above keeps the old container's files.
+        if let Some((id, force)) = replaced {
+            checkpoint()?;
+            // The hook ran without the launch locks.
+            anyhow::ensure!(
+                container.id()? == id,
+                "another launch replaced the sandbox container; try again"
+            );
+            container.remove(force)?;
         }
         // No earlier container is left to mount a trust record this launch cannot clear.
         container_config::discard_staged_declared_trust(
@@ -2942,15 +2952,17 @@ mod tests {
         let label_path = temp.path().join("tool-label");
         let removed_path = temp.path().join("removed");
         // A stopped container carrying the tool label read from `label_path`.
-        // Removal makes it absent; every other call fails, so the launch stops
+        // Removal makes it absent, images exist, and every other call fails, so the launch stops
         // before tmux.
         let script = format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\n\
+             if [ \"$1\" = image ]; then exit 0; fi\n\
              if [ \"$1\" = rm ]; then touch '{removed}'; exit 0; fi\n\
              if [ \"$1\" = container ] && [ \"$2\" = inspect ]; then\n\
              if [ -e '{removed}' ]; then echo 'Error: No such container: c' >&2; exit 1; fi\n\
              if [ \"$#\" -eq 3 ]; then echo '[{{\"Id\":\"fake\",\"State\":{{\"Running\":false}},\"Mounts\":[]}}]'; exit 0; fi\n\
              case \"$*\" in\n\
+             *.Id*) echo fake ;;\n\
              *agent-tool*) cat '{label}' ;;\n\
              *sandbox-store-generation*) echo 2 ;;\n\
              *State.Running*) echo false ;;\n\
@@ -3156,6 +3168,54 @@ mod tests {
                 instance.container_agent_identity().unwrap(),
                 "{tool}/{detect_as}"
             );
+        }
+    }
+
+    /// A replacement refused after the image steps leaves the old container, and its files.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_refused_replacement_keeps_the_old_container() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::session::test_support::isolate_app_dir_at(temp.path());
+        let bin = temp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        // A stopped container whose tool and store generation come from `labels`.
+        let script = r#"#!/bin/sh
+cd "${0%/*}"
+echo "$*" >> calls
+. ./labels
+case "$*" in
+    "image "*) ;;
+    *.Id*) echo old ;;
+    *agent-tool*) echo "$tool" ;;
+    *sandbox-store-generation*) echo "$generation" ;;
+    *State.Running*) echo false ;;
+    "container inspect "*) echo '[{"Id":"old","State":{"Running":false},"Mounts":[]}]' ;;
+    *) exit 1 ;;
+esac
+"#;
+        let docker = bin.join("docker");
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = crate::session::test_support::path_prepended(&bin);
+        let counter = counting_before_start_hook(temp.path(), "exit 1");
+
+        for labels in ["tool=claude generation=2", "tool=opencode generation=1"] {
+            std::fs::write(bin.join("labels"), labels).unwrap();
+            let _ = std::fs::remove_file(&counter);
+            let mut instance = sandboxed_instance("opencode");
+            instance.project_path = project.to_string_lossy().into_owned();
+            let error = instance.get_container_for_instance().err().unwrap();
+            let calls = std::fs::read_to_string(bin.join("calls")).unwrap();
+            assert_eq!(hook_runs(&counter), 1, "{labels}: {error:#}\n{calls}");
+            assert!(calls.contains("image inspect"), "{labels}: {calls}");
+            let removed = calls.lines().any(|call| call.starts_with("rm "));
+            assert!(!removed, "{labels}: {calls}");
         }
     }
 
