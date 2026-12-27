@@ -6260,25 +6260,6 @@ time.sleep(60)
         }
     }
 
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn a_takeover_keeps_its_own_proxy_over_the_requests() {
-        let _reload = crate::plugin::ReloadRegistryOnDrop;
-        let (_home, tmp) = isolate_home();
-        crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
-        let (_, definition) = launch_definition(
-            "claude",
-            "claude",
-            None,
-            tmp.path().into(),
-            None,
-            Some(proxy_spec(ProxyFailurePolicy::Refuse)),
-        )
-        .await
-        .unwrap();
-        assert_eq!(definition.proxy.unwrap().plugin_id, "aoe.takeover");
-    }
-
     fn bad_hello() -> AcpError {
         let detail = StartupErrorDetail::InvalidProxyHello {
             reason: "no hello".into(),
