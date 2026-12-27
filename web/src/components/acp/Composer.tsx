@@ -438,23 +438,26 @@ export function Composer(props: Props) {
   );
   useDraftPersistence(sessionId, client, composerText, readDraftText, taRef, cancelPendingSend, dictated);
   // Prefilled text joins what the user already typed. A remounted composer replays the primer, so once is enough.
-  const appendToDraft = useCallback(
-    (text: string) => {
+  const joinDraft = useCallback(
+    (text: string, place: "before" | "after") => {
       const current = draftTextRef.current;
-      if (!current.includes(text)) loadEdit(current ? `${current}\n\n${text}` : text);
+      if (current.includes(text)) return;
+      loadEdit((place === "before" ? [text, current] : [current, text]).filter(Boolean).join("\n\n"));
     },
     [draftTextRef, loadEdit],
   );
-  usePrimerPrefill(props.primerPrefill, appendToDraft);
+  // A handoff recap ends where the user's next request goes, so the draft follows it.
+  const prefillRecap = useCallback((recap: string) => joinDraft(recap, "before"), [joinDraft]);
+  usePrimerPrefill(props.primerPrefill, prefillRecap);
   useEffect(() => {
     const consume = () => {
       const text = consumeComposerPrefill(sessionId);
-      if (text !== null) appendToDraft(text);
+      if (text !== null) joinDraft(text, "after");
     };
     const unsubscribe = subscribeComposerPrefill(consume);
     consume();
     return unsubscribe;
-  }, [sessionId, appendToDraft]);
+  }, [sessionId, joinDraft]);
   useInitialFocus(isMobile, taRef);
   // Sidebar session selection focuses the composer even when already mounted.
   useFocusTerminalTarget("composer", taRef, props.active);
@@ -878,7 +881,7 @@ export function Composer(props: Props) {
         sessionId={sessionId}
         currentAgent={props.currentAgent}
         onClose={() => clearPendingSwitchAgent()}
-        onPrefill={appendToDraft}
+        onPrefill={prefillRecap}
         trigger="manual"
       />
       {phoneLayout && addSheetOpen && (

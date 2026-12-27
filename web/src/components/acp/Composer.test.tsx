@@ -1171,7 +1171,7 @@ describe("dictation", () => {
     expect(window.localStorage.getItem("acp:draft:sess")).toBe("I edited notes.txt.");
   });
 
-  it("appends a primer to dictated text and stores both, over another tab's draft", async () => {
+  it("puts dictated text after a handoff recap and stores both, over another tab's draft", async () => {
     vi.mocked(startRecorder).mockImplementation(async (_options, { onDraft }) => {
       onDraft("fix the work tree");
       return { levels: [], stop: () => null, cancel: () => {} };
@@ -1181,9 +1181,9 @@ describe("dictation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dictate" }));
     fireEvent.click(await screen.findByRole("button", { name: "Stop dictating" }));
     rerender(<Harness primerPrefill={{ id: "p", text: "Go on from here." }} />);
-    await waitFor(() => expect(textarea().value).toBe("fix the work tree\n\nGo on from here."));
+    await waitFor(() => expect(textarea().value).toBe("Go on from here.\n\nfix the work tree"));
     unmount();
-    expect(window.localStorage.getItem("acp:draft:sess")).toBe("fix the work tree\n\nGo on from here.");
+    expect(window.localStorage.getItem("acp:draft:sess")).toBe("Go on from here.\n\nfix the work tree");
   });
 
   it("Escape on its buttons brings the old text back, and a blocked box ends the recording with the draft kept", async () => {
