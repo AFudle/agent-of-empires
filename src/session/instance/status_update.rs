@@ -1190,6 +1190,16 @@ impl Instance {
         self.detect_pane_frame(profile, session, Some(capture), Some(pane), true)
     }
 
+    /// Whether a plugin's declared pane rules, not core's, read this Session's pane.
+    pub fn plugin_rules_read_pane(&self) -> bool {
+        let profile = &self.source_profile;
+        let alias = tmux::status_rules::effective_detect_as(profile, &self.tool, &self.detect_as);
+        let manifest_tool: &str = if alias.is_empty() { &self.tool } else { &alias };
+        let rules_tool = tmux::status_rules::detection_tool(profile, &self.tool, &self.detect_as);
+        tmux::DetectionPlan::for_instance(self, profile, &rules_tool, manifest_tool)
+            .is_some_and(|plan| plan.reads_plugin_rules())
+    }
+
     /// Whether the agent's own screen reads as idle by its manifest's rules, with no pane title
     /// or hook file (a predecessor launch can leave either behind) and not by the idle default.
     /// `None` when no manifest rule can read idle from the screen, or configured rules replace

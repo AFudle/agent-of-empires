@@ -4576,7 +4576,8 @@ impl std::error::Error for TerminalPromptBlocker {}
 
 /// Whether the visible screen, not its scrollback, shows the agent's input box. A first-run dialog
 /// is an error carrying its [`TerminalPromptBlocker`]; any other screen without
-/// a ready marker, such as a stale one that has since scrolled away, is `false`.
+/// a ready marker, such as a stale one that has since scrolled away, is `false`. When a plugin's
+/// rules read the pane, a marker still leaves the status read to pass.
 fn pane_accepts_automatic_input(
     instance: &Instance,
     tmux: &crate::tmux::Session,
@@ -4598,7 +4599,12 @@ fn pane_accepts_automatic_input(
         return Err(TerminalPromptBlocker::InputLineBusy.into());
     }
     let markers = instance.ready_markers();
-    if markers.is_empty() {
+    let lowered = screen.to_lowercase();
+    // Without a marker nothing says the box is drawn, so the caller's own wait stood in for it.
+    let ready = markers.is_empty() || markers.iter().any(|marker| lowered.contains(marker));
+    // A built-in agent is trusted on its marker alone; a plugin's rules and hook are read too.
+    let plugin_rules = instance.plugin_rules_read_pane();
+    if ready && (markers.is_empty() || plugin_rules) {
         // No marker says the box is drawn, but a status rule can still show the
         // agent parked on a question for a person: never type into that. A bundled
         // fallback without a pane detector cannot rule out a dialog either, so hold
@@ -4632,13 +4638,12 @@ fn pane_accepts_automatic_input(
             Some((None, crate::session::PANE_UNREADABLE_RULE)) => {
                 return Err(TerminalPromptBlocker::PaneUnreadable.into());
             }
+            // The rules never saw the pane, so a later pass reads it again.
+            Some((None, crate::session::CAPTURE_FAILED_RULE)) if plugin_rules => return Ok(false),
             _ => {}
         }
-        // No marker says the box is drawn, so the caller's own wait stood in for it.
-        return Ok(true);
     }
-    let screen = screen.to_lowercase();
-    Ok(markers.iter().any(|marker| screen.contains(marker)))
+    Ok(ready)
 }
 
 /// How long an agent without a ready marker gets to draw its input box before
@@ -8086,6 +8091,80 @@ command = "launch-helper"
 
         assert!(pane_text(&pane).contains("typed-launch-only"));
         assert!(pending_turn(&service, "sess-launch-only").await.is_none());
+    }
+
+    /// A ready marker does not hide a hook that holds input when a plugin's rules read the pane;
+    /// a built-in agent is trusted on its marker alone.
+    #[test]
+    #[serial_test::serial]
+    fn a_ready_marker_still_reads_a_plugins_rules_and_hook() {
+        if !crate::tmux::is_tmux_available() {
+            crate::test_require::skip_or_fail("tmux not available");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let _app_dir = crate::session::test_support::isolate_app_dir_at(temp.path());
+        let manifest: aoe_plugin_api::PluginManifest = toml::from_str(
+            r#"
+id = "acme.marked-panes"
+name = "Marked panes"
+version = "1.0.0"
+api_version = 39
+capabilities = ["session.integration"]
+[[agent_integrations]]
+tool = "marked-helper"
+command = "marked-helper"
+provider_versions = [">=1.0.0"]
+[agent_integrations.launch]
+ready_markers = ["shift+tab to cycle"]
+[agent_integrations.detection]
+mode = "native_or_pane"
+[[agent_integrations.detection.pane]]
+status = "waiting"
+contains = "proceed?"
+"#,
+        )
+        .unwrap();
+        let _registry =
+            crate::plugin::install_test_registry(vec![crate::plugin::registry::LoadedPlugin {
+                manifest,
+                enabled: true,
+                trust: aoe_plugin_api::TrustLevel::Community,
+                validation: crate::plugin::registry::ValidationState::Local,
+                source: None,
+                dir: None,
+                manifest_hash: String::new(),
+                granted: true,
+            }]);
+        // (hook, whether a plugin agent accepts input), `None` for a refusal.
+        let cases = [
+            (None, Some(true)),
+            (Some("idle"), Some(true)),
+            (Some("running"), Some(false)),
+            (Some("waiting"), None),
+        ];
+        for (tool, plugin_rules) in [("marked-helper", true), ("claude", false)] {
+            let mut inst = terminal_turn_instance(&format!("sess-{tool}"), tool, "unused");
+            inst.project_path = temp.path().to_string_lossy().to_string();
+            inst.tool = tool.into();
+            inst.command = tool.into();
+            assert_eq!(inst.plugin_rules_read_pane(), plugin_rules, "{tool}");
+            let script = "echo 'bypass permissions on (shift+tab to cycle)'; exec cat";
+            let pane = start_terminal_pane(&inst, script, false);
+            wait_for_pane(&pane, |screen| screen.contains("shift+tab"));
+            let tmux = crate::tmux::Session::from_name(pane.name());
+            let pane_id = crate::tmux::test_helpers::only_pane_id(pane.name());
+            for (hook, accepts) in cases {
+                if let Some(hook) = hook {
+                    let dir = crate::hooks::ensure_instance_dir_path(&inst.id).unwrap();
+                    std::fs::write(dir.join("status"), hook).unwrap();
+                }
+                let read = pane_accepts_automatic_input(&inst, &tmux, &pane_id).ok();
+                let expected = if plugin_rules { accepts } else { Some(true) };
+                assert_eq!(read, expected, "{tool} {hook:?}");
+            }
+            crate::hooks::cleanup_hook_status_dir(&inst.id);
+        }
     }
 
     /// A plugin launch stores its declared command, so the automatic-input probe
