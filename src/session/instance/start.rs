@@ -2341,6 +2341,14 @@ mod tests {
         relaunch: Relaunch,
         edit: impl Fn(&mut Instance),
     ) -> (StartOutcome, [Instance; 2], Vec<String>) {
+        let (outcome, rows, launches) = try_relaunch_unwritten(relaunch, edit);
+        (outcome.unwrap(), rows, launches)
+    }
+
+    fn try_relaunch_unwritten(
+        relaunch: Relaunch,
+        edit: impl Fn(&mut Instance),
+    ) -> (Result<StartOutcome>, [Instance; 2], Vec<String>) {
         use crate::session::test_support::install_login_shell_path_command;
         let (tool, sandboxed, lives) = (relaunch.tool, relaunch.sandboxed, relaunch.lives);
         let tmp = tempfile::tempdir().unwrap();
@@ -2374,8 +2382,7 @@ mod tests {
             row.restart_with_resume_policy(None, true, ResumeAttemptPolicy::Allow)
         } else {
             row.start_with_resume_fallback(None, true, ResumeAttemptPolicy::Allow)
-        }
-        .unwrap();
+        };
         row.stop_and_flush_poller();
         // A launch can settle before its pane has run the agent.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -2545,6 +2552,45 @@ mod tests {
         assert!(stored.agent_session_id.is_some());
         for row in [&row, &stored] {
             assert_eq!(row.resume_probe_failed_sid, None);
+        }
+    }
+
+    /// A retry that fails before it has a pane leaves the failed resume as the last word.
+    #[test]
+    #[serial_test::serial]
+    fn a_retry_that_creates_no_pane_keeps_the_failure_marker() {
+        crate::tmux::test_helpers::require_tmux!();
+        // Once the resume has its pane, a policy change refuses any further host launch.
+        let observer = std::cell::RefCell::new(None);
+        let (outcome, [row, stored], launches) = try_relaunch_unwritten(
+            Relaunch {
+                launches: 1,
+                ..RELAUNCH
+            },
+            |row| {
+                use super::test_support::{FinalizeObserver, FinalizePhase};
+                let require = |_: &Instance, phase| {
+                    if matches!(phase, FinalizePhase::After) {
+                        crate::session::config::update_config(|config| {
+                            config.sandbox.required = true;
+                        })
+                        .unwrap();
+                    }
+                };
+                *observer.borrow_mut() = Some(FinalizeObserver::install(row.id.clone(), require));
+            },
+        );
+
+        let error = outcome.unwrap_err();
+        assert!(
+            error.is::<crate::session::config::SandboxRequired>(),
+            "{error:#}"
+        );
+        let sid = stored.agent_session_id.clone().unwrap();
+        assert_eq!(launches, [format!("--resume {sid}")]);
+        assert_eq!(stored.status, Status::Error);
+        for row in [&row, &stored] {
+            assert_eq!(row.resume_probe_failed_sid.as_ref(), Some(&sid));
         }
     }
 

@@ -1072,7 +1072,14 @@ impl Instance {
                     Ok(()) => {
                         tracing::info!(target: "session.store", session = %self.id, sid,
                             "starting the unconfirmed conversation again under the same id");
-                        return Some(self.spawn_prepared_launch(size, storage, prepared));
+                        let spawned = self.spawn_prepared_launch(size, storage, prepared);
+                        if spawned
+                            .as_ref()
+                            .is_err_and(|failure| self.has_no_pane(failure))
+                        {
+                            self.restore_resume_probe_failure(storage, sid, &expected);
+                        }
+                        return Some(spawned);
                     }
                     Err(error) => Some(error),
                 }
@@ -1084,8 +1091,34 @@ impl Instance {
             tracing::warn!(target: "session.store", session = %self.id, sid,
                 error = %format_args!("{error:#}"), "could not prepare the same id again");
         }
-        self.adopt_conversation_state(expected);
+        self.adopt_conversation_state(expected.clone());
+        self.restore_resume_probe_failure(storage, sid, &expected);
         None
+    }
+
+    /// Whether a failed spawn certainly left no pane behind.
+    fn has_no_pane(&self, failure: &LaunchFailure) -> bool {
+        failure.born.is_none()
+            && !failure.error.is::<LaunchIndeterminateCause>()
+            && matches!(
+                crate::tmux::unique_agent_session_presence(&self.id),
+                Ok(crate::tmux::SessionExistence::Absent)
+            )
+    }
+
+    /// Mark `sid` failed again after a retry that never ran.
+    fn restore_resume_probe_failure(
+        &mut self,
+        storage: &dyn crate::session::SessionStore,
+        sid: &str,
+        expected: &ConversationState,
+    ) {
+        if let Err(error) =
+            self.mark_resume_probe_failed(storage, sid, self.lifecycle_generation, expected)
+        {
+            tracing::warn!(target: "session.store", session = %self.id, sid,
+                error = %format_args!("{error:#}"), "could not restore the resume failure marker");
+        }
     }
 
     /// Drops a spent fork parent, and returns a pending one whose child is absent.
