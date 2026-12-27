@@ -17,7 +17,7 @@ use crate::time::Timestamp;
 
 use crate::git::GitWorktree;
 use crate::session::worktree_edit::{
-    discard_sandbox_container_after_move, ensure_sandbox_container_released,
+    discard_sandbox_container_after_move, ensure_sandbox_container_released, WorktreeHold,
 };
 use crate::session::Instance;
 
@@ -28,6 +28,11 @@ use crate::session::Instance;
 /// means `git worktree move` stays a same-filesystem rename rather than a
 /// cross-device copy that git refuses.
 const TRASH_DIR_NAME: &str = ".aoe-trash";
+
+/// Why a sandbox container with the only copy keeps the worktree of a trashed session in place.
+const ONLY_COPY_IN_TRASH: &str = "moving it would delete the session's sandbox container, which may hold the only \
+     copy of the conversation. Deleting the session, emptying the trash or the end of its retention time deletes that \
+     copy. To keep it, first restore the session and start it; AoE then shows how to copy the conversation out";
 
 /// Where a trashed session's worktree is parked. `None` when `original` has no
 /// parent (a filesystem root), in which case relocation is skipped.
@@ -224,7 +229,11 @@ pub fn relocate_worktree_to_trash(inst: &mut Instance) -> RelocateOutcome {
     }
     if let Err(hold) = ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
         return RelocateOutcome::Failed {
-            reason: hold.to_string(),
+            reason: match hold {
+                WorktreeHold::Mounted => hold.to_string(),
+                // The refusal's own steps need a session outside the trash.
+                WorktreeHold::OnlyCopy(_) => ONLY_COPY_IN_TRASH.to_owned(),
+            },
         };
     }
 
@@ -443,10 +452,15 @@ pub fn restore_worktree_location(inst: &mut Instance) -> RestoreOutcome {
         inst.pre_trash_project_path = None;
         return RestoreOutcome::NoChange;
     }
-    if let Err(hold) = ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
-        return RestoreOutcome::Failed {
-            reason: hold.to_string(),
-        };
+    match ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
+        // It is stopped and was made for the original path, and only a restored session can
+        // get the conversation out.
+        Ok(()) | Err(WorktreeHold::OnlyCopy(_)) => {}
+        Err(hold @ WorktreeHold::Mounted) => {
+            return RestoreOutcome::Failed {
+                reason: hold.to_string(),
+            }
+        }
     }
     if original.exists() {
         return RestoreOutcome::Failed {
@@ -1295,6 +1309,42 @@ mod tests {
         assert_eq!(inst.project_path, original);
         assert!(inst.pre_trash_project_path.is_none());
         assert!(PathBuf::from(&original).exists());
+    }
+
+    /// Only a restored session can get the only copy out of its container.
+    #[test]
+    #[serial_test::serial]
+    fn a_kept_container_holds_the_worktree_but_never_the_restore() {
+        let home = tempfile::tempdir().unwrap();
+        let _app = crate::session::test_support::isolate_app_dir_at(home.path());
+        if !git_available() {
+            return;
+        }
+        let apple = crate::session::test_support::FakeAppleContainer::new(home.path());
+        let (_tmp, mut inst) = real_worktree_instance();
+        inst.sandbox_info = Some(
+            serde_json::from_value(serde_json::json!({
+                "enabled": true, "image": "fixture", "container_name": "fixture",
+            }))
+            .unwrap(),
+        );
+        inst.trash();
+        let moved = relocate_worktree_to_trash(&mut inst);
+        assert!(
+            matches!(moved, RelocateOutcome::Relocated { .. }),
+            "{moved:?}"
+        );
+        apple.create_old(&inst.id, false, false, &[]);
+        apple.forget_calls();
+
+        let back = restore_worktree_location(&mut inst);
+        assert!(matches!(back, RestoreOutcome::Restored { .. }), "{back:?}");
+        let RelocateOutcome::Failed { reason } = relocate_worktree_to_trash(&mut inst) else {
+            panic!("the container is gone or the worktree moved under it");
+        };
+        assert!(reason.contains("restore the session"), "{reason}");
+        assert!(!reason.contains("Recreate"), "{reason}");
+        assert!(apple.calls("delete").is_empty());
     }
 
     /// #3611: an orphaned managed worktree makes `git worktree move` fail with
