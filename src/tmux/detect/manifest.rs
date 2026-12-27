@@ -594,14 +594,20 @@ impl Rule {
 }
 
 impl Manifest {
-    /// Whether a rule other than a hook or the title can report idle from the screen.
+    /// Whether any rule or clause reads the pane title.
+    pub(super) fn reads_title(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| matches!(rule.region, Region::OscTitle) || rule.matcher.reads_title())
+    }
+
+    /// Whether a rule other than a hook or title rule can report idle from the screen.
     pub(super) fn screen_can_read_idle(&self) -> bool {
         self.rules.iter().any(|rule| {
             rule.state == Some(Status::Idle)
                 && !rule.skip_state_update
                 && !rule.reads_hook()
                 && !matches!(rule.region, Region::OscTitle)
-                && !rule.matcher.reads_title()
         })
     }
 

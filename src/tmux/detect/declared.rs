@@ -79,10 +79,13 @@ pub fn install(declarations: Vec<(String, String, AgentDetectionDeclaration)>) {
 }
 
 pub(super) fn compile(agent: &str, rules: &AgentDetectionDeclaration) -> anyhow::Result<Detector> {
-    Ok(Detector {
-        manifest: Manifest::declared(agent, rules.clone())?,
-        adapter: &adapter::PLAIN,
-    })
+    let manifest = Manifest::declared(agent, rules.clone())?;
+    let adapter = if manifest.reads_title() {
+        &adapter::TITLED
+    } else {
+        &adapter::PLAIN
+    };
+    Ok(Detector { manifest, adapter })
 }
 
 pub(super) fn detector(agent: &str) -> Option<&'static Detector> {
@@ -150,7 +153,7 @@ mod tests {
         )
         .unwrap();
         let titled = compile("titled-idle", &titled).unwrap();
-        assert!(!titled.screen_can_read_idle(), "it needs the title too");
+        assert!(titled.screen_can_read_idle(), "the probe reads the title");
         install(Vec::new());
         assert!(detector("declared-agent").is_none());
     }
@@ -258,6 +261,30 @@ mod tests {
         )]);
         assert_ne!(before, key("declared-cache"));
         install(Vec::new());
+    }
+
+    #[test]
+    fn only_title_reading_rules_key_on_the_title() {
+        for (clause, reads) in [
+            (
+                "not = [{ region = \"osc_title\", contains = \"busy\" }]",
+                true,
+            ),
+            ("", false),
+        ] {
+            let rules = toml::from_str(&format!(
+                "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"idle\"\n\
+                 contains = \"done\"\n{clause}\n"
+            ))
+            .unwrap();
+            let declared: &'static Detector = Box::leak(Box::new(compile("t", &rules).unwrap()));
+            let key = |title| {
+                declared.observation_key(&super::super::Observation::new(title, None, true))
+            };
+            assert_eq!(declared.capture_policy().fetch_missing_title, reads);
+            assert_eq!(key("a"), key("a"));
+            assert_eq!(key("a") != key("busy"), reads);
+        }
     }
 
     #[test]

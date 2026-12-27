@@ -1,5 +1,7 @@
 //! Static surface adapters for manifest evaluation.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::manifest::{Manifest, Rule};
 use super::region::{Evidence, Region, Rows, Screen};
 use super::Observation;
@@ -84,4 +86,21 @@ pub(super) static PLAIN: Adapter = Adapter {
         let screen = Screen::new(rows, observation.title, &[]);
         manifest.rule_matches(rule, &screen, observation.hook)
     },
+};
+
+/// [`PLAIN`] for declared rules that read the title, so a title change alone is evaluated.
+pub(super) static TITLED: Adapter = Adapter {
+    capture: CapturePolicy {
+        fetch_missing_title: true,
+        ..PLAIN.capture
+    },
+    evidence_names: PLAIN.evidence_names,
+    observation_token: |observation| {
+        let mut hasher = DefaultHasher::new();
+        observation.title.hash(&mut hasher);
+        Some(hasher.finish())
+    },
+    evaluate: PLAIN.evaluate,
+    #[cfg(test)]
+    rule_matches: PLAIN.rule_matches,
 };

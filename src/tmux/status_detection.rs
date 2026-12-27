@@ -174,7 +174,7 @@ impl<'a> DetectionPlan<'a> {
             .map(|detector| std::ptr::from_ref(detector) as usize)
     }
 
-    /// True when a manifest rule other than a hook or the title can read idle; a sandboxed resume
+    /// True when a manifest rule other than a hook or title rule can read idle; a sandboxed resume
     /// is watched until it does, so adding one changes that agent's resume timing.
     pub fn screen_can_read_idle(&self) -> bool {
         self.detector.is_some_and(Detector::screen_can_read_idle)
