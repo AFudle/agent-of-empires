@@ -378,7 +378,7 @@ impl PluginAdapter {
         expected_digest: &str,
     ) -> Result<(AdapterInputs, String), AdapterError> {
         let inputs = self.approved_inputs(expected_digest)?;
-        refuse_install_scripts(&inputs.package_lock, false, "linux", None)?;
+        refuse_install_scripts(&inputs.package_lock, false, &CONTAINER_PLATFORM)?;
         let package = format!("node_modules/{}", self.upstream_package);
         let lock: serde_json::Value =
             serde_json::from_slice(&inputs.package_lock).unwrap_or_default();
@@ -434,12 +434,11 @@ impl PluginAdapter {
 }
 
 /// `--ignore-scripts` would leave a package that needs its install script broken.
-/// Optional entries are skipped when the install omits them or npm skips them on `os`.
+/// Optional entries are skipped when the install omits them or npm skips them on `platform`.
 fn refuse_install_scripts(
     lock: &[u8],
     omit_optional: bool,
-    os: &str,
-    libc: Option<&str>,
+    platform: &NpmPlatform,
 ) -> Result<(), AdapterError> {
     let lock: serde_json::Value = serde_json::from_slice(lock).unwrap_or_default();
     match lock["packages"]
@@ -448,51 +447,71 @@ fn refuse_install_scripts(
         .flatten()
         .find(|(_, entry)| {
             entry["hasInstallScript"] == true
-                && !(entry["optional"] == true && (omit_optional || excluded_on(entry, os, libc)))
+                && !(entry["optional"] == true && (omit_optional || platform.excludes(entry)))
         }) {
         Some((key, _)) => Err(AdapterError::NeedsInstallScript(key.clone())),
         None => Ok(()),
     }
 }
 
-/// This host's npm `os` and `libc` names.
-fn host_platform() -> (&'static str, Option<&'static str>) {
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        "windows" => "win32",
-        other => other,
-    };
-    let libc = if cfg!(target_env = "musl") {
-        "musl"
-    } else {
-        "glibc"
-    };
-    (os, (os == "linux").then_some(libc))
+/// Where npm runs, by npm's names. An unknown field rules out no package.
+struct NpmPlatform {
+    os: &'static str,
+    cpu: Option<&'static str>,
+    libc: Option<&'static str>,
 }
 
-/// Whether the lock entry's `os`, `cpu` or `libc` fields rule out `os` on this host's CPU.
-/// An unknown `libc` rules out nothing.
-fn excluded_on(entry: &serde_json::Value, os: &str, libc: Option<&str>) -> bool {
-    let cpu = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        "x86" => "ia32",
-        other => other,
-    };
-    let excludes = |field: &str, host: &str| {
-        let names: Vec<&str> = entry[field]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|name| name.as_str())
-            .collect();
-        let allowed = names.iter().filter(|name| !name.starts_with('!'));
-        names
-            .iter()
-            .any(|name| name.strip_prefix('!') == Some(host))
-            || (allowed.clone().count() > 0 && !allowed.into_iter().any(|name| *name == host))
-    };
-    excludes("os", os) || excludes("cpu", cpu) || libc.is_some_and(|libc| excludes("libc", libc))
+/// A sandbox container, whose image can be for another CPU than the host's.
+const CONTAINER_PLATFORM: NpmPlatform = NpmPlatform {
+    os: "linux",
+    cpu: None,
+    libc: None,
+};
+
+impl NpmPlatform {
+    fn host() -> Self {
+        let os = match std::env::consts::OS {
+            "macos" => "darwin",
+            "windows" => "win32",
+            other => other,
+        };
+        let cpu = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            "x86" => "ia32",
+            other => other,
+        };
+        let libc = if cfg!(target_env = "musl") {
+            "musl"
+        } else {
+            "glibc"
+        };
+        Self {
+            os,
+            cpu: Some(cpu),
+            libc: (os == "linux").then_some(libc),
+        }
+    }
+
+    /// Whether the lock entry's `os`, `cpu` or `libc` fields rule this platform out.
+    fn excludes(&self, entry: &serde_json::Value) -> bool {
+        let excludes = |field: &str, host: &str| {
+            let names: Vec<&str> = entry[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str())
+                .collect();
+            let allowed = names.iter().filter(|name| !name.starts_with('!'));
+            names
+                .iter()
+                .any(|name| name.strip_prefix('!') == Some(host))
+                || (allowed.clone().count() > 0 && !allowed.into_iter().any(|name| *name == host))
+        };
+        excludes("os", self.os)
+            || self.cpu.is_some_and(|cpu| excludes("cpu", cpu))
+            || self.libc.is_some_and(|libc| excludes("libc", libc))
+    }
 }
 
 /// `$AOE_DATA_DIR/acp-worker/adapter-versions`, the parent of every adapter's
@@ -681,8 +700,7 @@ pub fn install_plugin(
     sweep_orphaned_plugin_adapters(app_dir);
     let inputs = adapter.approved_inputs(expected_digest)?;
     let omit_optional = adapter.agent_cli.is_some();
-    let (os, libc) = host_platform();
-    refuse_install_scripts(&inputs.package_lock, omit_optional, os, libc)?;
+    refuse_install_scripts(&inputs.package_lock, omit_optional, &NpmPlatform::host())?;
     let build = VersionBuild {
         binary: &adapter.binary,
         parent: adapter
@@ -1538,7 +1556,8 @@ mod tests {
             serde_json::json!({"packages": {"node_modules/cli": {"hasInstallScript": true, "optional": optional, "os": os}}})
                 .to_string()
         };
-        let (host, libc) = host_platform();
+        let platform = NpmPlatform::host();
+        let host = platform.os;
         let (excluding, matching) = (
             serde_json::json!([format!("!{host}")]),
             serde_json::json!([host]),
@@ -1573,8 +1592,19 @@ mod tests {
             ),
         ];
         for (label, lock, omit_optional, accepted) in cases {
-            let result = refuse_install_scripts(lock.as_bytes(), omit_optional, host, libc);
+            let result = refuse_install_scripts(lock.as_bytes(), omit_optional, &platform);
             assert_eq!(result.is_ok(), accepted, "{label}: {result:?}");
+        }
+        // A container's CPU is unknown, so only another OS excuses a script there.
+        for (field, name, accepted) in [
+            ("os", "darwin", true),
+            ("cpu", "x64", false),
+            ("cpu", "arm64", false),
+        ] {
+            let lock = serde_json::json!({"packages": {"node_modules/cli": {"hasInstallScript": true, "optional": true, field: [name]}}});
+            let result =
+                refuse_install_scripts(lock.to_string().as_bytes(), false, &CONTAINER_PLATFORM);
+            assert_eq!(result.is_ok(), accepted, "{name}: {result:?}");
         }
     }
 

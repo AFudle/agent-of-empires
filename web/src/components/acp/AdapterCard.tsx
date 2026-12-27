@@ -189,6 +189,7 @@ export function AdapterCard({
   // A refused Update, cleared by the next detail, which arrives once the started container runs the adapter again.
   const [containerDownFor, setContainerDownFor] = useState<IncompatibleAgentDetail | null>(null);
 
+  const refused = info?.install_refused ?? null;
   // aoe runs its own copy, so a saved detail's global npm command no longer applies.
   // Read separately from install_blocked, which a Read Only or CityHall dashboard fills instead.
   const managedBy = info?.managed_by ?? null;
@@ -196,13 +197,12 @@ export function AdapterCard({
   const hostCommand = managed ? null : (("install_command" in detail ? detail.install_command : null) ?? null);
   const manualCommand = sandboxed ? (info?.container_install_command ?? null) : hostCommand;
   // A sandboxed adapter npm can't install has no Daemon-built command; its hint runs in the container.
-  const refused = info?.install_refused ?? null;
   const containerHint = sandboxed && !manualCommand && !refused ? hostCommand : null;
   // Read-only and CityHall dashboards can neither install nor respawn.
   const observer = info?.install_blocked === "read_only" || info?.install_blocked === "cityhall";
   // A plugin's adapter reports auto_install false, but installs in a container from the plugin's lock.
   const installable =
-    "auto_install" in detail && (detail.auto_install || (info?.sandboxed === true && info.npm_installable));
+    !refused && "auto_install" in detail && (detail.auto_install || (info?.sandboxed === true && info.npm_installable));
   const webInstall = !observer && !managed && installable;
   const allowed = info?.install_allowed === true;
   // Only the Update steps wait on the container; manual and protocol steps keep their own.

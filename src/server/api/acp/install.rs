@@ -146,14 +146,15 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
 );
 
 /// `sh -c <this> sh <binary> <plugin>/<agent> <bin path>`, with `package.json` on the first line
-/// of stdin and `package-lock.json` after it. The previous install stays until npm succeeds, and
-/// an install that outlived its timeout shares no directory with a retry.
+/// of stdin and `package-lock.json` after it. The previous install stays until npm succeeds. The
+/// container's shell outlives a killed `exec`, so past the Daemon's timeout it publishes nothing.
 const CONTAINER_LOCK_INSTALL_SCRIPT: &str = concat!(
     container_prefix!(),
-    r#"t="$p/lib/aoe-plugin-adapters/$2"; set -e; mkdir -p "${t%/*}" "$p/bin"; "#,
+    r#"t="$p/lib/aoe-plugin-adapters/$2"; set -e; e=$(($(date +%s) + 170)); mkdir -p "${t%/*}" "$p/bin"; "#,
     r#"n=$(mktemp -d "$t.XXXXXX"); trap 'rm -rf "$n"' EXIT; chmod 755 "$n"; cd "$n"; "#,
     r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
     r#"npm ci --ignore-scripts --no-audit --no-fund; chmod +x "$3"; "#,
+    r#"[ "$(date +%s)" -lt "$e" ] || { echo "npm took too long" >&2; exit 1; }; "#,
     r#"cd /; rm -rf "$t"; mv "$n" "$t"; ln -sfn "$t/$3" "$p/bin/$1"; "#,
     r#"command -v "$1" >/dev/null || { echo "$p/bin is not on PATH" >&2; exit 1; }"#,
 );

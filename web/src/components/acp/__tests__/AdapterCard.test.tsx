@@ -453,6 +453,20 @@ describe("AdapterCard", () => {
         ["Update & restart", "Copy update command", "Check again", "Recreate container"],
       ],
       [
+        "refused plugin lock",
+        incompatible(),
+        info({
+          ...sandbox,
+          ...allowed,
+          install_command: null,
+          npm_installable: false,
+          container_install_command: null,
+          install_refused: "plugin `acme.zeta` must be approved again",
+        }),
+        title,
+        ["Check again", "Recreate container"],
+      ],
+      [
         "manual only",
         incompatible(false, OPENCODE),
         { ...opencode, ...sandbox, container_install_command: null },
