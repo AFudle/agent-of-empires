@@ -545,6 +545,24 @@ pub fn inherited_acp_base(tool: &str, agent_detect_as: &HashMap<String, String>)
     AgentRegistry::with_defaults().inherited_base(tool, agent_detect_as)
 }
 
+/// What [`AgentRegistry::with_snapshot`] reads from disk: where each plugin's ACP proxy resolves
+/// now. A cached merge holds only while this does.
+pub(crate) fn proxy_files(plugins: &crate::plugin::PluginRegistry) -> Vec<Option<String>> {
+    plugins
+        .all()
+        .iter()
+        .flat_map(|plugin| {
+            let integrations = plugin.manifest.agent_integrations.iter();
+            integrations
+                .filter_map(|entry| entry.acp.as_ref())
+                .map(|acp| {
+                    let dir = plugin.dir.as_deref()?;
+                    super::resolved_agent::resolve_beneath(dir, &acp.proxy.command).ok()
+                })
+        })
+        .collect()
+}
+
 /// Whether `agent` always runs in Yolo mode in `view`: a built-in that does, or a custom agent
 /// whose base does. A terminal session runs the `agent_detect_as` base CLI; a structured one
 /// runs the agent's own valid adapter when it has one, else the base's.

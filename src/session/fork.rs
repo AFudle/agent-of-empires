@@ -218,18 +218,20 @@ pub fn fork_follows_config(agent: &str) -> bool {
 fn with_merged_registry<R>(read: impl FnOnce(&crate::acp::AgentRegistry) -> R) -> R {
     type Merged = (
         Arc<crate::plugin::PluginRegistry>,
+        Vec<Option<String>>,
         crate::acp::AgentRegistry,
     );
-    // One merge per plugin reload, because the session list and the menus ask per row.
+    // The session list and the menus ask per row, so merge only when the merge's inputs change.
     static MERGED: Mutex<Option<Merged>> = Mutex::new(None);
     let plugins = crate::plugin::registry();
+    let proxies = crate::acp::agent_registry::proxy_files(&plugins);
     let mut merged = MERGED.lock().unwrap_or_else(PoisonError::into_inner);
-    if !matches!(&*merged, Some((of, _)) if Arc::ptr_eq(of, &plugins)) {
+    if !matches!(&*merged, Some((of, on, _)) if Arc::ptr_eq(of, &plugins) && *on == proxies) {
         *merged = None;
     }
-    let (_, registry) = merged.get_or_insert_with(|| {
+    let (_, _, registry) = merged.get_or_insert_with(|| {
         let registry = crate::acp::AgentRegistry::with_snapshot(&plugins);
-        (plugins, registry)
+        (plugins, proxies, registry)
     });
     read(registry)
 }
@@ -685,6 +687,35 @@ mod tests {
         // A second claim drops both takeovers, so the bundled adapter launches again.
         crate::session::test_support::install_acp_agent_plugin("aoe.rival", "claude");
         assert!(forks() && forks_elsewhere());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_proxy_file_change_moves_the_fork_answer_without_a_reload() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
+        // A `neutral_boot` takeover that cannot resolve leaves the bundled adapter in place.
+        let dir = crate::plugin::plugins_dir().unwrap().join("aoe.takeover");
+        let manifest = std::fs::read_to_string(dir.join("aoe-plugin.toml")).unwrap();
+        crate::session::test_support::install_agent_plugin(
+            "aoe.takeover",
+            &manifest.replace("\"refuse\"", "\"neutral_boot\""),
+        );
+        crate::session::config::update_config(|config| {
+            config
+                .session
+                .agent_acp_cmd
+                .insert("claude".into(), "my-claude --acp".into());
+        })
+        .unwrap();
+        let path = std::path::Path::new("/nonexistent");
+        let forks = || structured_fork_capable_in("default", path, "claude", None);
+        assert!(!forks());
+        std::fs::remove_file(dir.join("bin/proxy")).unwrap();
+        assert!(forks());
+        std::fs::write(dir.join("bin/proxy"), "").unwrap();
+        assert!(!forks());
     }
 
     /// An OMP fork reads the parent's transcript on the host, so a sandboxed
