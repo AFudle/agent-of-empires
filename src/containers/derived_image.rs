@@ -168,6 +168,18 @@ impl RuntimeBuilder<'_> {
         (!name.is_empty()).then_some(name)
     }
 
+    /// Podman's remote client, as on macOS, takes no `--cgroup-manager`.
+    fn is_local_podman(&self) -> bool {
+        if self.runtime.kind != RuntimeKind::Podman {
+            return false;
+        }
+        let base = self.runtime.base;
+        let mut cmd = base.command();
+        cmd.args(["info", "--format", "{{.Host.ServiceIsRemote}}"]);
+        base.probe_output_until_cancelled(&mut cmd, self.cancel)
+            .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"false")
+    }
+
     fn run_build(
         &self,
         tag: &str,
@@ -202,6 +214,10 @@ impl RuntimeBuilder<'_> {
             Err(error) => return Err(host_failure(error)),
         };
         let mut cmd = base.command();
+        // A rootless host without a systemd user session fails under Podman's default manager.
+        if self.is_local_podman() {
+            cmd.arg("--cgroup-manager=cgroupfs");
+        }
         cmd.args(["build", "-t", tag, "-"]).stdin(stdin);
         if let Some(builder) = self.context_builder() {
             cmd.env("BUILDX_BUILDER", builder);
