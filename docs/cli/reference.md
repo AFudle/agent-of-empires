@@ -1091,7 +1091,7 @@ Install an external plugin from a `gh:owner/repo[@ref]` slug or a local director
 
 ###### **Arguments:**
 
-* `<SOURCE>` — `gh:owner/repo` (latest release) or `gh:owner/repo@ref` (unverified) or a local directory path
+* `<SOURCE>` — `gh:owner/repo` (the release named above) or `gh:owner/repo@ref` (unverified) or a local directory path
 
 ###### **Options:**
 

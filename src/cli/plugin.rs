@@ -51,7 +51,7 @@ pub enum PluginCommands {
     /// `@ref` installs unverified, un-audited code. Community plugins run at
     /// your own risk.
     Install {
-        /// `gh:owner/repo` (latest release) or `gh:owner/repo@ref` (unverified)
+        /// `gh:owner/repo` (the release named above) or `gh:owner/repo@ref` (unverified)
         /// or a local directory path
         source: String,
         /// Grant all requested capabilities without prompting

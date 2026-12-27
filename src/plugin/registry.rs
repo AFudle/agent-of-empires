@@ -627,31 +627,19 @@ fn load_external_dirs(
         let dev = plugin_config.is_some_and(|p| p.dev);
         let validation = validation_for(featured, &id, &dir, source.as_deref(), dev);
 
-        let withdrawn = !matches!(validation, ValidationState::Dev)
-            && featured.is_revoked(&id, &manifest.version);
-        let skipped = withdrawn
+        let withdrawal = featured
+            .withdrawal(&id, &manifest.version, source.as_deref())
+            .filter(|_| !matches!(validation, ValidationState::Dev));
+        let skipped = withdrawal.is_some()
             || manifest.id.is_reserved_namespace()
                 && !matches!(validation, ValidationState::Featured | ValidationState::Dev);
         if skipped {
-            load_errors.push(if withdrawn {
-                // An update of a plugin installed at a ref fetches that ref again.
-                let fix = match source.as_deref().and_then(|s| s.split_once('@')) {
-                    _ if featured.get(&id).is_some_and(|e| e.versions.is_empty()) => {
-                        "no pinned release replaces it yet".to_string()
-                    }
-                    Some((slug, _)) => format!("run `aoe plugin uninstall {id}`, then `aoe plugin install {slug}`, to get a pinned release"),
-                    None => format!("run `aoe plugin update {id}` to get a pinned release"),
-                };
-                format!(
-                    "plugin {id:?} {} was withdrawn and is no longer loaded; {fix}",
-                    manifest.version
-                )
-            } else {
+            load_errors.push(withdrawal.unwrap_or_else(|| {
                 format!(
                     "plugin {id:?} at {} uses a reserved namespace and was skipped",
                     dir.display()
                 )
-            });
+            }));
         }
 
         let manifest_hash = PluginManifest::hash_bytes(&bytes);

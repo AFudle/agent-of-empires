@@ -125,6 +125,11 @@ async fn github_available(
     let Some(current_commit) = locked.resolved_commit.clone() else {
         return Err("lockfile has no resolved commit".to_string());
     };
+    let index = FeaturedIndex::load().map_err(|e| format!("{e:#}"))?;
+    let withdrawal = index.withdrawal(&target.id, &locked.version, Some(&target.source));
+    if let (Some(_), Some(withdrawal)) = (reference, &withdrawal) {
+        return Err(withdrawal.clone());
+    }
     // The manifest version is authoritative, so a release tag only serves as
     // the ref to fetch; never decode it as a version.
     let target_ref = match reference {
@@ -173,8 +178,7 @@ async fn github_available(
             &version,
             &locked.version,
             !reported_commit.eq_ignore_ascii_case(&current_commit),
-        ) || FeaturedIndex::load()
-            .is_ok_and(|index| index.is_revoked(&target.id, &locked.version)))
+        ) || withdrawal.is_some())
         .then_some(version)),
     }
 }

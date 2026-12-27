@@ -100,7 +100,9 @@ impl FeaturedIndex {
                 tracing::warn!(target: "plugin.install", plugin = %id, source = %listed.source, "the signed featured list names another repository; ignoring its entry");
                 continue;
             }
-            entry.versions.extend(listed.versions);
+            for (version, tree_hash) in listed.versions {
+                entry.versions.entry(version).or_insert(tree_hash);
+            }
             entry.revoked.extend(listed.revoked);
             entry.versions.retain(|v, _| !entry.revoked.contains(v));
         }
@@ -161,6 +163,22 @@ impl FeaturedIndex {
 
     pub fn is_revoked(&self, id: &str, version: &str) -> bool {
         self.get(id).is_some_and(|e| e.revoked.contains(version))
+    }
+
+    /// What to tell the user of an installed version that was withdrawn.
+    pub fn withdrawal(&self, id: &str, version: &str, source: Option<&str>) -> Option<String> {
+        let entry = self.get(id).filter(|e| e.revoked.contains(version))?;
+        // An update of a plugin installed at a ref fetches that ref again.
+        let fix = match source.and_then(|s| s.split_once('@')) {
+            _ if entry.versions.is_empty() => "no pinned release replaces it yet".to_string(),
+            Some((slug, _)) => format!(
+                "run `aoe plugin uninstall {id}`, then `aoe plugin install {slug}`, to get a pinned release"
+            ),
+            None => format!("run `aoe plugin update {id}` to get a pinned release"),
+        };
+        Some(format!(
+            "plugin {id:?} {version} was withdrawn and is no longer loaded; {fix}"
+        ))
     }
 
     pub fn is_featured_source(&self, slug: &str) -> bool {
@@ -259,7 +277,7 @@ versions = { "1.0.0" = "sha256:c" }
         index.merge(
             serde_json::from_str(
                 r#"{"serial": 1, "plugins": {
-                    "a.board": {"source": "gh:Acme/Board", "versions": {"1.11.0": "sha256:d"}, "revoked": ["1.10.0"]},
+                    "a.board": {"source": "gh:Acme/Board", "versions": {"1.9.0": "sha256:x", "1.11.0": "sha256:d"}, "revoked": ["1.10.0"]},
                     "a.moved": {"source": "gh:evil/moved", "versions": {"2.0.0": "sha256:e"}, "revoked": ["1.0.0"]},
                     "a.new": {"source": "gh:acme/new", "versions": {"1.0.0": "sha256:f"}}
                 }}"#,
@@ -270,6 +288,7 @@ versions = { "1.0.0" = "sha256:c" }
         let board = index.get("a.board").unwrap();
         assert_eq!(board.newest_first(), ["1.11.0", "1.9.0"]);
         assert!(!board.verifies("sha256:b"), "a built-in pin can be revoked");
+        assert!(!board.verifies("sha256:x"), "a built-in hash is kept");
         assert!(index.is_revoked("a.board", "1.10.0"));
         assert_eq!(index.get("a.moved").unwrap().newest_first(), ["1.0.0"]);
         assert!(index.get("a.new").is_none());
@@ -328,7 +347,10 @@ versions = { "1.0.0" = "sha256:c" }
         for (id, source) in expected {
             let entry = index.get(id).unwrap_or_else(|| panic!("{id} is listed"));
             assert_eq!(entry.source, source, "{id} names its own repository");
-            assert!(!entry.versions.is_empty(), "{id} has no vetted release");
+            assert!(
+                !(entry.versions.is_empty() && entry.revoked.is_empty()),
+                "{id} never had a vetted release"
+            );
             assert!(
                 entry.versions.values().all(|v| v.starts_with("sha256:")),
                 "{id} has a non-sha256 version value"
