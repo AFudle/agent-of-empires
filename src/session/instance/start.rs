@@ -2272,6 +2272,23 @@ mod tests {
         );
     }
 
+    /// Make the fake Apple Container runtime at `root` run the agent on the host.
+    fn run_container_agent_on_host(root: &std::path::Path) {
+        let shim = root.join("bin/container");
+        let script = std::fs::read_to_string(&shim)
+            .unwrap()
+            .replace("[{", "[{\"status\":\"running\",")
+            .replace(
+                "\"mounts\":[]",
+                "\"mounts\":[],\"labels\":{\"com.agent-of-empires.sandbox-store-generation\":\"2\"}",
+            )
+            .replace(
+                "case \"$last\" in\n",
+                "case \"$last\" in\n  *--resume*|*--session-id*) exec sh -c \"$(echo \"$last\" | sed s,/workspace/project,/,)\" ;;\n",
+            );
+        std::fs::write(&shim, script).unwrap();
+    }
+
     /// Run `relaunch` after `edit` of the stored row. Returns the outcome, both copies of the row,
     /// and each launch's arguments.
     fn relaunch_unwritten(
@@ -2279,17 +2296,10 @@ mod tests {
         edit: impl Fn(&mut Instance),
     ) -> (StartOutcome, [Instance; 2], Vec<String>) {
         use crate::session::test_support::install_login_shell_path_command;
-        let Relaunch {
-            plugin,
-            tool,
-            manifest,
-            sandboxed,
-            restart,
-            lives,
-        } = relaunch;
+        let (tool, sandboxed, lives) = (relaunch.tool, relaunch.sandboxed, relaunch.lives);
         let tmp = tempfile::tempdir().unwrap();
-        let (_guards, id) = preassigned_row(tmp.path(), plugin, tool, sandboxed);
-        rewrite_manifest(plugin, manifest);
+        let (_guards, id) = preassigned_row(tmp.path(), relaunch.plugin, tool, sandboxed);
+        rewrite_manifest(relaunch.plugin, relaunch.manifest);
         crate::session::config::update_config(|config| config.systemd.enabled = false).unwrap();
         let log = tmp.path().join("launches");
         let _agent = install_login_shell_path_command(
@@ -2301,19 +2311,7 @@ mod tests {
             ),
         );
         if sandboxed {
-            let shim = tmp.path().join("bin/container");
-            let script = std::fs::read_to_string(&shim)
-                .unwrap()
-                .replace("[{", "[{\"status\":\"running\",")
-                .replace(
-                    "\"mounts\":[]",
-                    "\"mounts\":[],\"labels\":{\"com.agent-of-empires.sandbox-store-generation\":\"2\"}",
-                )
-                .replace(
-                    "case \"$last\" in\n",
-                    "case \"$last\" in\n  *--resume*|*--session-id*) exec sh -c \"$(echo \"$last\" | sed s,/workspace/project,/,)\" ;;\n",
-                );
-            std::fs::write(&shim, script).unwrap();
+            run_container_agent_on_host(tmp.path());
         }
         let (_, mut row) = publish_start(&id, sandboxed);
         let storage = crate::session::Storage::new_unwatched("default").unwrap();
@@ -2326,7 +2324,7 @@ mod tests {
         let _pane = crate::tmux::test_helpers::TmuxTestSession::from_name(
             row.tmux_session().unwrap().name(),
         );
-        let outcome = if restart {
+        let outcome = if relaunch.restart {
             row.restart_with_resume_policy(None, true, ResumeAttemptPolicy::Allow)
         } else {
             row.start_with_resume_fallback(None, true, ResumeAttemptPolicy::Allow)
@@ -2334,12 +2332,9 @@ mod tests {
         .unwrap();
         row.stop_and_flush_poller();
         let launches = std::fs::read_to_string(&log).unwrap_or_default();
+        let launches = launches.lines().map(str::to_owned).collect();
         let stored = storage.load().unwrap().remove(0);
-        (
-            outcome,
-            [row, stored],
-            launches.lines().map(str::to_owned).collect(),
-        )
+        (outcome, [row, stored], launches)
     }
 
     /// The agent never wrote the minted id, so resuming it fails; the same restart starts it once
@@ -2601,17 +2596,12 @@ mod tests {
                 edit,
             );
             assert_eq!(launches.len(), count, "{case}: {launches:?}");
-            let sid = stored.agent_session_id.clone().unwrap();
-            if count == 2 {
-                assert_eq!(outcome, StartOutcome::Fresh, "{case}");
-            } else {
-                assert_eq!(
-                    outcome,
-                    StartOutcome::ResumeFailed { sid: sid.clone() },
-                    "{case}"
-                );
-                assert_eq!(stored.resume_probe_failed_sid, Some(sid), "{case}");
-            }
+            let failed = (count == 1).then(|| stored.agent_session_id.clone().unwrap());
+            assert_eq!(stored.resume_probe_failed_sid, failed, "{case}");
+            let expected = failed.map_or(StartOutcome::Fresh, |sid| StartOutcome::ResumeFailed {
+                sid,
+            });
+            assert_eq!(outcome, expected, "{case}");
         }
     }
 
