@@ -231,7 +231,11 @@ pub fn structured_fork_capable_with(
         }
         if !session.agent_acp_cmd.contains_key(resolved) {
             let base = registry.inherited_base(resolved, &session.agent_detect_as);
-            return structured_fork_capable(base.as_deref().unwrap_or(resolved), None);
+            // The base may be a takeover's own id or alias, so judge the tool its row serves.
+            let served = base
+                .as_deref()
+                .and_then(|base| registry.resolved(base)?.paired_tool.as_deref());
+            return structured_fork_capable(served.unwrap_or(resolved), None);
         }
     }
     session
@@ -653,6 +657,25 @@ mod tests {
         let forks_elsewhere =
             || structured_fork_profile_compatible("claude", None, "default", "other");
         assert!(forks() && forks_elsewhere());
+        // Reached through its own alias, the takeover still launches the same adapter.
+        let manifest = crate::plugin::plugins_dir()
+            .unwrap()
+            .join("aoe.takeover/aoe-plugin.toml");
+        let aliased = std::fs::read_to_string(manifest)
+            .unwrap()
+            .replace("display_name", "aliases = [\"claude-alias\"]\ndisplay_name");
+        crate::session::test_support::install_agent_plugin("aoe.takeover", &aliased);
+        crate::session::config::update_config(|config| {
+            config
+                .session
+                .agent_detect_as
+                .insert("claude".into(), "claude-alias".into());
+        })
+        .unwrap();
+        assert!(crate::acp::AgentRegistry::with_defaults()
+            .builtin_row("claude")
+            .is_none());
+        assert!(forks());
         crate::session::config::update_config(|config| {
             config
                 .session
