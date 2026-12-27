@@ -2152,14 +2152,27 @@ fn tailscale_funnel_cap_sync_with(
     if cancel.is_cancelled() {
         return FunnelCapability::TimedOut;
     }
-    let out = crate::process::run_owned_process_group(
-        std::process::Command::new(program)
-            .args(["status", "--json"])
-            .stdin(std::process::Stdio::null()),
-        timeout,
-        cancel,
-    );
-    let out = match out {
+    use std::io::{Read, Seek};
+    let out = (|| -> std::io::Result<_> {
+        let mut stdout = tempfile::tempfile()?;
+        let Some(status) = crate::process::run_status_with_timeout_process_group(
+            std::process::Command::new(program)
+                .args(["status", "--json"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::from(stdout.try_clone()?))
+                .stderr(std::process::Stdio::null()),
+            timeout,
+            Some(cancel),
+        )?
+        else {
+            return Ok(None);
+        };
+        stdout.rewind()?;
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes)?;
+        Ok(Some((status, bytes)))
+    })();
+    let (status, stdout) = match out {
         Ok(Some(out)) => out,
         Ok(None) => {
             debug!(target: "serve.tunnel", "tailscale_funnel_cap_sync: timed out or cancelled");
@@ -2170,15 +2183,15 @@ fn tailscale_funnel_cap_sync_with(
             return FunnelCapability::NotEnabled;
         }
     };
-    if !out.status.success() {
+    if !status.success() {
         debug!(
             target: "serve.tunnel",
-            exit = ?out.status.code(),
+            exit = ?status.code(),
             "tailscale_funnel_cap_sync: tailscale status --json non-zero"
         );
         return FunnelCapability::NotEnabled;
     }
-    let Ok(parsed): Result<serde_json::Value, _> = serde_json::from_slice(&out.stdout) else {
+    let Ok(parsed): Result<serde_json::Value, _> = serde_json::from_slice(&stdout) else {
         debug!(target: "serve.tunnel", "tailscale_funnel_cap_sync: JSON parse failed");
         return FunnelCapability::NotEnabled;
     };

@@ -219,27 +219,44 @@ pub(super) fn run_tailscale_funnel_off(
     https_port: u16,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<(), String> {
-    let output = crate::process::run_owned_process_group(
+    use std::io::{Read, Seek};
+    let mut stderr =
+        tempfile::tempfile().map_err(|e| format!("could not prepare Funnel diagnostics: {e}"))?;
+    let capture = stderr
+        .try_clone()
+        .map_err(|e| format!("could not capture Funnel diagnostics: {e}"))?;
+    let status = crate::process::run_status_with_timeout_process_group(
         Command::new("tailscale")
             .args(crate::server::tunnel::funnel_off_args(https_port))
-            .stdin(Stdio::null()),
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(capture)),
         std::time::Duration::from_secs(3),
-        cancel,
+        Some(cancel),
     )
     .map_err(|e| format!("could not complete tailscale funnel off: {e}; Funnel state may have changed"))?
     .ok_or_else(|| {
         "turning Funnel off timed out; Funnel state may have changed. Inspect `tailscale funnel status` before retrying."
             .to_owned()
     })?;
-    if output.status.success() {
+    if status.success() {
         return Ok(());
     }
-    let diagnostic = &output.stderr[..output.stderr.len().min(8192)];
-    let stderr = String::from_utf8_lossy(diagnostic).trim().to_string();
+    stderr.rewind().map_err(|e| {
+        format!("could not read Funnel diagnostics: {e}; Funnel state may have changed")
+    })?;
+    let mut diagnostic = Vec::new();
+    stderr
+        .take(8192)
+        .read_to_end(&mut diagnostic)
+        .map_err(|e| {
+            format!("could not read Funnel diagnostics: {e}; Funnel state may have changed")
+        })?;
+    let stderr = String::from_utf8_lossy(&diagnostic).trim().to_string();
     Err(if stderr.is_empty() {
         format!(
             "exited with status {:?}; Funnel state may have changed",
-            output.status.code()
+            status.code()
         )
     } else {
         format!("{stderr}; Funnel state may have changed")

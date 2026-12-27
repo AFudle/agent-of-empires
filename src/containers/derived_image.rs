@@ -192,11 +192,10 @@ impl RuntimeBuilder<'_> {
             cmd.env("BUILDX_BUILDER", builder);
         }
         tracing::info!(target: "containers.image", runtime = %base.name, %tag, "building sandbox image layers");
-        let output = match crate::process::run_until_cancelled_process_group_keeping_tail(
+        let output = match crate::process::run_until_cancelled_process_group(
             &mut cmd,
             BUILD_TIMEOUT,
             self.cancel,
-            None,
         ) {
             Ok(output) => output,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
