@@ -143,21 +143,30 @@ pub(crate) fn iter_hook_targets() -> Vec<HookTarget> {
                         if binding.filesystem != "host" {
                             continue;
                         }
-                        crate::session::capture::store::with_active_definition(
-                            &binding.agent,
-                            |agent| {
-                                for root in
-                                    binding.stores.iter().filter(|_| agent.hooks_follow_store())
-                                {
-                                    push_relocated_target(
-                                        &mut targets,
-                                        agent,
-                                        root.clone(),
-                                        &crate::session::config::Config::default(),
-                                    );
-                                }
-                            },
-                        );
+                        let mut push = |agent: &crate::agents::AgentDef| {
+                            for root in binding.stores.iter().filter(|_| agent.hooks_follow_store())
+                            {
+                                push_relocated_target(
+                                    &mut targets,
+                                    agent,
+                                    root.clone(),
+                                    &crate::session::config::Config::default(),
+                                );
+                            }
+                        };
+                        // A takeover may declare another file than the built-in, and either
+                        // may have written its hooks into this store.
+                        let agent = crate::session::capture::store::native_name(&binding.agent);
+                        if let Some(declared) = crate::plugin::agent_integration::declared_agent(
+                            crate::plugin::registry(),
+                            agent,
+                            std::iter::empty(),
+                        ) {
+                            declared.with_definition(|definition| push(definition));
+                        }
+                        if let Some(definition) = crate::agents::native_definition(agent) {
+                            push(definition);
+                        }
                     }
                 }
             }
@@ -671,6 +680,57 @@ mod tests {
             relocated_kind(),
             Some(HookTargetKind::JsonNamedGroups)
         ));
+    }
+
+    /// A launch under the takeover writes its declared file, one under the bundled fallback
+    /// writes `settings.json`, and both may have run on the same recorded store.
+    #[test]
+    #[serial_test::serial(shell_env)]
+    fn a_takeovers_own_hooks_file_is_found_in_a_recorded_store() {
+        let app = TempDir::new().unwrap();
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _app = crate::session::test_support::isolate_app_dir_at(app.path());
+        let _env = EnvGuard::unset(&["CLAUDE_CONFIG_DIR"]);
+        crate::session::test_support::install_agent_plugin(
+            "aoe.claude",
+            "id = \"aoe.claude\"\nname = \"Claude\"\nversion = \"2.0.0\"\n\
+             api_version = 75\n[[agent_integrations]]\ntool = \"claude\"\n\
+             command = \"claude-next\"\n\
+             [agent_integrations.launch.container_env]\nCLAUDE_CONFIG_DIR = \"/root/.claude\"\n\
+             [agent_integrations.store]\nconfig_dir_env = \"CLAUDE_CONFIG_DIR\"\n\
+             default_dir = \".claude\"\n\
+             [agent_integrations.hooks]\nsettings_rel_path = \".claude/settings.local.json\"\n\
+             config_dir_env_var = \"CLAUDE_CONFIG_DIR\"\nformat = \"json_settings\"\n\
+             [[agent_integrations.hooks.events]]\nevent = \"Stop\"\nstatus = \"idle\"\n",
+        );
+        let recorded = app.path().join("recorded");
+        let mut instance = crate::session::Instance::new("recorded", "/tmp/x");
+        instance.tool = "claude".into();
+        instance.agent_session_binding = Some(
+            serde_json::from_value(serde_json::json!({
+                "session_id": "sid", "provenance": "observed",
+                "execution": {
+                    "agent": "claude", "stores": [recorded], "configuration": [],
+                    "cwd": "/tmp/x", "cwd_filesystem": "host", "filesystem": "host",
+                },
+            }))
+            .unwrap(),
+        );
+        crate::session::get_profile_dir("takeover").unwrap();
+        crate::session::Storage::new_unwatched("takeover")
+            .unwrap()
+            .update(|rows, _| {
+                rows.push(instance);
+                Ok(())
+            })
+            .unwrap();
+        let targets = iter_hook_targets();
+        for file in ["settings.local.json", "settings.json"] {
+            assert!(
+                targets.iter().any(|t| t.path == recorded.join(file)),
+                "{file}"
+            );
+        }
     }
 
     #[cfg(unix)]

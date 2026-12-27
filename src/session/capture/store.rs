@@ -12,27 +12,19 @@ pub fn native_name(agent: &str) -> &str {
         .unwrap_or(agent)
 }
 
-/// Runs `f` on the definition behind `agent`: core's own, else the active plugin
-/// declaration for that tool.
-pub fn with_active_definition<R>(
-    agent: &str,
-    f: impl FnOnce(&crate::agents::AgentDef) -> R,
-) -> Option<R> {
+/// The store `agent` declares: core's own, which a takeover must equal, else the active
+/// plugin declaration's.
+pub fn declared_store(agent: &str) -> Option<AgentStoreDeclaration> {
     let native = native_name(agent);
     if let Some(definition) = crate::agents::native_definition(native) {
-        return Some(f(definition));
+        return definition.native_store.cloned();
     }
     crate::plugin::agent_integration::declared_agent(
         crate::plugin::registry(),
         native,
         std::iter::empty(),
     )?
-    .with_definition(f)
-}
-
-/// The store `agent` declares.
-pub fn declared_store(agent: &str) -> Option<AgentStoreDeclaration> {
-    with_active_definition(agent, |definition| definition.native_store.cloned()).flatten()
+    .with_definition(|definition| definition.native_store.cloned())?
 }
 
 /// The identity a store path is compared by: symlinks resolved, a missing
