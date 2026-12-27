@@ -6,7 +6,6 @@ mod adapter;
 mod declared;
 mod input_line;
 mod manifest;
-mod omp;
 mod region;
 
 use std::collections::HashMap;
@@ -16,7 +15,7 @@ use aoe_plugin_api::agent_integration::AgentDetectionDeclaration;
 
 use crate::session::Status;
 use adapter::Adapter;
-pub use adapter::{CapturePolicy, CaptureScope};
+pub use adapter::CapturePolicy;
 pub use input_line::{InputLine, InputLineWait};
 pub use manifest::HookObservation;
 use manifest::Manifest;
@@ -71,7 +70,6 @@ const MANIFEST_SOURCES: &[(&str, &str, &Adapter)] = &[
         include_str!("manifests/codex.toml"),
         &adapter::PLAIN,
     ),
-    ("omp", include_str!("manifests/omp.toml"), &omp::ADAPTER),
 ];
 
 /// What one capture says about a session.
@@ -104,27 +102,21 @@ impl Detection<'_> {
 pub struct Observation<'a> {
     title: &'a str,
     hook: Option<HookObservation>,
-    live_owned: bool,
     title_unknown: bool,
 }
 
 impl<'a> Observation<'a> {
-    pub fn new(title: &'a str, hook: Option<HookObservation>, live_owned: bool) -> Self {
+    pub fn new(title: &'a str, hook: Option<HookObservation>) -> Self {
         Self {
             title,
             hook,
-            live_owned,
             title_unknown: false,
         }
     }
 
     /// [`Self::new`] for a title that may not have been read.
-    pub fn with_title_read(
-        title: Option<&'a str>,
-        hook: Option<HookObservation>,
-        live_owned: bool,
-    ) -> Self {
-        let observation = Self::new(title.unwrap_or_default(), hook, live_owned);
+    pub fn with_title_read(title: Option<&'a str>, hook: Option<HookObservation>) -> Self {
+        let observation = Self::new(title.unwrap_or_default(), hook);
         match title {
             Some(_) => observation,
             None => observation.without_title(),
@@ -245,6 +237,12 @@ pub fn install_declared_pane_rules(declarations: Vec<(String, String, AgentDetec
     declared::install(declarations);
 }
 
+/// The declared pane rules currently installed, for tests that restore them.
+#[cfg(test)]
+pub fn declared_pane_rules() -> Vec<(String, String, AgentDetectionDeclaration)> {
+    declared::snapshot()
+}
+
 /// Detection from an agent's declared pane rules alone, `None` when it declares
 /// none, so a caller can keep its own detector for every other agent. With `owner`, only
 /// the rules that plugin declared count.
@@ -257,7 +255,7 @@ pub fn declared_detection<'a>(
         Some(plugin) => declared::detector_of(agent, plugin)?,
         None => declared::detector(agent)?,
     };
-    let observation = Observation::new("", None, true).without_title();
+    let observation = Observation::new("", None).without_title();
     Some(detector.detect(screen, &observation))
 }
 
@@ -383,7 +381,7 @@ pub(crate) fn rule_matches(
     hook: Option<HookObservation>,
 ) -> bool {
     let detector = detector(agent).expect("agent has a manifest");
-    let observation = Observation::new(osc_title, hook, true);
+    let observation = Observation::new(osc_title, hook);
     (detector.adapter.rule_matches)(&detector.manifest, rule_id, Rows::new(screen), &observation)
 }
 
@@ -399,6 +397,7 @@ pub(crate) fn rule_max_age(agent: &str, rule_id: &str) -> Option<std::time::Dura
 
 #[cfg(test)]
 mod tests {
+    use super::adapter::CaptureScope;
     use super::*;
 
     #[test]
@@ -424,7 +423,7 @@ region = "prompt_box_body"
 contains = ["draft"]
 "#;
         let winner = |pane: &str| {
-            detect_with_manifest_source(source, pane, &Observation::new("", None, true))
+            detect_with_manifest_source(source, pane, &Observation::new("", None))
                 .expect("manifest compiles")
                 .detection
                 .map(|d| d.rule)
@@ -547,7 +546,7 @@ contains = ["viewer"]
             ("first error\nother error", Some(Status::Error), None),
             ("first error\nviewer", None, None),
         ] {
-            let detection = DETECTOR.detect(pane, &Observation::new("", None, true));
+            let detection = DETECTOR.detect(pane, &Observation::new("", None));
             assert_eq!(detection.status, status, "{pane}");
             assert_eq!(detection.diagnostic, diagnostic, "{pane}");
         }

@@ -149,7 +149,7 @@ fn detect(args: &DetectArgs) -> Result<bool> {
             Ok(crate::tmux::detect::HookObservation { status, age })
         })
         .transpose()?;
-    let observation = crate::tmux::detect::Observation::new(&args.osc_title, hook, true);
+    let observation = crate::tmux::detect::Observation::new(&args.osc_title, hook);
     let plugin =
         toml::from_str::<toml::Table>(&source).is_ok_and(|t| t.contains_key("agent_integrations"));
     let report = if plugin {

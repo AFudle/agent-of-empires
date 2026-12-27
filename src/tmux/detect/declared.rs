@@ -27,6 +27,23 @@ struct Registry {
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(Registry::default()));
 
+/// The declared rules currently installed, for tests that restore prior state.
+#[cfg(test)]
+pub(super) fn snapshot() -> Vec<(String, String, AgentDetectionDeclaration)> {
+    let registry = REGISTRY.lock().unwrap_or_else(|error| error.into_inner());
+    registry
+        .agents
+        .iter()
+        .filter_map(|(agent, declared)| {
+            let ((_, rules), _) = registry
+                .compiled
+                .iter()
+                .find(|(_, detector)| std::ptr::eq(*detector, declared.detector))?;
+            Some((agent.clone(), declared.plugin.clone(), rules.clone()))
+        })
+        .collect()
+}
+
 /// Replaces every declared agent's detector, each as `(agent, plugin id, detection)`. An agent
 /// left out stops being read from its pane, and one whose rules do not compile keeps no
 /// detector.
@@ -129,7 +146,7 @@ mod tests {
         let declared = detector("declared-agent").expect("declared agent has a detector");
         let detect = |screen: &str| {
             declared
-                .detect(screen, &super::super::Observation::new("", None, true))
+                .detect(screen, &super::super::Observation::new("", None))
                 .status
         };
         assert_eq!(detect("Working…\nproceed?"), Some(Status::Waiting));
@@ -171,7 +188,7 @@ mod tests {
             .unwrap();
             let titled: &'static Detector = Box::leak(Box::new(compile("t", &rules).unwrap()));
             assert_eq!(titled.screen_can_read_idle(), eligible, "{clause}");
-            let unknown = super::super::Observation::new("", None, true).without_title();
+            let unknown = super::super::Observation::new("", None).without_title();
             let matched = titled.detect("done", &unknown).rule != "no_rule";
             assert_eq!(matched, eligible, "{clause}");
         }
@@ -189,7 +206,7 @@ mod tests {
             ))
             .unwrap();
             let titled: &'static Detector = Box::leak(Box::new(compile("t", &rules).unwrap()));
-            let unknown = super::super::Observation::new("", None, true).without_title();
+            let unknown = super::super::Observation::new("", None).without_title();
             assert_eq!(titled.detect("done", &unknown).rule, expected, "{first}");
         }
         install(Vec::new());
@@ -213,7 +230,7 @@ mod tests {
         }
         assert_eq!(
             declared
-                .detect(&screen, &super::super::Observation::new("", None, true))
+                .detect(&screen, &super::super::Observation::new("", None))
                 .status,
             Some(Status::Waiting)
         );
@@ -237,7 +254,7 @@ mod tests {
         for line in 0..40 {
             screen.push_str(&format!("log line {line}\n"));
         }
-        let detection = declared.detect(&screen, &super::super::Observation::new("", None, true));
+        let detection = declared.detect(&screen, &super::super::Observation::new("", None));
         assert_eq!(detection.status, Some(Status::Waiting));
         assert!(
             !detection.visible,
@@ -282,7 +299,7 @@ mod tests {
     fn replacing_rules_changes_the_observation_key() {
         let key = |agent: &str| {
             detector(agent).map(|detector| {
-                detector.observation_key(&super::super::Observation::new("π", None, true))
+                detector.observation_key(&super::super::Observation::new("π", None))
             })
         };
         install(vec![(
@@ -316,13 +333,12 @@ mod tests {
             ))
             .unwrap();
             let declared: &'static Detector = Box::leak(Box::new(compile("t", &rules).unwrap()));
-            let key = |title| {
-                declared.observation_key(&super::super::Observation::new(title, None, true))
-            };
+            let key =
+                |title| declared.observation_key(&super::super::Observation::new(title, None));
             assert_eq!(declared.capture_policy().fetch_missing_title, reads);
             assert_eq!(key("a"), key("a"));
             assert_eq!(key("a") != key("busy"), reads);
-            let unknown = super::super::Observation::new("", None, true).without_title();
+            let unknown = super::super::Observation::new("", None).without_title();
             assert_eq!(declared.observation_key(&unknown) != key(""), reads);
         }
     }
