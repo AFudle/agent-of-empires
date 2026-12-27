@@ -99,10 +99,10 @@ pub(super) async fn container_running(session_id: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// Installs into the prefix of the `$1` that PATH finds, else npm's default: the sandbox image
-/// links its adapters in /usr/local/bin, ahead of npm's own /usr/bin. `--force` lets npm replace
-/// such a link.
-const CONTAINER_INSTALL_SCRIPT: &str = r#"b=$(command -v "$1"); case $b in ?*/bin/"$1") p=${b%/bin/*};; *) p=;; esac; shift; exec npm install -g --force ${p:+--prefix "$p"} "$@""#;
+/// Installs into the prefix of the `$1` that PATH finds, else of `npm` itself, so the install is
+/// always the copy that runs. npm's own prefix can be shadowed (the sandbox image links its
+/// adapters in /usr/local/bin) or off PATH (the dev image's nvm). `--force` replaces such a link.
+const CONTAINER_INSTALL_SCRIPT: &str = r#"b=$(command -v "$1"); case $b in ?*/bin/"$1") ;; *) b=$(command -v npm);; esac; shift; exec npm install -g --force --prefix "${b%/bin/*}" "$@""#;
 
 /// The npm install of a sandboxed session's adapter.
 #[derive(Debug)]
@@ -761,8 +761,7 @@ package_dir = "adapter"
         assert_eq!(refused["error"], "container_not_running");
     }
 
-    /// The install replaces the copy PATH finds, wherever it is, and leaves npm its default
-    /// prefix when there is none.
+    /// The install replaces the copy in a `bin` dir PATH finds, and otherwise lands beside npm.
     #[cfg(unix)]
     #[test]
     fn container_install_targets_the_prefix_of_the_copy_on_path() {
@@ -774,10 +773,13 @@ package_dir = "adapter"
             std::fs::write(&path, script).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
+        executable("shims/shim", "#!/bin/sh\n");
         executable("local/bin/zeta", "#!/bin/sh\n");
         executable("usr/bin/zeta", "#!/bin/sh\n");
         executable("usr/bin/npm", "#!/bin/sh\necho \"$*\"\n");
-        let path = std::env::join_paths(["local/bin", "usr/bin"].map(|dir| root.path().join(dir)));
+        let path = std::env::join_paths(
+            ["shims", "local/bin", "usr/bin"].map(|dir| root.path().join(dir)),
+        );
         let path = path.unwrap();
         let run = |binary: &str| {
             let install = NpmInstall {
@@ -793,16 +795,15 @@ package_dir = "adapter"
                 .unwrap();
             String::from_utf8(output.stdout).unwrap()
         };
-        assert_eq!(
-            run("zeta"),
-            format!(
-                "install -g --force --prefix {} --ignore-scripts pkg@1.0.0\n",
-                root.path().join("local").display()
-            )
-        );
-        assert_eq!(
-            run("absent"),
-            "install -g --force --ignore-scripts pkg@1.0.0\n"
-        );
+        for (binary, prefix) in [("zeta", "local"), ("absent", "usr"), ("shim", "usr")] {
+            assert_eq!(
+                run(binary),
+                format!(
+                    "install -g --force --prefix {} --ignore-scripts pkg@1.0.0\n",
+                    root.path().join(prefix).display()
+                ),
+                "{binary}"
+            );
+        }
     }
 }
