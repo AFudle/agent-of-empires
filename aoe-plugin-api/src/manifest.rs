@@ -2095,6 +2095,19 @@ fn validate_agent_store(
             "agent_integrations[{i}].store.default_dir must be a relative directory inside the home directory"
         ),
     );
+    // One variable moves both, and hooks in a recorded store are found by file name alone.
+    check(
+        integration.hooks.as_ref().is_none_or(|hooks| {
+            hooks.config_dir_env_var.as_deref() != Some(var)
+                || hooks
+                    .settings_rel_path
+                    .rsplit_once('/')
+                    .is_some_and(|(dir, _)| dir == store.default_dir)
+        }),
+        format!(
+            "agent_integrations[{i}].store.default_dir must be the directory of hooks.settings_rel_path when both use the same variable"
+        ),
+    );
     check(
         store.pin_per_conversation,
         format!(

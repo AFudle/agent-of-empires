@@ -165,6 +165,17 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
         (68, body("EXAMPLE_HOME", "/abs", true), "store.default_dir"),
         (
             68,
+            ok.replace(
+                "[agent_integrations.store]",
+                "[agent_integrations.hooks]\nsettings_rel_path = \".config/example/hooks.json\"\n\
+                 config_dir_env_var = \"EXAMPLE_HOME\"\nformat = \"json_settings\"\n\
+                 [[agent_integrations.hooks.events]]\nevent = \"Stop\"\nstatus = \"idle\"\n\
+                 [agent_integrations.store]",
+            ),
+            "directory of hooks.settings_rel_path",
+        ),
+        (
+            68,
             body("EXAMPLE_HOME", "../out", true),
             "store.default_dir",
         ),
