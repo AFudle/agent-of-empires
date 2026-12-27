@@ -127,6 +127,7 @@ pub async fn spawn_acp(
         Ok(request) => request,
         Err(error) => return supervisor_error_response("spawn cancelled", &error),
     };
+    let _image_build = crate::session::hold_sandbox_image_build(&id);
     // A stop must be able to cancel a launch waiting on either exclusion guard.
     let exclusion = tokio::select! {
         biased;
@@ -408,6 +409,7 @@ impl Drop for AbandonCarried {
 }
 
 async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpRequest) -> Response {
+    let _image_build = crate::session::hold_sandbox_image_build(&id);
     let restart = match state
         .acp_supervisor
         .try_begin_restart_with_reason(&id)
@@ -1387,6 +1389,7 @@ pub async fn switch_acp_agent(
         Ok(request) => request,
         Err(error) => return supervisor_error_response("agent switch failed", &error),
     };
+    let _image_build = crate::session::hold_sandbox_image_build(&id);
     let exclusion = match crate::server::acp_sandbox::LaunchExclusion::acquire(
         state.clone(),
         &id,
@@ -1649,6 +1652,7 @@ pub async fn switch_acp_provider(
         Ok(request) => request,
         Err(error) => return supervisor_error_response("provider switch failed", &error),
     };
+    let _image_build = crate::session::hold_sandbox_image_build(&id);
     let exclusion = match crate::server::acp_sandbox::LaunchExclusion::acquire(
         state.clone(),
         &id,

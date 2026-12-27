@@ -365,27 +365,61 @@ pub fn forget_before_start_resolution(session_id: &str) {
     }
 }
 
-/// Sessions with a launch in this process that is building a sandbox image. Kept here, at the
-/// one place a launch builds, so every caller is covered.
-static BUILDING_SANDBOX_IMAGE: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// Sessions with a launch in this process that is building a sandbox image. Set at the one
+/// place a launch builds, so every caller is covered; a launch that holds its session keeps it
+/// listed until it ends, past the old image error and stopped state the build leaves behind.
+static BUILDING_SANDBOX_IMAGE: std::sync::Mutex<std::collections::BTreeMap<String, ImageBuild>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[derive(Default)]
+struct ImageBuild {
+    holds: usize,
+    built: bool,
+}
+
+fn image_builds() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, ImageBuild>>
+{
+    BUILDING_SANDBOX_IMAGE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 pub fn set_building_sandbox_image(id: &str, building: bool) {
-    let mut ids = BUILDING_SANDBOX_IMAGE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut builds = image_builds();
     if building {
-        ids.insert(id.to_owned());
-    } else {
-        ids.remove(id);
+        builds.entry(id.to_owned()).or_default().built = true;
+    } else if builds.get(id).is_some_and(|build| build.holds == 0) {
+        builds.remove(id);
+    }
+}
+
+/// Held for a whole launch. Dropping the last one unlists the session, however the launch ended.
+#[must_use]
+pub struct SandboxImageBuildHold(String);
+
+pub fn hold_sandbox_image_build(id: &str) -> SandboxImageBuildHold {
+    image_builds().entry(id.to_owned()).or_default().holds += 1;
+    SandboxImageBuildHold(id.to_owned())
+}
+
+impl Drop for SandboxImageBuildHold {
+    fn drop(&mut self) {
+        let mut builds = image_builds();
+        if let Some(build) = builds.get_mut(&self.0) {
+            build.holds -= 1;
+            if build.holds == 0 {
+                builds.remove(&self.0);
+            }
+        }
     }
 }
 
 pub fn sessions_building_sandbox_image() -> std::collections::BTreeSet<String> {
-    BUILDING_SANDBOX_IMAGE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    image_builds()
+        .iter()
+        .filter(|(_, build)| build.built)
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 impl Instance {
@@ -2181,6 +2215,19 @@ impl Instance {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_held_launch_stays_listed_as_building_until_it_ends() {
+        let id = "held-image-build";
+        let listed = || sessions_building_sandbox_image().contains(id);
+        let launch = hold_sandbox_image_build(id);
+        assert!(!listed(), "a launch with no build is not listed");
+        set_building_sandbox_image(id, true);
+        set_building_sandbox_image(id, false);
+        assert!(listed(), "the container and Agent are still starting");
+        drop(launch);
+        assert!(!listed());
+    }
+
     use super::*;
     use crate::session::config::SharedCredentialMode;
 

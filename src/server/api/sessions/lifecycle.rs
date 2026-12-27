@@ -4516,6 +4516,7 @@ async fn prepare_agent_session_inner(
     failover_claim: Option<Arc<FailoverClaim>>,
     send_admission: Option<Arc<super::send::SendAdmission>>,
 ) -> axum::response::Response {
+    let _image_build = crate::session::hold_sandbox_image_build(&id);
     if preparation == AgentPreparation::Ensure && state.cityhall_mode {
         return crate::server::api::cityhall_response();
     }

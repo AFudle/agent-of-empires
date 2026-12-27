@@ -40,7 +40,9 @@ pub use container::{
     forget_before_start_resolution, BeforeStartHook, BeforeStartHookError,
     DestinationContainerDeferred, Releasing,
 };
-pub use container::{sessions_building_sandbox_image, set_building_sandbox_image};
+pub use container::{
+    hold_sandbox_image_build, sessions_building_sandbox_image, set_building_sandbox_image,
+};
 mod execution;
 pub use capture_slot::{Held, Unserved};
 pub use execution::{

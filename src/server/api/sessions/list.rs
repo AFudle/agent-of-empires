@@ -37,7 +37,7 @@ pub async fn get_recent_projects() -> Json<RecentProjectsResponse> {
     Json(RecentProjectsResponse { projects })
 }
 
-/// `worker_states` is the caller's snapshot, so the projection reads exactly what the caller recorded.
+/// `worker_states` and `building_images` are the caller's snapshot, so the projection reads exactly what the caller recorded.
 pub(crate) async fn project_sessions(
     state: &Arc<AppState>,
     worker_states: &std::collections::HashMap<
@@ -47,10 +47,10 @@ pub(crate) async fn project_sessions(
             Option<crate::daemon::AcpWorkerStart>,
         ),
     >,
+    building_images: &std::collections::BTreeSet<String>,
 ) -> Vec<SessionResponse> {
     let instances = state.instances.read().await;
     let probes = crate::json_probe::Memo::default();
-    let building_images = crate::session::sessions_building_sandbox_image();
     // Every positional overlay shares this filtered view.
     let scoped_instances: Vec<&Instance> = instances
         .iter()

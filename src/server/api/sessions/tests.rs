@@ -27,7 +27,12 @@ async fn a_row_says_while_its_sandbox_image_is_built() {
     let state = crate::server::test_support::build_test_app_state(vec![row]);
     for building in [true, false] {
         crate::session::set_building_sandbox_image(&id, building);
-        let rows = super::list::project_sessions(&state, &Default::default()).await;
+        let rows = super::list::project_sessions(
+            &state,
+            &Default::default(),
+            &crate::session::sessions_building_sandbox_image(),
+        )
+        .await;
         assert_eq!(rows[0].sandbox_image_building, building);
     }
 }
@@ -15524,7 +15529,8 @@ async fn a_failover_over_a_leftover_runner_continues_the_interrupted_prompt() {
 
 async fn project_current(state: &Arc<AppState>) -> Vec<SessionResponse> {
     let workers = state.acp_supervisor.worker_states_snapshot().await;
-    project_sessions(state, &workers).await
+    let building = crate::session::sessions_building_sandbox_image();
+    project_sessions(state, &workers, &building).await
 }
 
 /// The list says how many messages each daemon queue holds and what it waits on, as a prompt

@@ -346,6 +346,7 @@ fn spawn_enabled_worker(
     let session_id = expected.id.clone();
     let work = state.runtime.work.clone();
     work.spawn("server.acp_enable", async move {
+        let _image_build = crate::session::hold_sandbox_image_build(&session_id);
         let exclusion =
             match crate::server::acp_sandbox::LaunchExclusion::acquire(state.clone(), &session_id, false)
                 .await
@@ -1631,6 +1632,7 @@ async fn terminal_handoff_request(
         conversation,
         expected,
     } = request;
+    let _image_build = crate::session::hold_sandbox_image_build(&id);
     if let Some(response) = read_only_block(&state) {
         return response;
     }

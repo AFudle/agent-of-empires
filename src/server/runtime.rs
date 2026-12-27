@@ -264,7 +264,9 @@ impl NativeRuntime {
         let mutation_epoch = inputs.mutation_epoch;
         let health = state.canonical_health.read().await.clone();
         let project_started = std::time::Instant::now();
-        let mut sessions = super::api::sessions::project_sessions(state, &inputs.workers).await;
+        let mut sessions =
+            super::api::sessions::project_sessions(state, &inputs.workers, &inputs.building_images)
+                .await;
         let project_ms = project_started.elapsed().as_secs_f64() * 1000.0;
         self.projection_runs.fetch_add(1, Ordering::Relaxed);
         let metadata = state.canonical_metadata.read().await;
@@ -445,13 +447,15 @@ impl NativeRuntime {
             tracing::warn!(target: "server.runtime", %error, "pane prompt projection input failed");
             HashMap::new()
         });
+        // Read before the workers: a launch unlists itself only once its Worker is in place.
+        let building_images = crate::session::sessions_building_sandbox_image();
         ProjectionInputs {
             generation: self.projection_generation.load(Ordering::SeqCst),
             mutation_epoch: state.mutation_epoch.load(Ordering::SeqCst),
             events: state.acp_event_store.revision(),
             workers: state.acp_supervisor.worker_states_snapshot().await,
             pane_prompts,
-            building_images: crate::session::sessions_building_sandbox_image(),
+            building_images,
         }
     }
 

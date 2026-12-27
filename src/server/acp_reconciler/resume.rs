@@ -179,6 +179,7 @@ fn refused_admission(id: &str, what: &str, error: SupervisorError) -> ResumeOutc
 
 pub(super) async fn resume_one(state: Arc<AppState>, target: ResumeTarget) -> ResumeOutcome {
     let id = target.id.clone();
+    let _image_build = crate::session::hold_sandbox_image_build(&id);
     let in_flight_turn = target.in_flight_turn;
 
     // Take the lease before any preparation so a stop landing from here on is honored.

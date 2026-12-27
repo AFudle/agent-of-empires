@@ -124,12 +124,14 @@ pub use instance::{
     forget_before_start_resolution, BeforeStartHook, BeforeStartHookError, Releasing,
 };
 pub use instance::{
+    hold_sandbox_image_build, sessions_building_sandbox_image, set_building_sandbox_image,
+};
+pub use instance::{
     host_hook_agent, host_hook_declared_agent, host_hook_disclosure,
     host_hook_disclosure_config_with_repo, host_hook_post_install_notes,
     sidecar_host_config_path_for, HostHookDisclosure,
 };
 pub use instance::{is_terminated, resolved_agent_for, UNBOUND_STORE_HINT};
-pub use instance::{sessions_building_sandbox_image, set_building_sandbox_image};
 pub use instance::{
     ConversationState, LaunchFinalizationPending, LaunchReservation, ManagedResumeRefused,
     PinnedLaunchExited, ResumeAttemptPolicy, ResumeLaunchOptions, ResumeProfileConfig,
