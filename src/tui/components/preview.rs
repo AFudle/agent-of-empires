@@ -81,7 +81,9 @@ fn sandbox_lines(instance: &Instance, width: u16) -> Vec<(&'static str, String)>
         return Vec::new();
     };
     let mut lines = vec![("Sandbox: ", sandbox.container_name.clone())];
-    if let Some(error) = instance.sandbox_image_error {
+    // An archived or trashed Session can't recreate its container, as the text advises.
+    let actionable = !instance.is_archived() && !instance.is_trashed();
+    if let Some(error) = instance.sandbox_image_error.filter(|_| actionable) {
         // The floor keeps a sliver of a pane from filling up with one-word rows.
         let value_width = usize::from(width).saturating_sub(IMAGE.len()).max(20);
         let rows = wrap_to_width(error.user_text(), value_width);

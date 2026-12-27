@@ -112,6 +112,13 @@ describe("SessionRow chips", () => {
     expect(matches).toHaveBeenCalledWith(":focus-visible");
     matches.mockRestore();
     expect(screen.getByRole("tooltip").textContent).toMatch(/Couldn't add the plugin's tools/);
+
+    for (const dismissed of ["archived_at", "trashed_at"]) {
+      cleanup();
+      renderRow(ws({ sandbox_image_error: "build_failed", [dismissed]: "2026-01-01T00:00:00Z" }));
+      expect(screen.queryByTitle(/Couldn't add the plugin's tools/)).toBeNull();
+      expect(testId("sidebar-image-error-line")).toBeNull();
+    }
   });
 });
 
