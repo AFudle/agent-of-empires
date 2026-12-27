@@ -247,17 +247,21 @@ pub(crate) fn acp_declaration_applies(
     if let Some(builtin) = reserved {
         warn_reserved(plugin.id(), &entry.tool, builtin, reason);
     }
-    reserved.is_none() && takeover_keeps_builtin_id(entry)
+    reserved.is_none() && takeover_keeps_builtin_id(plugin.id(), entry)
 }
 
 /// A takeover of a bundled tool keeps the built-in id, because sessions, profiles and pins
 /// key on it. An `acp` table on any other tool is not a takeover.
-pub(crate) fn takeover_keeps_builtin_id(entry: &AgentIntegrationContribution) -> bool {
+fn takeover_keeps_builtin_id(plugin: &str, entry: &AgentIntegrationContribution) -> bool {
     let id_differs = entry.acp.as_ref().is_some_and(|acp| acp.id != entry.tool);
     let ok = !(super::bundled_agents::contains(&entry.tool) && id_differs);
     if !ok {
-        tracing::warn!(target: "plugin.agents", tool = %entry.tool,
-            "a takeover of a bundled agent must use the tool name as its acp id; ignoring it");
+        warn_reserved(
+            plugin,
+            &entry.tool,
+            &entry.tool,
+            "a takeover of a bundled agent must use the tool name as its acp id",
+        );
     }
     ok
 }
@@ -5506,6 +5510,12 @@ api_version = 36
         let mut renamed = acp("claude", false);
         renamed.acp.as_mut().unwrap().id = "claude-next".into();
         assert_eq!(count("aoe.x", &renamed), 0);
+        // The launch drops it with one warning per plugin, which names the plugin.
+        let log = crate::session::test_support::LogCapture::start();
+        for _ in 0..2 {
+            assert!(!takeover_keeps_builtin_id("aoe.renamed", &renamed));
+        }
+        assert_eq!(log.contents().matches("aoe.renamed").count(), 1);
         assert!(!consent_lines("aoe.x", &renamed)
             .iter()
             .any(|line| line.contains("kept from the bundled adapter")));
