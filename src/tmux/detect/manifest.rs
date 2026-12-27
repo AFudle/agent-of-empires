@@ -8,6 +8,7 @@ use serde::Deserialize;
 use super::region::{InputBox, Marker, Region, Screen};
 use crate::plugin::agent_integration::session_status;
 use crate::session::Status;
+use crate::tmux::status_detection::LEGACY_RUNNING_HOOK_MAX_AGE;
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct RawRule {
@@ -418,7 +419,16 @@ impl RawRule {
             region: Some(region),
             visible: rule.visible,
             skip_state_update: rule.keep_status,
-            max_age_secs: hook.as_ref().and_then(|hook| hook.max_age_secs),
+            // ADR 0008: a `running` write never counts past the legacy bound.
+            max_age_secs: hook.as_ref().and_then(|hook| {
+                let bound = LEGACY_RUNNING_HOOK_MAX_AGE.as_secs();
+                match hook.status {
+                    AgentIntegrationStatus::Running => {
+                        Some(hook.max_age_secs.map_or(bound, |secs| secs.min(bound)))
+                    }
+                    _ => hook.max_age_secs,
+                }
+            }),
             positional: false,
             wrap: 1,
             max_position: None,

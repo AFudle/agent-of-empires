@@ -245,4 +245,23 @@ mod tests {
         assert_ne!(before, key("declared-cache"));
         install(Vec::new());
     }
+
+    #[test]
+    fn a_running_hook_rule_is_bounded() {
+        for (status, age, expected) in [
+            ("running", "", Some(900)),
+            ("running", ", max_age_secs = 30", Some(30)),
+            ("running", ", max_age_secs = 5000", Some(900)),
+            ("waiting", "", None),
+        ] {
+            let rules = toml::from_str(&format!(
+                "mode = \"native_or_pane\"\n[[pane]]\nid = \"h\"\nstatus = \"running\"\n\
+                 hook = {{ status = \"{status}\"{age} }}\n"
+            ))
+            .unwrap();
+            let declared = compile("bounded", &rules).unwrap();
+            let max_age = declared.manifest.rule("h").and_then(|rule| rule.max_age);
+            assert_eq!(max_age.map(|age| age.as_secs()), expected, "{status}{age}");
+        }
+    }
 }
