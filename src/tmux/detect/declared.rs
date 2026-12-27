@@ -137,6 +137,13 @@ mod tests {
             !declared.screen_can_read_idle(),
             "no declared rule reports idle from the screen"
         );
+        let hooked = toml::from_str(
+            "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"idle\"\ncontains = \"done\"\n\
+             hook = { status = \"idle\" }\n",
+        )
+        .unwrap();
+        let hooked = compile("hooked-idle", &hooked).unwrap();
+        assert!(!hooked.screen_can_read_idle(), "it needs a hook too");
         install(Vec::new());
         assert!(detector("declared-agent").is_none());
     }

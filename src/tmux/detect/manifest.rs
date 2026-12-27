@@ -589,7 +589,7 @@ impl Manifest {
         self.rules.iter().any(|rule| {
             rule.state == Some(Status::Idle)
                 && !rule.skip_state_update
-                && !rule.is_hook
+                && !rule.reads_hook()
                 && !matches!(rule.region, Region::OscTitle)
         })
     }
