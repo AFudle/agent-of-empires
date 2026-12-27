@@ -94,11 +94,14 @@ pub async fn apply_stored(applied: &mut Option<u64>) -> Option<Arc<super::Plugin
     if stored == *applied {
         return None;
     }
+    let registry = reload().await?;
+    *applied = stored;
+    Some(registry)
+}
+
+async fn reload() -> Option<Arc<super::PluginRegistry>> {
     match tokio::task::spawn_blocking(super::reload_registry_if_config_reads).await {
-        Ok(Ok(registry)) => {
-            *applied = stored;
-            Some(registry)
-        }
+        Ok(Ok(registry)) => Some(registry),
         Ok(Err(e)) => {
             tracing::warn!(target: "plugin.host", "the new featured list waits for a readable config: {e:#}");
             None
@@ -110,12 +113,18 @@ pub async fn apply_stored(applied: &mut Option<u64>) -> Option<Arc<super::Plugin
     }
 }
 
-/// Keeps a running TUI on the list its Daemon stores.
+/// Keeps a running TUI on the list its Daemon stores, and on the plugins it installs for it.
 pub async fn follow_stored() {
     let mut applied = None;
+    let mut installed = super::lockfile::Lockfile::modified();
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
-        apply_stored(&mut applied).await;
+        let now = super::lockfile::Lockfile::modified();
+        if apply_stored(&mut applied).await.is_some()
+            || (now != installed && reload().await.is_some())
+        {
+            installed = now;
+        }
     }
 }
 

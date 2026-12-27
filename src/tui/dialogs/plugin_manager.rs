@@ -551,14 +551,9 @@ impl PluginManagerDialog {
             return false;
         }
         let selected = self.rows.get(self.selected).map(|row| row.id.clone());
-        let shown = std::mem::take(&mut self.rows);
         self.show_registry();
-        for row in &mut self.rows {
-            // The settings screen may hold an unsaved toggle here.
-            if let Some(old) = shown.iter().find(|old| old.id == row.id) {
-                row.enabled = old.enabled;
-            }
-        }
+        // The settings screen rebuilds its fields and puts its unsaved toggles back.
+        self.mutated = true;
         if let Some(at) = self
             .rows
             .iter()
