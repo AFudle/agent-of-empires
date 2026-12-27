@@ -166,6 +166,8 @@ pub(super) struct MatchContext<'a> {
     pub(super) prompt_marker: &'a [regex::Regex],
     pub(super) input_box: Option<&'a InputBox>,
     pub(super) markers: &'a std::collections::HashMap<String, Marker>,
+    /// Title clauses cannot match, even ones that accept empty text.
+    hide_title: bool,
 }
 
 pub(super) struct Matcher {
@@ -306,6 +308,7 @@ impl Matcher {
 
     fn matches(&self, text: &str, lower: &str, ctx: &MatchContext) -> bool {
         match self.region {
+            Some(Region::OscTitle) if ctx.hide_title => false,
             Some(region) => {
                 let sliced =
                     ctx.screen
@@ -385,6 +388,11 @@ impl Rule {
         matches!(self.region, Region::OscTitle) || self.matcher.requires_title()
     }
 
+    /// An idle rule must not report ready on a title that was never read.
+    fn hides_title(&self, screen: &Screen) -> bool {
+        screen.title_unknown && self.state == Some(Status::Idle) && !self.skip_state_update
+    }
+
     fn uses_input_box(&self) -> bool {
         self.region.needs_input_box() || self.matcher.uses_input_box()
     }
@@ -397,7 +405,8 @@ impl Rule {
         input_box: Option<&InputBox>,
         markers: &std::collections::HashMap<String, Marker>,
     ) -> bool {
-        if screen.title_unknown && self.negates_title() {
+        let hide_title = self.hides_title(screen);
+        if hide_title && self.negates_title() {
             return false;
         }
         let ctx = MatchContext {
@@ -405,6 +414,7 @@ impl Rule {
             prompt_marker,
             input_box,
             markers,
+            hide_title,
         };
         if self.reads_hook() {
             let Some(hook) = hook else {
@@ -606,7 +616,8 @@ impl Rule {
         input_box: Option<&InputBox>,
         markers: &std::collections::HashMap<String, Marker>,
     ) -> Option<usize> {
-        if screen.title_unknown && self.negates_title() {
+        let hide_title = self.hides_title(screen);
+        if hide_title && self.negates_title() {
             return None;
         }
         let text = screen.region_text(self.region, prompt_marker, input_box, markers);
@@ -616,6 +627,7 @@ impl Rule {
             prompt_marker,
             input_box,
             markers,
+            hide_title,
         };
         (0..lines.len()).rev().find_map(|idx| {
             let start = idx + 1 - self.wrap.min(idx + 1);

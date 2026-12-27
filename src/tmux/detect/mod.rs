@@ -118,7 +118,7 @@ impl<'a> Observation<'a> {
         }
     }
 
-    /// No title was read, so a rule that negates one cannot match.
+    /// No title was read, so an idle rule cannot match on or against one.
     pub fn without_title(mut self) -> Self {
         self.title_unknown = true;
         self

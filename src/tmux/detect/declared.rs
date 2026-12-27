@@ -175,6 +175,23 @@ mod tests {
             let matched = titled.detect("done", &unknown).rule != "no_rule";
             assert_eq!(matched, eligible, "{clause}");
         }
+        let negated = r#"not = [{ region = "osc_title", contains = "busy" }]"#;
+        let empty = r#"any = [{ region = "osc_title", regex = ".*" }, { contains = "absent" }]"#;
+        for (first, expected) in [
+            (format!("status = \"waiting\"\n{negated}"), "declared_0"),
+            (format!("status = \"running\"\n{negated}"), "declared_0"),
+            (format!("keep_status = true\n{negated}"), "declared_0"),
+            (format!("status = \"idle\"\n{empty}"), "declared_1"),
+        ] {
+            let rules = toml::from_str(&format!(
+                "mode = \"native_or_pane\"\n[[pane]]\ncontains = \"done\"\n{first}\n\
+                 [[pane]]\nstatus = \"idle\"\ncontains = \"done\"\n"
+            ))
+            .unwrap();
+            let titled: &'static Detector = Box::leak(Box::new(compile("t", &rules).unwrap()));
+            let unknown = super::super::Observation::new("", None, true).without_title();
+            assert_eq!(titled.detect("done", &unknown).rule, expected, "{first}");
+        }
         install(Vec::new());
         assert!(detector("declared-agent").is_none());
     }
