@@ -3214,6 +3214,47 @@ provider_versions = [">=1.0.0"]
     }
 
     #[test]
+    fn approval_spells_out_every_pane_rule_condition() {
+        let integration: AgentIntegrationContribution = toml::from_str(
+            r#"
+tool = "helper"
+[detection]
+mode = "native_or_pane"
+input_box = { prompt = "^>", chrome = ["^hint"] }
+markers = { menu = { contains = "pick", wrap = 2 } }
+[[detection.pane]]
+id = "menu_open"
+keep_status = true
+visible = true
+region = "after(menu)"
+not = [{ any = [{ contains_any = "esc" }] }]
+hook = { status = "idle", max_age_secs = 30 }
+"#,
+        )
+        .unwrap();
+        let lines: Vec<String> = consent_lines("acme.panes", &integration)
+            .into_iter()
+            .filter(|line| line.starts_with("    ") && line.contains(|c: char| c != ' '))
+            .skip_while(|line| !line.contains("pane "))
+            .take(9)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "    pane rule menu_open: keeps the last status, visible when:",
+                "      region after(menu)",
+                "      none of:",
+                "        - any of:",
+                "            - contains any of \"esc\"",
+                "      hook says idle, at most 30s old",
+                "    pane input box: prompt regex ^>",
+                "    pane input box skips: regex ^hint",
+                "    pane marker menu: contains all of \"pick\", joining up to 2 lines",
+            ]
+        );
+    }
+
+    #[test]
     #[serial_test::serial(hook_base)]
     fn declared_pane_rules_read_the_screen_while_no_report_arrives() {
         let _registry = super::super::install_test_registry(pane_rule_plugins(&[(

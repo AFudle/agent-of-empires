@@ -146,7 +146,17 @@ describe("agentIntegrationDetails", () => {
             { status: "running", contains: "Working" },
             { status: "waiting", regex: "^proceed\\?" },
             { status: "running", regex: "a\u202eb" },
+            {
+              id: "menu_open",
+              keep_status: true,
+              visible: true,
+              region: "after(menu)",
+              not: [{ any: [{ contains_any: "esc" }] }],
+              hook: { status: "idle", max_age_secs: 30 },
+            },
           ],
+          input_box: { prompt: "^>", chrome: ["^hint"] },
+          markers: { menu: { contains: "pick", wrap: 2 } },
         },
       }),
     ).toEqual([
@@ -154,6 +164,15 @@ describe("agentIntegrationDetails", () => {
       'pane rule: running when it matches contains "Working"',
       "pane rule: waiting when it matches regex ^proceed\\?",
       "pane rule: running when it matches regex a\\u{202e}b",
+      "pane rule menu_open: keeps the last status, visible when:",
+      "  region after(menu)",
+      "  none of:",
+      "    - any of:",
+      '        - contains any of "esc"',
+      "  hook says idle, at most 30s old",
+      "pane input box: prompt regex ^>",
+      "pane input box skips: regex ^hint",
+      'pane marker menu: contains all of "pick", joining up to 2 lines',
       "native replies: no",
     ]);
   });
