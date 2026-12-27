@@ -14,6 +14,13 @@ const integration: PluginAgentIntegration = {
   detection: { mode: "native_only" },
   profile: { todos: true, mcp_prefixes: ["mcp__acme__"], memory_path_regex: "memory/\u202e[a-z]+\\.md$" },
   reply_fallback: { allow: [{ kind: "literal", value: "y" }], deny: [{ kind: "literal", value: "n" }] },
+  acp: {
+    id: "acme",
+    display_name: "Acme",
+    proxy: { command: "bin/proxy" },
+    env: { allowlist: ["ACME_KEY"] },
+    failure_policy: "refuse",
+  },
 };
 const install: PluginInstallConsent = {
   id: "acme.plugin",
@@ -25,6 +32,7 @@ const install: PluginInstallConsent = {
   capabilities: [],
   ui: [{ slot: "page", id: "board", terminal: "bin/board --all" }],
   agent_integrations: [integration],
+  inherited_env_tools: [integration.tool],
   build_steps: [],
   sandbox_report_dir: "/tmp/aoe-hooks",
   fingerprint: "abc",
@@ -39,6 +47,7 @@ const update: PluginUpdateConsent = {
   removed_capabilities: [],
   ui: [{ slot: "page", id: "board", terminal: "bin/board --all" }],
   agent_integrations: [integration],
+  inherited_env_tools: [integration.tool],
   build_steps: [],
   sandbox_report_dir: "/tmp/aoe-hooks",
   runtime_change: null,
@@ -74,6 +83,7 @@ describe("plugin agent consent", () => {
     expect(text).toContain("acme\\u{202e}helper: agent --run");
     expect(text).toContain("sandbox environment: ACME_HOME=/state\\u{1b}[2J");
     expect(text).toContain("detection: native_only");
+    expect(text).toContain("ACP env forwarded (kept from the bundled adapter): ACME_KEY");
     expect(text).toContain("profile: todos");
     expect(text).toContain("profile mcp prefixes: mcp__acme__");
     expect(text).toContain("profile memory path regex (runs in the browser): memory/\\u{202e}[a-z]+\\.md$");
