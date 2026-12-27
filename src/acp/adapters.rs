@@ -1173,10 +1173,17 @@ fn adapter_is_declared(
     binary: &std::ffi::OsStr,
 ) -> bool {
     let plugins = crate::plugin::plugins_dir_in(app_dir);
+    // Checked around the read, since a rollback can end meanwhile. `<id>.bak` can also be an
+    // installed plugin of its own.
+    let backup = format!("{plugin_id}.bak");
+    let updating = || plugins.join(&backup).exists() && !plugin_is_listed(&backup);
+    if updating() {
+        return true;
+    }
     let manifest = std::fs::read_to_string(plugins.join(plugin_id).join("aoe-plugin.toml"))
         .ok()
         .and_then(|text| aoe_plugin_api::PluginManifest::from_toml_str(&text).ok());
-    if plugins.join(format!("{plugin_id}.bak")).exists() {
+    if updating() {
         return true;
     }
     let Some(manifest) = manifest else {
