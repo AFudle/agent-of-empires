@@ -740,11 +740,11 @@ impl<S: BroadcastSink> Supervisor<S> {
                     apply_declared_config_dir(
                         &mut host_environment,
                         &mut claude_store_pin,
+                        req.stored_acp_session_id.is_some(),
                         &resolved_cfg,
                         store_agent,
                         &req.tool,
-                        target,
-                        native,
+                        (target, native),
                     )
                 },
             );
@@ -2150,15 +2150,16 @@ pub(super) fn overlay_env(env: &mut Vec<(String, String)>, minted: Vec<(String, 
 /// name, not its base) and `native` the backend it resolves to. A `store_agent` only a plugin
 /// declares routes its store even without an `agent_config_dir`. An `agent_config_dir` that
 /// names the implicit default sets `pin`, so no later environment layer brings the variable
-/// back. Returns the directory when the agent is Claude or Codex, for native MCP discovery.
+/// back. A plugin agent's conversation loaded without a pin predates its store declaration, when
+/// `agent_config_dir` did not apply, so it stays on the ambient or default store. Returns the directory when the agent is Claude or Codex, for native MCP discovery.
 pub(super) fn apply_declared_config_dir(
     environment: &mut Vec<(String, String)>,
     pin: &mut Option<crate::session::capture::ClaudeStorePin>,
+    loads_conversation: bool,
     cfg: &crate::session::Config,
     store_agent: Option<&str>,
     tool: &str,
-    target: &str,
-    native: &str,
+    (target, native): (&str, &str),
 ) -> Option<std::path::PathBuf> {
     let session = &cfg.session;
     let native_of = |name: &str| crate::acp::agent_profiles::resolve(name).native_config_agent;
@@ -2203,7 +2204,9 @@ pub(super) fn apply_declared_config_dir(
         .map(std::path::PathBuf::from)
         .or_else(dirs::home_dir)
         .filter(|home| home.is_absolute())?;
-    let declared = session.agent_config_dir_for(key, &home);
+    let declared = session
+        .agent_config_dir_for(key, &home)
+        .filter(|_| !(own && loads_conversation));
     if declared.is_none() && !own {
         return None;
     }
@@ -3156,66 +3159,93 @@ time.sleep(60)
         }])
     }
 
+    fn zeta_request(session: &str) -> SpawnRequest {
+        let mut request = spawn_request(session);
+        request.agent = "zeta-acp".into();
+        request.tool = "zeta".into();
+        request
+    }
+
+    fn zeta_home(config: &SpawnConfig) -> Option<PathBuf> {
+        let mut environment = config.host_environment.iter();
+        environment
+            .find(|(key, _)| key == "ZETA_HOME")
+            .map(|(_, value)| PathBuf::from(value))
+    }
+
     /// A plugin's own tool routes its store on a structured launch as on a terminal one, by its
-    /// tool name even when its ACP id differs.
+    /// tool name even when its ACP id differs. A conversation from before the declaration ran
+    /// without `agent_config_dir`, so loading it does too.
     #[tokio::test]
     #[serial_test::serial]
     async fn a_plugin_tool_routes_its_declared_store() {
         let (_home, temp) = isolate_home();
         let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
         let _registry = install_zeta(temp.path(), true);
-        let exported = |config: &SpawnConfig| {
-            config
-                .host_environment
-                .iter()
-                .find(|(key, _)| key == "ZETA_HOME")
-                .map(|(_, value)| PathBuf::from(value))
-        };
+        let default = Some(temp.path().join(".zeta"));
         let supervisor = Supervisor::new(VecSink::new());
-        let mut request = spawn_request("own-store");
-        request.agent = "zeta-acp".into();
-        request.tool = "zeta".into();
+        let mut request = zeta_request("own-store");
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(config.store_agent(), Some("zeta"));
-        assert_eq!(exported(&config), Some(temp.path().join(".zeta")));
+        assert_eq!(zeta_home(&config), default);
 
-        // A structured conversation keeps the store its worker observed, never the terminal
-        // conversation's that the row also holds.
+        let app_dir = crate::session::get_app_dir().unwrap();
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("config.toml"),
+            "[session.agent_config_dir]\nzeta = \"~/work\"\n",
+        )
+        .unwrap();
+        let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
+        assert_eq!(zeta_home(&config), Some(temp.path().join("work")));
+        request.stored_acp_session_id = Some("undeclared".into());
+        let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
+        assert_eq!(zeta_home(&config), default);
+    }
+
+    /// A plugin agent's structured conversation keeps the store its worker observed, never the
+    /// terminal conversation's that the row also holds.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_structured_conversation_keeps_its_own_recorded_store() {
+        let (_home, temp) = isolate_home();
+        let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
+        let _registry = install_zeta(temp.path(), true);
         let recorded = temp.path().join("recorded");
-        std::fs::create_dir_all(&recorded).unwrap();
-        let mut row = crate::session::Instance::new("own-store", "/tmp/x");
-        row.tool = "zeta".into();
-        row.view = crate::session::View::Structured;
-        row.acp_session_id = Some("acp-sid".into());
-        let observed = crate::session::ExecutionBinding {
+        let execution = |store: PathBuf| crate::session::ExecutionBinding {
             agent: "zeta".into(),
-            stores: vec![recorded.clone()],
+            stores: vec![store],
             configuration: Vec::new(),
             cwd: "/tmp/x".into(),
             cwd_filesystem: "host".into(),
             filesystem: "host".into(),
             exported_default_store: Some(false),
         };
+        let mut row = crate::session::Instance::new("own-store", "/tmp/x");
+        row.tool = "zeta".into();
+        row.view = crate::session::View::Structured;
         row.agent_session_id = Some("terminal-sid".into());
         row.agent_session_binding = Some(crate::session::ConversationBinding {
             session_id: "terminal-sid".into(),
-            execution: Some(crate::session::ExecutionBinding {
-                stores: vec![temp.path().join("terminal")],
-                ..observed.clone()
-            }),
+            execution: Some(execution(temp.path().join("terminal"))),
             provenance: crate::session::ConversationProvenance::Observed,
             transcript_path: None,
         });
         assert_eq!(row.selected_claude_store_pin(), None);
-        assert!(row.record_observed_acp_store("acp-sid", Some(&observed)));
+        row.acp_session_id = Some("acp-sid".into());
+        assert_eq!(row.selected_claude_store_pin(), None);
+        assert!(row.record_observed_acp_store("acp-sid", Some(&execution(recorded.clone()))));
+
+        let supervisor = Supervisor::new(VecSink::new());
+        let mut request = zeta_request("own-store");
         request.claude_store_pin = row.selected_claude_store_pin();
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
-        assert_eq!(exported(&config), Some(recorded));
+        assert_eq!(zeta_home(&config), Some(recorded));
 
         // Another agent's pin never routes this one.
         request.claude_store_pin.as_mut().unwrap().agent = "claude".into();
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
-        assert_eq!(exported(&config), Some(temp.path().join(".zeta")));
+        assert_eq!(zeta_home(&config), Some(temp.path().join(".zeta")));
     }
 
     /// Neither the configured environment nor the request moves a conversation off the default
@@ -3233,9 +3263,7 @@ time.sleep(60)
             "environment = [\"ZETA_HOME=/other\"]\n[session.agent_config_dir]\nzeta = \"~/.zeta\"\n",
         )
         .unwrap();
-        let mut request = spawn_request("default-store");
-        request.agent = "zeta-acp".into();
-        request.tool = "zeta".into();
+        let mut request = zeta_request("default-store");
         request.provider_env = vec![("ZETA_HOME".into(), "/request".into())];
         let supervisor = Supervisor::new(VecSink::new());
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();

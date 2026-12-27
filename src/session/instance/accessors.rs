@@ -1302,8 +1302,9 @@ impl Instance {
         let (sid, binding, _) = self.conversation_target()?;
         let binding = binding.filter(|binding| binding.is_known())?;
         binding.execution.as_ref().filter(|execution| {
-            // Claude's ACP id is its terminal id. Another agent's names a different conversation.
-            let same = self.acp_session_id.as_deref().is_none_or(|acp| acp == sid);
+            // Claude's ACP id is its terminal id. Another agent's structured conversation, a new
+            // one included, is not the terminal's.
+            let same = self.acp_session_id.as_deref() == Some(sid);
             execution.filesystem == "host" && (execution.agent == "claude" || same)
         })
     }

@@ -1625,11 +1625,11 @@ impl<S: BroadcastSink> Drain<S> {
                     apply_declared_config_dir(
                         &mut host_environment,
                         &mut pin,
+                        config.stored_acp_session_id.is_some(),
                         cfg,
                         config.store_agent(),
                         &config.tool,
-                        target,
-                        native,
+                        (target, native),
                     )
                 });
             config.claude_store_pin = pin;
