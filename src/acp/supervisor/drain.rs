@@ -312,6 +312,12 @@ impl<S: BroadcastSink> Drain<S> {
                         if let WorkerKind::Runner { spawn_config } = &mut handle.kind {
                             spawn_config.stored_acp_session_id = Some(acp_session_id.clone());
                             spawn_config.seed_history_replay = false;
+                            // A respawn loads this conversation from the store it opened,
+                            // wherever configuration points by then.
+                            if let Some(store) = &handle.client.native_store {
+                                spawn_config.claude_store_pin =
+                                    crate::session::capture::ClaudeStorePin::of(store);
+                            }
                         }
                         if self.clear_pending_context_reset() {
                             self.notify.notify_waiters();
@@ -4492,7 +4498,7 @@ exit 0
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn respawn_reapplies_selected_claude_store_before_native_mcp_discovery() {
+    async fn respawn_keeps_the_store_a_new_conversation_opened_before_native_mcp_discovery() {
         use agent_client_protocol::v1::schema::McpServer;
 
         let (_home, temp) = isolate_home();
@@ -4548,17 +4554,34 @@ exit 0
         save_record("s-store", 4242, 0);
         let socket = worker_registry::socket_path_for("s-store").unwrap();
         let mut config = runner_config(socket);
-        config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
-            agent: "claude".into(),
-            store: selected.clone(),
-            exported_default_store: None,
-        });
         config.host_environment = vec![("CLAUDE_CONFIG_DIR".into(), "stale".into())];
         config.base_host_environment = vec![("HOME".into(), temp.path().display().to_string())];
+        // A new conversation has no recorded store: its worker reports the one it opened.
+        let (mut client, _tx) =
+            crate::acp::acp_client::AcpClient::fake_for_test(AcpSessionId("s-store".into()));
+        client.native_store = Some(crate::session::ExecutionBinding {
+            agent: "claude".into(),
+            stores: vec![selected.clone()],
+            configuration: Vec::new(),
+            cwd: "/tmp/x".into(),
+            cwd_filesystem: "host".into(),
+            filesystem: "host".into(),
+            exported_default_store: Some(false),
+        });
+        let kind = WorkerKind::Runner {
+            spawn_config: Box::new(config),
+        };
+        let identity = Some(RunnerIdentity::unattested(4242, 0));
         let lease = sup
-            .test_install_runner("s-store", config, Some(RunnerIdentity::unattested(4242, 0)))
+            .test_install_handle("s-store", client, kind, identity)
             .await;
         let (inbound_tx, inbound_rx) = mpsc::channel::<Event>(4);
+        inbound_tx
+            .send(Event::AcpSessionAssigned {
+                acp_session_id: "acp-sid".into(),
+            })
+            .await
+            .unwrap();
         let drain = sup.start_drain_task("s-store".into(), lease, inbound_rx, None);
         drop(inbound_tx);
 

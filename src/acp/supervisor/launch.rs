@@ -1536,8 +1536,9 @@ async fn launch_definition(
 /// Move a launch whose plugin row changed to the current one, prepared in full like a first
 /// launch from `source_profile` and the request's `proxy`, with the model pins of the config
 /// read now; a proxy a neutral boot dropped comes back with it. The environment and MCP servers
-/// read no row but follow the wrapper substitution, so a change of it refuses instead, and so
-/// does a launch the admitting plugin's row no longer serves.
+/// are not rebuilt: they follow the wrapper substitution, so a change of it refuses instead, and
+/// so does a launch the admitting plugin's row no longer serves. A changed store declaration
+/// applies from the next launch.
 pub(super) async fn redefine(
     config: &mut SpawnConfig,
     source_profile: Option<String>,
