@@ -1,5 +1,5 @@
 //! Apple containers an older AoE created run without their agent store
-//! ([`dropped_directory_mounts`](crate::containers::container_interface::dropped_directory_mounts)),
+//! (`dropped_directory_mounts`),
 //! so the only copy of the conversation is on the container's own disk. Only the user may
 //! remove one: every other removal asks [`ensure_removable`] or [`ensure_replaceable`] first.
 

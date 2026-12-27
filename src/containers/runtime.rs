@@ -85,7 +85,7 @@ impl ContainerRuntime {
         self.base.supports_read_only_volumes
     }
 
-    /// See [`dropped_directory_mounts`](super::container_interface::dropped_directory_mounts).
+    /// See `dropped_directory_mounts`.
     pub fn file_mount_drops_directory(&self) -> bool {
         self.base.file_mount_drops_directory
     }
