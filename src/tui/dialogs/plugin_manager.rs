@@ -21,6 +21,7 @@ use crate::plugin::install::{
     capability_note, InstallConsent, LiveRestart, LiveToggle, ReapproveConsent, UpdateConsent,
     UpdatePreview,
 };
+use crate::plugin::lockfile::Lockfile;
 use crate::plugin::update_check::UpdateStatus;
 use crate::tui::components::hint_buttons::ListMouse;
 use crate::tui::components::text::wrapped_line_count;
@@ -196,6 +197,8 @@ pub struct PluginManagerDialog {
     loading: Option<&'static str>,
     /// Update statuses from the last `c` check, driving the per-row marker.
     updates: HashMap<String, UpdateStatus>,
+    /// The installed releases that `updates` is about.
+    checked: Lockfile,
     discover_rows: Vec<DiscoveryResult>,
     discover_selected: usize,
     discover_query: String,
@@ -474,6 +477,7 @@ impl PluginManagerDialog {
             observation_finished: None,
             loading: None,
             updates: HashMap::new(),
+            checked: Lockfile::default(),
             discover_rows: Vec::new(),
             discover_selected: 0,
             discover_query: String::new(),
@@ -552,9 +556,10 @@ impl PluginManagerDialog {
         }
         let selected = self.rows.get(self.selected).map(|row| row.id.clone());
         self.show_registry();
-        let rows = &self.rows;
+        let installed = Lockfile::load().unwrap_or_default();
+        let checked = &self.checked;
         self.updates
-            .retain(|id, u| rows.iter().any(|r| r.id == *id && r.version == u.current));
+            .retain(|id, _| installed.get(id) == checked.get(id));
         // The settings screen rebuilds its fields and puts its unsaved toggles back.
         self.mutated = true;
         if let Some(at) = self
@@ -1026,6 +1031,7 @@ impl PluginManagerDialog {
         if self.pending.is_some() {
             return;
         }
+        self.checked = Lockfile::load().unwrap_or_default();
         let (tx, rx) = oneshot::channel();
         tokio::spawn(async move {
             let _ = tx.send(crate::plugin::update_check::outdated().await);
@@ -2494,6 +2500,44 @@ mod popup_scroll_tests {
 mod mouse_tests {
     use super::*;
     use crate::tui::dialogs::test_render::{draw, find};
+
+    /// A branch install reports commits, not its manifest version, and still keeps its result
+    /// until the installed release changes.
+    #[test]
+    #[serial_test::serial]
+    fn a_registry_reload_keeps_the_update_result_of_an_unchanged_plugin() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        let mut locked: crate::plugin::lockfile::LockedPlugin = toml::from_str(
+            "source = \"gh:acme/widget@main\"\nresolved_commit = \"aaaaaaaaaaaa\"\nversion = \"1.0.0\"\nmanifest_hash = \"\"\ntrust = \"\"",
+        )
+        .unwrap();
+        let mut lock = Lockfile::default();
+        lock.upsert("acme.widget", locked.clone());
+        lock.save().unwrap();
+        let mut dialog = PluginManagerDialog::embedded();
+        dialog.checked = lock.clone();
+        let status = UpdateStatus {
+            id: "acme.widget".into(),
+            source: locked.source.clone(),
+            current: "aaaaaaaa".into(),
+            available: Some("bbbbbbbb".into()),
+            needs_update: true,
+            error: None,
+        };
+        dialog.updates.insert(status.id.clone(), status);
+
+        crate::plugin::reload_registry();
+        assert!(dialog.tick());
+        assert!(dialog.updates.contains_key("acme.widget"));
+
+        locked.resolved_commit = Some("bbbbbbbbbbbb".into());
+        lock.upsert("acme.widget", locked);
+        lock.save().unwrap();
+        crate::plugin::reload_registry();
+        assert!(dialog.tick());
+        assert!(dialog.updates.is_empty());
+    }
 
     #[tokio::test]
     #[serial_test::serial]

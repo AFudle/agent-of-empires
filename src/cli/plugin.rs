@@ -212,14 +212,16 @@ fn run_list() -> Result<()> {
 
 fn run_info(id: &str) -> Result<()> {
     let registry = crate::plugin::registry();
-    let Some(plugin) = registry.get(id) else {
+    let withdrawn = registry.withdrawn().iter().find(|p| p.id() == id);
+    let Some(plugin) = registry.get(id).or(withdrawn) else {
         anyhow::bail!("unknown plugin {id:?}; see `aoe plugin list`");
     };
     let m = &plugin.manifest;
     println!("{} ({})", m.name, m.id);
     println!("  version:    {}", m.version);
     println!("  validation: {}", plugin.validation.as_str());
-    println!("  state:      {}", state_label(plugin));
+    let state = withdrawn.map_or_else(|| state_label(plugin), |_| "withdrawn");
+    println!("  state:      {state}");
     if let Some(source) = &plugin.source {
         println!("  source:     {source}");
     }
