@@ -421,7 +421,7 @@ export_default = false
 pin_per_conversation = true
 ```
 
-- `config_dir_env` is the variable that relocates the store. Its name ends in `_DIR` or `_HOME`, is not credential-shaped or a runtime variable such as `NODE_OPTIONS`, and is not a key of `launch.env` or `acp.env.defaults`. If `launch.container_env` sets it, the value is a normalized absolute directory. Hooks follow a recorded store only when `hooks.config_dir_env_var` names the same variable; `default_dir` must then be the directory of `hooks.settings_rel_path`.
+- `config_dir_env` is the variable that relocates the store. Its name ends in `_DIR` or `_HOME`, is not credential-shaped or a runtime variable such as `NODE_OPTIONS`, is not one that moves a built-in agent's store or hooks (a takeover of that agent aside), and is not a key of `launch.env` or `acp.env.defaults`. If `launch.container_env` sets it, the value is a normalized absolute directory. Hooks follow a recorded store only when `hooks.config_dir_env_var` names the same variable; `default_dir` must then be the directory of `hooks.settings_rel_path`.
 - `default_dir` is the store relative to the home directory, with no `.` or `..` segment.
 - `export_default` (default `false`) sets `config_dir_env` even for an implicit default store. Leave it off for an agent that reads other files from that directory once the variable is set.
 - `pin_per_conversation` (default `true`) must be `true`: a recorded conversation keeps its store when configuration later moves it.

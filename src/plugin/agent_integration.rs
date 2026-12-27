@@ -183,8 +183,24 @@ fn matches_bundled_store(entry: &AgentIntegrationContribution) -> bool {
 /// The first API whose hosts apply a store on a plugin's own tool.
 const OWN_STORE_API: u32 = 75;
 
-/// Whether `entry` may declare its `store`: on a plugin's own tool, or on a
-/// reserved-namespace takeover of a bundled tool when it equals the fallback's.
+/// Whether a native agent's store or hooks move with `variable`. Another tool sharing it would
+/// write its hooks over that agent's.
+fn relocates_native_agent(variable: &str) -> bool {
+    // Codex's hooks variable is fixed in `hooks`, not declared on the agent.
+    let codex_hooks = variable == "CODEX_HOME";
+    codex_hooks
+        || crate::agents::native_agents().any(|agent| {
+            let store = agent
+                .native_store
+                .map(|store| store.config_dir_env.as_str());
+            let hooks = agent.hook_config.as_ref();
+            store == Some(variable)
+                || hooks.and_then(|hooks| hooks.config_dir_env_var) == Some(variable)
+        })
+}
+
+/// Whether `entry` may declare its `store`: on a plugin's own tool under its own variable, or
+/// on a reserved-namespace takeover of a bundled tool when it equals the fallback's.
 pub(crate) fn store_allowed(
     manifest: &aoe_plugin_api::PluginManifest,
     entry: &AgentIntegrationContribution,
@@ -193,6 +209,10 @@ pub(crate) fn store_allowed(
         manifest.id.is_reserved_namespace() && matches_bundled_store(entry)
     } else {
         manifest.api_version >= OWN_STORE_API
+            && entry
+                .store
+                .as_ref()
+                .is_none_or(|store| !relocates_native_agent(&store.config_dir_env))
     }
 }
 
@@ -225,7 +245,7 @@ fn store_refused(plugin: &super::LoadedPlugin, entry: &AgentIntegrationContribut
             plugin.id(),
             &entry.tool,
             &entry.tool,
-            "a store needs api_version 75 on a plugin's own tool, and on a bundled tool a reserved-namespace takeover that equals the fallback's",
+            "a store needs api_version 75 and a variable no built-in agent uses on a plugin's own tool, and on a bundled tool a reserved-namespace takeover that equals the fallback's",
         );
     }
     !allowed
@@ -6617,6 +6637,15 @@ switches = ["--verbose", "--session"]
             // A grant from before own stores applied never showed them.
             (74, "example", "acme.x", "EXAMPLE_HOME", ".example", false),
             (75, "example", "acme.x", "EXAMPLE_HOME", ".example", true),
+            (
+                75,
+                "example",
+                "acme.x",
+                "CLAUDE_CONFIG_DIR",
+                ".example",
+                false,
+            ),
+            (75, "example", "acme.x", "CODEX_HOME", ".example", false),
         ] {
             let manifest = format!(
                 "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n",
