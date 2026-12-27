@@ -580,33 +580,29 @@ impl Instance {
         progress: Option<&dyn Fn(HookProgress)>,
     ) -> Result<(containers::DockerContainer, bool)> {
         let guard = self.is_structured();
-        let shown = self.sandbox_image_error;
-        let ensured = self.ensure_container_guarded(
-            store,
-            cancel,
-            launch_generation,
-            run_hook,
-            guard,
-            progress,
-        )?;
-        if self.sandbox_image_error != shown {
-            self.store_sandbox_image_error(store);
-        }
-        Ok(ensured)
+        self.ensure_container_guarded(store, cancel, launch_generation, run_hook, guard, progress)
     }
 
-    /// Written at once: a launch reloads its row after the container is up, which would drop a
-    /// value held only in memory. A row not stored yet is saved with it later.
-    fn store_sandbox_image_error(&self, store: &dyn SessionStore) {
-        let stored = store.commit_metadata(&mut |rows, _| {
-            if let Some(row) = rows.iter_mut().find(|row| row.id == self.id) {
-                row.sandbox_image_error = self.sandbox_image_error;
-            }
-            Ok(())
-        });
-        if let Err(error) = stored {
-            tracing::warn!(target: "containers.image", session = %self.id, "could not store the sandbox image error: {error:#}");
+    /// Stored before the create, which a failed write stops: a later start reuses the container
+    /// and cannot tell which image it got. A row not stored yet is saved with it later.
+    fn store_sandbox_image_error(
+        &mut self,
+        store: &dyn SessionStore,
+        error: Option<aoe_daemon_client::SandboxImageError>,
+    ) -> Result<()> {
+        if self.sandbox_image_error == error {
+            return Ok(());
         }
+        store
+            .commit_metadata(&mut |rows, _| {
+                if let Some(row) = rows.iter_mut().find(|row| row.id == self.id) {
+                    row.sandbox_image_error = error;
+                }
+                Ok(())
+            })
+            .context("could not record which sandbox image the container uses")?;
+        self.sandbox_image_error = error;
+        Ok(())
     }
 
     fn ensure_container_guarded(
@@ -966,6 +962,7 @@ impl Instance {
         // Held across create so the inode cannot be freed and reused meanwhile.
         let root_before = Self::open_workspace_root(&config);
         config.workspace_root_identity = root_before.as_ref().map(|(_, identity)| *identity);
+        self.store_sandbox_image_error(store, layered.error)?;
         let (container_id, created) = container.create(&config)?;
         // A timed-out create can return a container already there, built from
         // another config: its label, not this config's identity, describes it.
@@ -978,7 +975,6 @@ impl Instance {
             || hook_runtime_available(&container),
         );
 
-        self.sandbox_image_error = layered.error;
         self.sandbox_pin = container.pin(&container_id, None, Some(&config));
         if let Some(ref mut sandbox) = self.sandbox_info {
             sandbox.container_id = Some(container_id);

@@ -683,12 +683,41 @@ mod tests {
         let mut instance = construction_instance(&project);
         instance.tool = "helper".into();
         let _hooks = ConstructionHookCleanup(instance.id.clone());
-        let (_state, store) = native(&instance).await;
+        let (_failed_state, store) = native(&instance).await;
         let stored = || {
             crate::server::test_support::load_instances_from_disk_for_test("default")
                 .remove(0)
                 .sandbox_image_error
         };
+
+        // A container whose fallback could not be recorded would be reused without a warning.
+        let failing = crate::server::test_support::fail_session_writes_for_test("default");
+        let refused = tokio::task::spawn_blocking({
+            let (store, mut instance) = (store.clone(), instance.clone());
+            move || {
+                instance
+                    .ensure_container_with_hook_in(
+                        &*store,
+                        &tokio_util::sync::CancellationToken::new(),
+                        None,
+                        Instance::mint_before_start_env,
+                    )
+                    .err()
+                    .map(|error| format!("{error:#}"))
+            }
+        })
+        .await
+        .unwrap()
+        .expect("the start is refused");
+        assert!(refused.contains("could not record"), "{refused}");
+        assert_eq!(
+            std::fs::read_dir(runtime.path().join("resources"))
+                .unwrap()
+                .count(),
+            0
+        );
+        drop(failing);
+        let (_state, store) = native(&instance).await;
 
         let (instance, _container, _) = construct_for_test(store.clone(), instance).await;
         assert_eq!(
