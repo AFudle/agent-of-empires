@@ -1111,7 +1111,7 @@ pub struct Instance {
     #[serde(skip)]
     pub(crate) force_fresh_next_launch: bool,
     /// The id a restart starts once more through `new_session` after its resume died, set only
-    /// while that retry is prepared and spawned.
+    /// while that retry is prepared.
     #[serde(skip)]
     pub(super) unwritten_retry_sid: Option<String>,
 

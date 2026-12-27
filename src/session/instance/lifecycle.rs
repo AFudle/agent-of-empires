@@ -285,7 +285,7 @@ impl Instance {
         &mut self,
         storage: &dyn crate::session::SessionStore,
         generation: u64,
-        settles_marker: bool,
+        restart: bool,
         expected: Option<&ConversationState>,
     ) -> Result<()> {
         let committed = storage.update(|instances, _groups| {
@@ -311,7 +311,7 @@ impl Instance {
                 .clone_from(&self.host_terminal_takeover_owner);
             stored.active_execution = self.active_execution.clone();
             stored.unresolved_launch.clone_from(&self.unresolved_launch);
-            if settles_marker && stored.agent_session_id == self.agent_session_id {
+            if restart && stored.agent_session_id == self.agent_session_id {
                 stored.resume_probe_failed_sid = self.resume_probe_failed_sid.clone();
             }
             stored.first_launch_names_agent = false;

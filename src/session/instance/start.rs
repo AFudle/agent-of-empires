@@ -2217,18 +2217,38 @@ mod tests {
         }
     }
 
-    const CAPTURE_HELPER: (&str, &str) = ("acme.capture", "capture-helper");
+    /// A relaunch of a row whose last launch minted its id. The agent exits unless one of the
+    /// `lives` arms of a shell `case` on its arguments keeps it running.
+    struct Relaunch {
+        plugin: &'static str,
+        tool: &'static str,
+        sandboxed: bool,
+        restart: bool,
+        lives: &'static str,
+    }
 
-    /// Restart, or start, a row whose last launch minted its id, after `edit`, with an agent that
-    /// lives only when its arguments match `lives`. Returns the outcome, both copies of the row,
+    const RELAUNCH: Relaunch = Relaunch {
+        plugin: "acme.capture",
+        tool: "capture-helper",
+        sandboxed: false,
+        restart: true,
+        lives: "*--session-id*) exec sleep 60 ;;",
+    };
+
+    /// Run `relaunch` after `edit` of the stored row. Returns the outcome, both copies of the row,
     /// and each launch's arguments.
-    fn restart_unwritten(
-        (plugin, tool): (&str, &str),
-        (sandboxed, restart): (bool, bool),
+    fn relaunch_unwritten(
+        relaunch: Relaunch,
         edit: impl Fn(&mut Instance),
-        lives: &str,
     ) -> (StartOutcome, [Instance; 2], Vec<String>) {
         use crate::session::test_support::install_login_shell_path_command;
+        let Relaunch {
+            plugin,
+            tool,
+            sandboxed,
+            restart,
+            lives,
+        } = relaunch;
         let tmp = tempfile::tempdir().unwrap();
         let (_guards, id) = preassigned_row(tmp.path(), plugin, tool, sandboxed);
         crate::session::config::update_config(|config| config.systemd.enabled = false).unwrap();
@@ -2237,7 +2257,7 @@ mod tests {
             tmp.path(),
             tool,
             &format!(
-                "#!/bin/sh\ncase \"$*\" in *--resume*|*--session-id*) echo \"$*\" >> '{}' ;; esac\ncase \"$*\" in *{lives}*) exec sleep 60 ;; esac\nexit 1\n",
+                "#!/bin/sh\ncase \"$*\" in *--resume*|*--session-id*) echo \"$*\" >> '{}' ;; esac\ncase \"$*\" in {lives} esac\nexit 1\n",
                 log.display()
             ),
         );
@@ -2290,8 +2310,14 @@ mod tests {
     fn a_restart_starts_an_unwritten_minted_id_again() {
         crate::tmux::test_helpers::require_tmux!();
         for (sandboxed, restart) in [(false, true), (false, false), (true, true)] {
-            let (outcome, [row, stored], launches) =
-                restart_unwritten(CAPTURE_HELPER, (sandboxed, restart), |_| {}, "--session-id");
+            let (outcome, [row, stored], launches) = relaunch_unwritten(
+                Relaunch {
+                    sandboxed,
+                    restart,
+                    ..RELAUNCH
+                },
+                |_| {},
+            );
 
             let sid = row.agent_session_id.clone().unwrap();
             assert_eq!(
@@ -2325,11 +2351,14 @@ mod tests {
     fn a_failed_resume_is_retried_at_most_once_and_only_while_unconfirmed() {
         crate::tmux::test_helpers::require_tmux!();
         for confirmed in [false, true] {
-            let (outcome, [row, stored], launches) = restart_unwritten(
-                CAPTURE_HELPER,
-                (false, true),
-                |row| row.minted_launch.as_mut().unwrap().confirmed = confirmed,
-                "never",
+            let (outcome, [row, stored], launches) = relaunch_unwritten(
+                Relaunch {
+                    lives: "",
+                    ..RELAUNCH
+                },
+                |row| {
+                    row.minted_launch.as_mut().unwrap().confirmed = confirmed;
+                },
             );
 
             let sid = row.agent_session_id.clone().unwrap();
@@ -2361,11 +2390,14 @@ mod tests {
             binding.provenance = ConversationProvenance::Observed;
             row.resume_binding = Some(binding);
         };
-        let (outcome, [_, stored], launches) = restart_unwritten(
-            ("aoe.capture", "claude"),
-            (false, true),
+        let (outcome, [_, stored], launches) = relaunch_unwritten(
+            Relaunch {
+                plugin: "aoe.capture",
+                tool: "claude",
+                lives: "*--fork-session*) exec sleep 60 ;;",
+                ..RELAUNCH
+            },
             forked,
-            "--fork-session",
         );
 
         let child = stored.agent_session_id.clone().unwrap();
@@ -2381,6 +2413,47 @@ mod tests {
         assert_eq!(stored.resume_intent, ResumeIntent::Default);
         assert_eq!(stored.resume_binding.unwrap().session_id, parent);
         assert_eq!(stored.resume_probe_failed_sid, None);
+    }
+
+    /// A retry whose readiness stays unknown may hold a live conversation, so no marker may make
+    /// the next restart abandon it.
+    #[test]
+    #[serial_test::serial]
+    fn an_indeterminate_retry_leaves_no_failure_marker() {
+        crate::tmux::test_helpers::require_tmux!();
+        // The stored row changes under the retry alone, so its probe can prove nothing.
+        let observer = std::cell::RefCell::new(None);
+        let (outcome, [row, stored], launches) = relaunch_unwritten(RELAUNCH, |row| {
+            use super::test_support::{FinalizeObserver, FinalizePhase};
+            let change = |row: &Instance, phase| {
+                let minted = row.minted_launch.as_ref().map(|minted| &*minted.launch_id);
+                if !matches!(phase, FinalizePhase::After)
+                    || minted != crate::plugin::agent_integration::active_launch(row)
+                {
+                    return;
+                }
+                crate::session::Storage::new_unwatched("default")
+                    .unwrap()
+                    .update(|rows, _| {
+                        rows[0].pi_session_path = Some("/changed".into());
+                        Ok(())
+                    })
+                    .unwrap();
+            };
+            *observer.borrow_mut() = Some(FinalizeObserver::install(row.id.clone(), change));
+        });
+
+        assert_eq!(
+            outcome,
+            StartOutcome::Indeterminate {
+                cause: LaunchIndeterminateCause::OwnershipUnproven
+            }
+        );
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert!(stored.agent_session_id.is_some());
+        for row in [&row, &stored] {
+            assert_eq!(row.resume_probe_failed_sid, None);
+        }
     }
 
     /// A `claude` conversation recorded in `store` by the fallback, then a sidecar takeover.

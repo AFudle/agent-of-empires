@@ -1023,7 +1023,8 @@ impl Instance {
         self.unwritten_retry_sid = Some(sid.to_owned());
         let prepared =
             self.prepare_launch_command_in(CaptureStorage::Scoped(storage), expected.clone());
-        let spawned = match prepared {
+        self.unwritten_retry_sid = None;
+        match prepared {
             Ok(prepared)
                 if !prepared.is_existing && self.agent_session_id.as_deref() == Some(sid) =>
             {
@@ -1040,9 +1041,7 @@ impl Instance {
                     error = %format_args!("{error:#}"), "could not prepare the same id again");
                 None
             }
-        };
-        self.unwritten_retry_sid = None;
-        spawned
+        }
     }
 
     /// Drops a spent fork parent, and returns a pending one whose child is absent.
@@ -1345,7 +1344,7 @@ impl Instance {
                         return Err(error);
                     }
                 };
-            // The retry settles as a resume does, so its death keeps the marker.
+            // The retry settles as a resume does, so its death marks the id again.
             if let Some(sid) = &retried {
                 launch_outcome = LaunchSidOutcome::Existing { sid: sid.clone() };
             }
@@ -1373,7 +1372,6 @@ impl Instance {
                     }
                 }
                 StartOutcome::Resumed if retried.is_some() => {
-                    self.resume_probe_failed_sid = None;
                     self.last_error.clear();
                     self.last_error_evidence = None;
                     self.last_error_check = None;
@@ -1399,10 +1397,7 @@ impl Instance {
             StartOutcome::Fresh | StartOutcome::FreshAfterFailedResume { .. }
         )
         .then_some(&probe.expected);
-        let settles_marker = restart || retried.is_some();
-        if let Err(error) =
-            self.commit_lifecycle_launch(storage, generation, settles_marker, expected)
-        {
+        if let Err(error) = self.commit_lifecycle_launch(storage, generation, restart, expected) {
             if let Some(&cause) = error.downcast_ref::<LaunchIndeterminateCause>() {
                 return self
                     .preserve_indeterminate_launch(
