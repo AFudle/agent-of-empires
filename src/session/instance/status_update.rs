@@ -38,9 +38,8 @@ fn visible_rows(capture: &str, height: usize) -> &str {
 }
 
 /// Core's input checks for an owned Session over the visible rows of the frame `plan` read: a
-/// dialog it reads as waiting refuses input whatever the declared `status`, a waiting hook refuses
-/// it when the declared rule kept the status, and its prompt box counts, as `observation` reads it,
-/// when the declared read is idle. `height` is the pane height the caller read once, so
+/// dialog it reads as waiting refuses input whatever the declared `status`, and its prompt box
+/// counts, as `observation` reads it, when the declared read is idle. `height` is the pane height the caller read once, so
 /// every check of one read agrees on the rows.
 fn owned_input_status(
     plan: &tmux::DetectionPlan,
@@ -50,6 +49,12 @@ fn owned_input_status(
     height: Option<usize>,
     observation: &tmux::Observation<'_>,
 ) -> Option<(Option<Status>, &'static str)> {
+    // A rule that kept the last status published nothing, so a waiting hook still refuses input,
+    // whichever plan read the pane.
+    let hook = observation.hook().map(|hook| hook.status);
+    if matches!(status, Some((None, _))) && hook == Some(Status::Waiting) {
+        return Some((hook, Instance::HOOK_RULE));
+    }
     let (frame, lines) = match fresh {
         Some(fresh) => (fresh, plan.capture_policy().scope.lines()),
         None => capture,
@@ -67,8 +72,8 @@ fn owned_input_status(
             status
         };
     };
-    let declared = status.and_then(|(status, _)| status);
-    plan.owned_input_read(&tmux::utils::strip_ansi(rows), declared, observation)
+    let idle = matches!(status, Some((Some(Status::Idle), _)));
+    plan.owned_input_read(&tmux::utils::strip_ansi(rows), idle, observation)
         .map_or(status, |(read, rule)| Some((Some(read), rule)))
 }
 
@@ -2001,29 +2006,67 @@ contains = "task failed"
         let busy_dialog = format!("plugin-says-busy\n{dialog}");
         // An idle title is core's positive read only under the captured observation.
         let idle_title = "\u{2733} Claude";
-        let (idle, busy) = (Some(Status::Idle), Some(Status::Running));
-        let waiting = hook(Status::Waiting, Duration::ZERO);
-        for (screen, declared, title, observed, expected) in [
-            (dialog, idle, "", None, Some(Status::Waiting)),
-            (dialog, busy, "", None, Some(Status::Waiting)),
-            (dialog, idle, idle_title, None, Some(Status::Waiting)),
-            (busy_dialog.as_str(), busy, "", None, Some(Status::Waiting)),
-            ("quiet", idle, "", None, None),
-            ("quiet", idle, idle_title, None, Some(Status::Idle)),
-            ("quiet", busy, idle_title, None, None),
-            // A `keep_status` match publishes nothing, so the hook still refuses input.
-            ("quiet", None, "", waiting, Some(Status::Waiting)),
-            ("quiet", busy, "", waiting, None),
+        for (screen, idle, title, expected) in [
+            (dialog, true, "", Some(Status::Waiting)),
+            (dialog, false, "", Some(Status::Waiting)),
+            (dialog, true, idle_title, Some(Status::Waiting)),
+            (busy_dialog.as_str(), false, "", Some(Status::Waiting)),
+            ("quiet", true, "", None),
+            ("quiet", true, idle_title, Some(Status::Idle)),
+            ("quiet", false, idle_title, None),
         ] {
-            let observation = tmux::Observation::new(title, observed);
+            let observation = tmux::Observation::new(title, None);
             assert_eq!(
-                plan.owned_input_read(screen, declared, &observation)
+                plan.owned_input_read(screen, idle, &observation)
                     .map(|read| read.0),
                 expected,
-                "{screen} {title} {declared:?}"
+                "{screen} {title}"
             );
         }
         crate::hooks::cleanup_hook_status_dir(&inst.id);
+    }
+
+    /// A `keep_status` match over a dialog publishes nothing, so the hook alone can refuse input.
+    #[test]
+    #[serial_test::serial]
+    fn a_waiting_hook_refuses_input_behind_a_kept_status_on_every_plan() {
+        use crate::plugin::agent_integration::tests::takeover_plugin;
+        let _home = crate::session::test_support::isolate_app_dir();
+        let (kept, running) = ((None, "menu"), (Some(Status::Running), "busy"));
+        let check = |inst: &Instance, owned: bool| {
+            let tool = inst.tool.as_str();
+            let plan =
+                tmux::DetectionPlan::for_instance(inst, &inst.source_profile, tool, tool).unwrap();
+            assert_eq!(plan.is_owned(), owned, "{tool}");
+            for (read, hook, expected) in [
+                (kept, Status::Waiting, Some(Status::Waiting)),
+                (kept, Status::Running, None),
+                (running, Status::Waiting, Some(Status::Running)),
+            ] {
+                let hook = tmux::detect::HookObservation {
+                    status: hook,
+                    age: None,
+                };
+                let observation = tmux::Observation::new("", Some(hook));
+                let input =
+                    owned_input_status(&plan, Some(read), None, ("quiet", 0), None, &observation);
+                assert_eq!(input.unwrap().0, expected, "{tool} {read:?}");
+            }
+        };
+        {
+            let (_registry, plugin_defined) = hooked_pane_plugin();
+            check(&plugin_defined, false);
+        }
+        let plugins = takeover_plugin("aoe.takeover", "claude", true, true);
+        let _registry = crate::plugin::install_test_registry(plugins);
+        let mut claude = Instance::new("kept-status-hook", "/tmp");
+        claude.tool = "claude".into();
+        check(&claude, false);
+        claude.launch_declaration = Some(crate::session::LaunchDeclaration {
+            plugin: "aoe.takeover".into(),
+            command: "claude-next".into(),
+        });
+        check(&claude, true);
     }
 
     #[test]
@@ -2083,12 +2126,12 @@ contains = "plugin-says-busy"
         // idle by default, so the legacy fallback refuses input.
         let dialog = "┌────────────────────┐\n│  submit ... cancel  │\n└────────────────────┘";
         let observation = crate::tmux::Observation::new("", None);
-        for declared in [Status::Idle, Status::Running] {
+        for idle in [true, false] {
             assert_eq!(
-                plan.owned_input_read(dialog, Some(declared), &observation)
+                plan.owned_input_read(dialog, idle, &observation)
                     .map(|read| read.0),
                 Some(Status::Waiting),
-                "{declared:?}"
+                "idle={idle}"
             );
         }
         crate::hooks::cleanup_hook_status_dir(&inst.id);

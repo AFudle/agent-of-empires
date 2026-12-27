@@ -278,12 +278,12 @@ impl<'a> DetectionPlan<'a> {
 
     /// For an owned plan, what core's detector reads from the `visible` rows for an input check:
     /// a dialog it reads as waiting whatever the declared status or observation, or, when the
-    /// `declared` read is idle, its prompt-box or title rule under the captured `observation`
-    /// (ADR 0008). A `keep_status` match (`declared` is `None`) hides no waiting hook here.
+    /// declared read is `idle`, its prompt-box or title rule under the captured `observation`
+    /// (ADR 0008).
     pub fn owned_input_read(
         &self,
         visible: &str,
-        declared: Option<Status>,
+        idle: bool,
         observation: &Observation<'_>,
     ) -> Option<(Status, &'static str)> {
         if !self.owned {
@@ -297,11 +297,7 @@ impl<'a> DetectionPlan<'a> {
         {
             return Some((Status::Waiting, dialog.rule));
         }
-        let hook = observation.hook().map(|hook| hook.status);
-        if declared.is_none() && hook == Some(Status::Waiting) {
-            return Some((Status::Waiting, "owned_hook"));
-        }
-        if declared != Some(Status::Idle) {
+        if !idle {
             return None;
         }
         let core = self.mode_detector.detect(visible, observation);
@@ -644,7 +640,7 @@ contains = "proceed?"
         let declared = plan.detect("proceed?", &observation).status;
         assert_eq!(declared, Some(Status::Running));
         assert_eq!(
-            plan.owned_input_read("proceed?", declared, &observation)
+            plan.owned_input_read("proceed?", false, &observation)
                 .map(|read| read.0),
             Some(Status::Waiting)
         );
