@@ -308,7 +308,7 @@ impl Instance {
                     "stored sid has no conversation on disk; launching fresh \
                      instead of resuming to avoid a certain resume failure"
                 );
-                if declared_preassigns == Some(false) {
+                if execution.is_some() && declared_preassigns == Some(false) {
                     // This declaration lets the agent make its own id.
                     self.set_agent_conversation(None, None, None);
                     return (None, false);
