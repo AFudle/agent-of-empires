@@ -212,6 +212,10 @@ pub fn structured_fork_capable(tool: &str, agent_name: Option<&str>) -> bool {
 /// True when the launch of `agent` follows the user's config: the merged registry holds no
 /// built-in row for it, because it has none or a plugin took it over.
 pub fn fork_follows_config(agent: &str) -> bool {
+    with_merged_registry(|registry| registry.builtin_row(agent).is_none())
+}
+
+fn with_merged_registry<R>(read: impl FnOnce(&crate::acp::AgentRegistry) -> R) -> R {
     type Merged = (
         Arc<crate::plugin::PluginRegistry>,
         crate::acp::AgentRegistry,
@@ -221,15 +225,17 @@ pub fn fork_follows_config(agent: &str) -> bool {
     let plugins = crate::plugin::registry();
     let mut merged = MERGED.lock().unwrap_or_else(PoisonError::into_inner);
     if !matches!(&*merged, Some((of, _)) if Arc::ptr_eq(of, &plugins)) {
-        let registry = crate::acp::AgentRegistry::with_snapshot(&plugins);
-        *merged = Some((plugins, registry));
+        *merged = None;
     }
-    merged
-        .as_ref()
-        .is_none_or(|(_, registry)| registry.builtin_row(agent).is_none())
+    let (_, registry) = merged.get_or_insert_with(|| {
+        let registry = crate::acp::AgentRegistry::with_snapshot(&plugins);
+        (plugins, registry)
+    });
+    read(registry)
 }
 
-/// [`structured_fork_capable`] under `session`. The user's own `agent_acp_cmd` forks only when
+/// [`structured_fork_capable`] under `session`. A taken-over agent without an `agent_acp_cmd`
+/// answers for its `agent_detect_as` base. The user's own `agent_acp_cmd` forks only when
 /// it declares the `agent_execution_as` and `agent_config_dir` contract for a native agent
 /// whose adapter forks. `agent_detect_as` proves nothing about what the command runs.
 pub fn structured_fork_capable_with(
@@ -239,8 +245,16 @@ pub fn structured_fork_capable_with(
 ) -> bool {
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
     let builtin = builtin_acp_registry().get(resolved).is_some();
-    if builtin && !(fork_follows_config(resolved) && session.agent_acp_cmd.contains_key(resolved)) {
-        return structured_fork_capable(tool, agent_name);
+    if builtin {
+        if !fork_follows_config(resolved) {
+            return structured_fork_capable(tool, agent_name);
+        }
+        if !session.agent_acp_cmd.contains_key(resolved) {
+            let base = with_merged_registry(|registry| {
+                registry.inherited_base(resolved, &session.agent_detect_as)
+            });
+            return structured_fork_capable(base.as_deref().unwrap_or(resolved), None);
+        }
     }
     session
         .agent_acp_cmd
@@ -268,15 +282,15 @@ pub fn structured_fork_profile_compatible(
     profile: &str,
 ) -> bool {
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
-    let own_command = || {
+    let own_launch = || {
         [parent_profile, profile].iter().any(|profile| {
-            crate::session::config::profile_config::resolve_config_or_warn(profile)
-                .session
-                .agent_acp_cmd
-                .contains_key(resolved)
+            let session =
+                crate::session::config::profile_config::resolve_config_or_warn(profile).session;
+            session.agent_acp_cmd.contains_key(resolved)
+                || session.agent_detect_as.contains_key(resolved)
         })
     };
-    (structured_fork_capable(tool, agent_name) && !(fork_follows_config(resolved) && own_command()))
+    (structured_fork_capable(tool, agent_name) && !(fork_follows_config(resolved) && own_launch()))
         || crate::session::config::effective_profile(parent_profile)
             == crate::session::config::effective_profile(profile)
 }
@@ -652,6 +666,15 @@ mod tests {
             || structured_fork_profile_compatible("claude", None, "default", "other");
         assert!(forks() && forks_elsewhere());
         crate::session::config::update_config(|config| {
+            config
+                .session
+                .agent_detect_as
+                .insert("claude".into(), "codex".into());
+        })
+        .unwrap();
+        assert!(!forks() && !forks_elsewhere());
+        crate::session::config::update_config(|config| {
+            config.session.agent_detect_as.clear();
             config
                 .session
                 .agent_acp_cmd
