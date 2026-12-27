@@ -250,7 +250,7 @@ claude-personal = "claude"
 claude-personal = "~/.claude-personal"
 ```
 
-Host structured sessions export the entry as the agent's config-dir variable (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, or the one a plugin agent declares for its store), the same as terminal sessions, so the wrapper does not need to. To use another account, log in once with that variable set (for example `CLAUDE_CONFIG_DIR=~/.claude-personal claude auth login`) and name the directory here.
+Host structured sessions export the entry as the agent's config-dir variable (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, or the one a plugin agent declares for its store), the same as terminal sessions, so the wrapper does not need to. To use another account, log in once with that variable set (for example `CLAUDE_CONFIG_DIR=~/.claude-personal claude auth login`) and name the directory here. A custom agent that runs a plugin's ACP adapter through `agent_detect_as` does not get the plugin's variable in structured sessions; set it in `environment`.
 
 The value is a host path. Host sessions use the directory itself. Each
 sandboxed session uses a separate `sandbox-v2/<instance-id>` child that AoE
