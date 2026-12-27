@@ -2392,8 +2392,19 @@ impl SessionService {
                 Some((current, current_turn))
                     if same_terminal_turn(&current, &current_turn.text, &instance, &text) =>
                 {
-                    self.report_undelivered_turn(&instance, &text, &error).await;
-                    TurnAttempt::Finished
+                    // A rename that lands before the write leaves the error unrecorded.
+                    if self.report_undelivered_turn(&instance, &text, &error).await {
+                        TurnAttempt::Finished
+                    } else {
+                        TurnAttempt::Deferred
+                    }
+                }
+                // Renamed, but still the held turn of the same launch: its deadline stands.
+                Some((current, current_turn))
+                    if held_deadline(hold, current.lifecycle_generation, &current_turn.key())
+                        .is_some() =>
+                {
+                    TurnAttempt::Deferred
                 }
                 Some(_) => TurnAttempt::Replaced,
                 None => TurnAttempt::Finished,
@@ -2562,12 +2573,13 @@ impl SessionService {
                 .contains(&(id.to_string(), turn.key()))
     }
 
+    /// Whether the error was recorded, as [`Self::fail_pending_initial_turn`].
     async fn report_undelivered_turn(
         self: &Arc<Self>,
         waited: &Instance,
         text: &str,
         error: &anyhow::Error,
-    ) {
+    ) -> bool {
         tracing::warn!(
             target: "tmux.command",
             session = %waited.id,
@@ -2587,41 +2599,43 @@ impl SessionService {
             );
         }
         self.fail_pending_initial_turn(waited, text, error.to_string(), code)
-            .await;
+            .await
     }
 
     /// Mark the turn undelivered, in memory and on disk, only while the row is
-    /// still the launch and turn that was waited on.
+    /// still the launch and turn that was waited on. `false` when it is not.
     async fn fail_pending_initial_turn(
         self: &Arc<Self>,
         waited: &Instance,
         text: &str,
         reason: String,
         code: Option<&'static str>,
-    ) {
+    ) -> bool {
         let (waited, text) = (waited.clone(), text.to_string());
         let outcome = self
             .mutate_instance_persisted_with(&waited.id.clone(), move |inst, _| {
                 let same = inst.lifecycle_generation == waited.lifecycle_generation
                     && inst.title == waited.title
                     && inst.tool == waited.tool;
-                if let Some(turn) = inst
+                let turn = inst
                     .pending_initial_turn
                     .as_mut()
-                    .filter(|turn| same && turn.text == text)
-                {
+                    .filter(|turn| same && turn.text == text);
+                let recorded = turn.is_some();
+                if let Some(turn) = turn {
                     turn.error = Some(reason);
                     turn.error_code = code.map(str::to_string);
                 }
-                ((), None)
+                (recorded, None)
             })
             .await;
-        if matches!(outcome, Some(((), Err(_)))) {
+        if matches!(outcome, Some((_, Err(_)))) {
             tracing::warn!(
                 target: "tmux.command",
                 "failed to persist initial prompt error; a daemon restart retries the prompt"
             );
         }
+        matches!(outcome, Some((true, _)))
     }
 
     /// Deliver a session's persisted `pending_initial_turn`, then clear it.
@@ -8385,7 +8399,8 @@ contains = "transcript"
     }
 
     /// A retry spends only what is left of the hold: a marker that stays away fails at the
-    /// deadline, and one that is back is not typed into when the deadline passes under the guards.
+    /// deadline, also after a rename during the wait, and one that is back is not typed into when
+    /// the deadline passes under the guards.
     #[tokio::test]
     #[serial_test::serial]
     async fn a_held_prompts_deadline_binds_the_wait_and_the_send() {
@@ -8396,6 +8411,7 @@ contains = "transcript"
         let _app_dir = crate::session::test_support::isolate_app_dir();
         for (case, script) in [
             ("away", "echo busy; exec cat"),
+            ("renamed", "echo busy; exec cat"),
             ("back", READY_AGENT_SCRIPT),
         ] {
             let id = format!("sess-hold-{case}");
@@ -8413,8 +8429,22 @@ contains = "transcript"
             let mut hold = Some(((inst.lifecycle_generation, key), deadline));
 
             let budget = std::time::Duration::from_secs(60);
-            let attempt = service.attempt_terminal_initial_turn(&id, budget, &mut hold);
-            assert_eq!(attempt.await, TurnAttempt::Finished, "{case}");
+            let (mut attempt, ()) = tokio::join!(
+                service.attempt_terminal_initial_turn(&id, budget, &mut hold),
+                async {
+                    // Polled first, the attempt has read the row.
+                    if case == "renamed" {
+                        service.instances.write().await[0].title = "new-name".into();
+                    }
+                },
+            );
+            if case == "renamed" {
+                assert_eq!(attempt, TurnAttempt::Deferred);
+                attempt = service
+                    .attempt_terminal_initial_turn(&id, budget, &mut hold)
+                    .await;
+            }
+            assert_eq!(attempt, TurnAttempt::Finished, "{case}");
 
             assert!(deadline.elapsed() < budget / 2, "{case}: a full new wait");
             let error = pending_turn(&service, &id).await.unwrap().error;
