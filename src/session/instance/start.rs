@@ -1975,15 +1975,10 @@ mod tests {
         );
     }
 
-    /// Apple Container resolves no execution, so the id its first launch minted has none to check,
-    /// and the next start must resume it rather than refuse.
-    #[test]
-    #[serial_test::serial]
-    fn an_apple_container_restart_resumes_the_id_its_first_launch_minted() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _home = crate::session::test_support::isolate_app_dir_at(tmp.path());
-        let (_path, mut inst) =
-            super::super::test_helpers::apple_container_instance(tmp.path(), "claude");
+    /// A Claude row whose first launch, in an Apple Container, minted the returned id.
+    fn minted_in_apple_container(root: &std::path::Path) -> (impl Sized, Instance, String) {
+        let home = crate::session::test_support::isolate_app_dir_at(root);
+        let (path, mut inst) = super::super::test_helpers::apple_container_instance(root, "claude");
 
         let mut first = inst
             .prepare_launch_command(inst.conversation_state())
@@ -1996,7 +1991,16 @@ mod tests {
             command.contains(&format!("--session-id {sid}")),
             "{command}"
         );
+        ((path, home), inst, sid)
+    }
 
+    /// Apple Container resolves no execution, so the id its first launch minted has none to check,
+    /// and the next start must resume it rather than refuse.
+    #[test]
+    #[serial_test::serial]
+    fn an_apple_container_restart_resumes_the_id_its_first_launch_minted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_guards, mut inst, sid) = minted_in_apple_container(tmp.path());
         let second = inst
             .prepare_launch_command(inst.conversation_state())
             .unwrap_or_else(|error| panic!("the second start was refused: {error:#}"));
@@ -2005,8 +2009,14 @@ mod tests {
             second.is_existing && command.contains(&format!("--resume {sid}")),
             "{command}"
         );
+    }
 
-        // What the row does record, or the user chose, still refuses, and so does another failure.
+    /// What the row does record, or the user chose, still refuses, and so does another failure.
+    #[test]
+    #[serial_test::serial]
+    fn an_apple_container_restart_refuses_a_bound_or_pinned_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_guards, mut inst, sid) = minted_in_apple_container(tmp.path());
         let mut bound = inst.clone();
         bound.agent_session_binding = Some(ConversationBinding {
             session_id: sid.clone(),
@@ -2581,6 +2591,29 @@ mod tests {
         }
     }
 
+    /// Record the last launch as one that resolved an execution.
+    fn resolve_last_launch(row: &mut Instance) {
+        let launch = row.unresolved_launch.take().unwrap();
+        let project = std::path::Path::new(&row.project_path);
+        let mut resolved =
+            super::super::test_helpers::reserved_claude_instance(project, "resolved")
+                .active_execution
+                .unwrap();
+        resolved.launch_id = launch.launch_id;
+        resolved.capture_plugin = Some(launch.plugin);
+        row.active_execution = Some(resolved);
+    }
+
+    /// Record the last launch as one that resolved no execution.
+    fn unresolve_last_launch(row: &mut Instance) {
+        let active = row.active_execution.take().unwrap();
+        row.agent_session_binding = None;
+        row.unresolved_launch = Some(UnresolvedLaunch {
+            launch_id: active.launch_id,
+            plugin: active.capture_plugin.unwrap(),
+        });
+    }
+
     /// The id is started again only where the launch that minted it ran, as far as the two
     /// launches can be compared; one that resolved nothing has no context to refuse by.
     #[test]
@@ -2590,35 +2623,15 @@ mod tests {
         let moved = |row: &mut Instance| {
             row.active_execution.as_mut().unwrap().binding.cwd = "/elsewhere".into();
         };
-        let was_resolved = |row: &mut Instance| {
-            let launch = row.unresolved_launch.take().unwrap();
-            let mut resolved = super::super::test_helpers::reserved_claude_instance(
-                std::path::Path::new(&row.project_path),
-                "resolved",
-            )
-            .active_execution
-            .unwrap();
-            resolved.launch_id = launch.launch_id;
-            resolved.capture_plugin = Some(launch.plugin);
-            row.active_execution = Some(resolved);
-        };
         let other_plugin = |row: &mut Instance| {
             row.unresolved_launch.as_mut().unwrap().plugin = "acme.other".into();
-        };
-        let was_unresolved = |row: &mut Instance| {
-            let active = row.active_execution.take().unwrap();
-            row.agent_session_binding = None;
-            row.unresolved_launch = Some(UnresolvedLaunch {
-                launch_id: active.launch_id,
-                plugin: active.capture_plugin.unwrap(),
-            });
         };
         type Edit<'a> = &'a dyn Fn(&mut Instance);
         let cases: [(&str, bool, Edit, usize); 4] = [
             ("moved", false, &moved, 1),
-            ("resolved to unresolved", true, &was_resolved, 1),
+            ("resolved to unresolved", true, &resolve_last_launch, 1),
             ("another plugin", true, &other_plugin, 1),
-            ("unresolved to resolved", false, &was_unresolved, 2),
+            ("unresolved to resolved", false, &unresolve_last_launch, 2),
         ];
         for (case, sandboxed, edit, count) in cases {
             let (outcome, [_, stored], launches) = relaunch_unwritten(
