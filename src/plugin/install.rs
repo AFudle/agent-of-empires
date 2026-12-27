@@ -2549,21 +2549,18 @@ fn reject_reserved_or_builtin(
 
 /// What to do about an unpinned release. An installed plugin cannot be installed over.
 fn pinned_hint(id: &str) -> String {
-    let newest = FeaturedIndex::load().ok().and_then(|index| {
-        let entry = index.get(id)?;
-        let version = entry.newest_first().first()?.to_string();
-        Some((entry.source.clone(), version))
-    });
-    let installed = super::plugins_dir().is_ok_and(|dir| dir.join(id).exists());
-    match newest {
-        Some((source, version)) if installed => {
-            format!("the newest pinned release is {version}; to get it, run `aoe plugin uninstall {id}`, then `aoe plugin install {source}`")
-        }
-        Some((source, version)) => format!(
-            "the newest pinned release is {version}; install it with `aoe plugin install {source}@v{version}`"
-        ),
-        None => "upgrade aoe before installing it".to_string(),
+    let index = FeaturedIndex::load().unwrap_or_default();
+    let Some(entry) = index.get(id) else {
+        return "upgrade aoe before installing it".to_string();
+    };
+    if entry.newest_first().is_empty() {
+        return "it has no pinned release yet".to_string();
     }
+    let source = &entry.source;
+    if super::plugins_dir().is_ok_and(|dir| dir.join(id).exists()) {
+        return format!("for the newest pinned release your aoe can run, run `aoe plugin uninstall {id}`, then `aoe plugin install {source}`");
+    }
+    format!("for the newest pinned release your aoe can run, run `aoe plugin install {source}`")
 }
 
 fn reject_incompatible_host(manifest: &PluginManifest) -> Result<()> {
@@ -3574,28 +3571,29 @@ mod tests {
     }
 
     #[test]
-    fn unpinned_hint_names_the_newest_pinned_release() {
+    fn unpinned_hint_names_a_command_that_works() {
         let pins = tempfile::tempdir().unwrap();
         let index = pins.path().join("featured.toml");
         std::fs::write(
             &index,
-            "[plugins.\"acme.board\"]\nsource = \"gh:acme/board\"\nversions = { \"1.9.0\" = \"sha256:a\", \"1.10.0\" = \"sha256:b\", \"not-a-version\" = \"sha256:c\" }\n",
+            "[plugins.\"acme.board\"]\nsource = \"gh:acme/board\"\nversions = { \"1.9.0\" = \"sha256:a\" }\n[plugins.\"acme.gone\"]\nsource = \"gh:acme/gone\"\nversions = {}\nrevoked = [\"1.0.0\"]\n",
         )
         .unwrap();
         let _featured =
             crate::session::test_support::EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
         let _home = isolate_app_dir();
         assert!(
-            pinned_hint("acme.board").contains("`aoe plugin install gh:acme/board@v1.10.0`"),
+            pinned_hint("acme.board").contains("run `aoe plugin install gh:acme/board`"),
             "{}",
             pinned_hint("acme.board")
         );
         std::fs::create_dir_all(crate::plugin::plugins_dir().unwrap().join("acme.board")).unwrap();
         let installed = pinned_hint("acme.board");
         assert!(
-            installed.contains("1.10.0") && installed.contains("aoe plugin uninstall acme.board"),
+            installed.contains("`aoe plugin uninstall acme.board`"),
             "{installed}"
         );
+        assert_eq!(pinned_hint("acme.gone"), "it has no pinned release yet");
         assert_eq!(
             pinned_hint("acme.unlisted"),
             "upgrade aoe before installing it"

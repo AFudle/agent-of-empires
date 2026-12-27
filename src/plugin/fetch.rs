@@ -704,6 +704,9 @@ async fn newest_runnable_pin(
     repo: &str,
     entry: &super::featured::FeaturedEntry,
 ) -> Result<String> {
+    if entry.versions.is_empty() {
+        bail!("{owner}/{repo} has no pinned release yet");
+    }
     let http = reqwest::Client::builder()
         .user_agent(DEFAULT_USER_AGENT)
         .timeout(Duration::from_secs(30))

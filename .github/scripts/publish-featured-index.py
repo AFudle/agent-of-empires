@@ -7,7 +7,7 @@
 
 `--publish` needs main's full history, `gh`, `openssl` and the private key as PEM in
 FEATURED_INDEX_KEY. `--check` says whether the working tree's index keeps the rules
-below against the one at <base ref>.
+below against the one at <base ref>, and whether this build trusts a key.
 
 A host merges the list compiled into its build with the last one it fetched, and
 either may be the older one. That is only right while a pinned version keeps its
@@ -91,8 +91,12 @@ def published(repo):
     return json.loads(base64.b64decode(envelope["payload"]))
 
 
+def trusted_keys():
+    return PEM.findall(KEYS.read_text().split("#[cfg(test)]")[0])
+
+
 def publish(repo):
-    trusted = PEM.findall(KEYS.read_text().split("#[cfg(test)]")[0])
+    trusted = trusted_keys()
     new = {"serial": int(run("git", "rev-list", "--count", "--first-parent", "HEAD")), "plugins": listed(Path(INDEX).read_text())}
     old = published(repo)
     if old:
@@ -114,8 +118,16 @@ def publish(repo):
 
 def check(base):
     found = problems(listed(run("git", "show", f"{base}:{INDEX}").decode()), listed(Path(INDEX).read_text()))
-    print("\n".join(f"::error file={INDEX}::{p}" for p in found) or "ok")
-    return 1 if found else 0
+    errors = [f"::error file={INDEX}::{p}" for p in found]
+    # A build without a key that parses can never take a list, and nothing else would say so.
+    keys = trusted_keys()
+    if not keys:
+        errors.append(f"::error file={KEYS}::PUBLIC_KEYS is empty; add the public key of the featured-index environment")
+    for key in keys:
+        if subprocess.run(["openssl", "pkey", "-pubin", "-noout"], input=key.encode(), capture_output=True).returncode:
+            errors.append(f"::error file={KEYS}::a key in PUBLIC_KEYS does not parse")
+    print("\n".join(errors) or "ok")
+    return 1 if errors else 0
 
 
 def self_test():

@@ -125,7 +125,7 @@ impl LoadedPlugin {
         }
     }
 
-    /// Whether page `page_id` may load `https:` images: only when it asks, in a release this build pins,
+    /// Whether page `page_id` may load `https:` images: only when it asks, in a pinned release,
     /// since an image's address can carry data out and a release reviewed without it must not get it.
     pub fn loads_web_images(&self, page_id: &str) -> bool {
         // The pin skips `.git` and the build output, so a page loaded from there was not reviewed.
@@ -636,6 +636,9 @@ fn load_external_dirs(
             load_errors.push(if withdrawn {
                 // An update of a plugin installed at a ref fetches that ref again.
                 let fix = match source.as_deref().and_then(|s| s.split_once('@')) {
+                    _ if featured.get(&id).is_some_and(|e| e.versions.is_empty()) => {
+                        "no pinned release replaces it yet".to_string()
+                    }
                     Some((slug, _)) => format!("run `aoe plugin uninstall {id}`, then `aoe plugin install {slug}`, to get a pinned release"),
                     None => format!("run `aoe plugin update {id}` to get a pinned release"),
                 };
