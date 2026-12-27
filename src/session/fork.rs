@@ -180,7 +180,7 @@ impl<'a> ForkParentRef<'a> {
 /// adapter?" for capability checks that have no profile-resolved config handy.
 pub(crate) fn builtin_acp_registry() -> &'static crate::acp::AgentRegistry {
     static REG: std::sync::OnceLock<crate::acp::AgentRegistry> = std::sync::OnceLock::new();
-    REG.get_or_init(crate::acp::AgentRegistry::with_defaults)
+    REG.get_or_init(crate::acp::AgentRegistry::builtin)
 }
 
 /// True when `tool`/`agent_name` can run the structured ACP `session/fork` handshake: it maps to a
@@ -577,6 +577,33 @@ mod tests {
             "claude-acct",
             None
         ));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_plugin_agent_does_not_hide_the_fork_of_a_same_named_custom_agent() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        // Installed before the first predicate call, which caches the registry.
+        crate::session::test_support::install_acp_agent_plugin("aoe.zzacct", "zzacct");
+        assert!(crate::acp::AgentRegistry::with_defaults()
+            .get("zzacct")
+            .is_some());
+        crate::session::config::update_config(|config| {
+            let session = &mut config.session;
+            session
+                .agent_acp_cmd
+                .insert("zzacct".into(), "/state/wrappers/acct-acp.sh".into());
+            session
+                .agent_execution_as
+                .insert("zzacct".into(), "claude".into());
+            session
+                .agent_config_dir
+                .insert("zzacct".into(), "~/.claude-acct".into());
+        })
+        .unwrap();
+        let path = std::path::Path::new("/nonexistent");
+        assert!(structured_fork_capable_in("default", path, "zzacct", None));
     }
 
     /// An OMP fork reads the parent's transcript on the host, so a sandboxed

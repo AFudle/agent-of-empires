@@ -114,7 +114,7 @@ impl AgentRegistry {
         Some(crate::acp::resolved_agent::builtin_env(&agent.spec))
     }
 
-    fn builtin() -> Self {
+    pub(crate) fn builtin() -> Self {
         // (name, command, args, description)
         let defaults: Vec<(&str, &str, &[&str], &str)> = vec![
             (
