@@ -934,12 +934,15 @@ the Daemon runs. It installs to npm's own prefix, or over the copy that shadows
 that prefix on the `PATH` the Session's connector starts with.
 
 A plugin's adapter installs from the plugin's approved lock, under a name of its
-own (`aoe-connector-<hash>`), so the image's copy stays in place. When that lock is
-refused, `npm_installable` is false, `install_refused` says why, and
-`install-agent` returns `400` with `error: "adapter_refused"`. A `409` with
-`error: "adapter_changed"` means the plugin's approval changed during the
-install or could not be confirmed: the container keeps the connector it had, so
-send the request again. The command by hand reads the plugin's files when it
+own (`aoe-connector-<hash>`), so the image's copy stays in place. When the
+plugin's proxy failed and the bundled agent that AoE fell back to failed too,
+the install is the bundled agent's instead.
+
+When the plugin's lock is refused, `npm_installable` is false, `install_refused`
+says why, and `install-agent` returns `400` with `error: "adapter_refused"`. A
+`409` with `error: "adapter_changed"` means the plugin's approval changed during
+the install or could not be confirmed: the container keeps the connector it had,
+so send the request again. The command by hand reads the plugin's files when it
 runs, without those checks.
 
 `install-agent` returns `504` with `error: "install_timeout"` when npm runs for

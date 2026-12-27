@@ -1722,10 +1722,12 @@ impl<S: BroadcastSink> Drain<S> {
             }
             if let Ok(last) = self
                 .with_drain_writes(respawn_lease, events.len(), false, |_, enqueue| {
-                    if super::launch::blames_adapter_binary(&e) {
-                        lock_recover(&self.incompatible_adapters)
-                            .insert(session_id.clone(), super::IncompatibleAdapter::of(config));
-                    }
+                    super::IncompatibleAdapter::record(
+                        &self.incompatible_adapters,
+                        session_id,
+                        config,
+                        super::launch::blames_adapter_binary(&e),
+                    );
                     let last = events.len() - 1;
                     events.iter().enumerate().fold(None, |_, (index, event)| {
                         enqueue(event, None, index == last)

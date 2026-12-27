@@ -303,8 +303,9 @@ pub enum ResumeReservationOutcome {
     AlreadyPresent,
 }
 
-/// The adapter a compatibility rejection blamed.
+/// The adapter a failed launch leaves to be installed or updated.
 struct IncompatibleAdapter {
+    agent: String,
     spec: AgentSpec,
     /// A neutral boot ran it in place of the plugin's.
     fallback: bool,
@@ -313,8 +314,26 @@ struct IncompatibleAdapter {
 impl IncompatibleAdapter {
     fn of(config: &SpawnConfig) -> Self {
         Self {
+            agent: config.agent_key.clone(),
             spec: config.spec.clone(),
             fallback: config.degraded.is_some() && config.spec.plugin_adapter.is_none(),
+        }
+    }
+
+    /// Record what a failed launch ran: an adapter `blamed` for its version, or a neutral boot's,
+    /// whatever failed. Any other failure ends an earlier neutral boot's claim.
+    fn record(
+        adapters: &std::sync::Mutex<HashMap<String, Self>>,
+        session_id: &str,
+        config: &SpawnConfig,
+        blamed: bool,
+    ) {
+        let failed = Self::of(config);
+        let mut adapters = lock_recover(adapters);
+        if blamed || failed.fallback {
+            adapters.insert(session_id.to_string(), failed);
+        } else if adapters.get(session_id).is_some_and(|a| a.fallback) {
+            adapters.remove(session_id);
         }
     }
 }
@@ -367,7 +386,7 @@ pub struct Supervisor<S: BroadcastSink> {
     claim_reopen_hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Build-stale sessions draining a turn before the reconciler respawns them.
     respawn_pending: SharedSet,
-    /// Sessions parked on a compatibility rejection, keyed to the failing adapter.
+    /// The adapter each parked Session's last launch failed on; see [`IncompatibleAdapter::record`].
     incompatible_adapters: Arc<std::sync::Mutex<HashMap<String, IncompatibleAdapter>>>,
     /// Sessions the reconciler must fresh-spawn next tick, bypassing its `attempted` guard.
     force_respawn: SharedSet,
@@ -748,16 +767,11 @@ impl<S: BroadcastSink> Supervisor<S> {
             .and_then(|(_, identity)| identity)
     }
 
-    fn mark_incompatible_adapter(&self, session_id: &str, config: &SpawnConfig) {
-        lock_recover(&self.incompatible_adapters)
-            .insert(session_id.to_string(), IncompatibleAdapter::of(config));
-    }
-
-    /// The bundled adapter whose version parked this Session after its plugin's proxy failed.
-    pub fn incompatible_fallback(&self, session_id: &str) -> Option<AgentSpec> {
+    /// The bundled adapter `agent`'s last launch failed on, after its plugin's proxy failed.
+    pub fn failed_fallback(&self, session_id: &str, agent: &str) -> Option<AgentSpec> {
         lock_recover(&self.incompatible_adapters)
             .get(session_id)
-            .filter(|adapter| adapter.fallback)
+            .filter(|adapter| adapter.fallback && adapter.agent == agent)
             .map(|adapter| adapter.spec.clone())
     }
 
@@ -884,6 +898,7 @@ impl<S: BroadcastSink> Supervisor<S> {
         if let Ok(mut guard) = self.next_seqs.lock() {
             guard.remove(session_id);
         }
+        lock_recover(&self.incompatible_adapters).remove(session_id);
         lock_recover(&self.startup_failures).remove(session_id);
         lock_recover(&self.explicit_retries).remove(session_id);
         lock_recover(&self.respawned_in_place).remove(session_id);

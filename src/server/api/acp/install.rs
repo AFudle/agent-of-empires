@@ -427,7 +427,7 @@ async fn session_adapter(
     // After a neutral boot, the copy to update is the image's, not the plugin's.
     let adapter = match (
         adapter,
-        state.acp_supervisor.incompatible_fallback(&instance.id),
+        state.acp_supervisor.failed_fallback(&instance.id, &agent),
     ) {
         (Ok((_, Some(AdapterRef::Plugin(_)))), Some(spec)) if instance.is_sandboxed() => {
             let owner = spec.adapter_ref();

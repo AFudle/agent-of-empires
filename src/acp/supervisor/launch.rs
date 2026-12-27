@@ -499,9 +499,12 @@ impl<S: BroadcastSink> Supervisor<S> {
                     drop(warmup_guard);
                     return Err(self.cancelled_spawn(&lease).await);
                 }
-                if blames_adapter_binary(&err) {
-                    self.mark_incompatible_adapter(session_id, &config);
-                }
+                super::IncompatibleAdapter::record(
+                    &self.incompatible_adapters,
+                    session_id,
+                    &config,
+                    blames_adapter_binary(&err),
+                );
                 let deferred =
                     matches!(err, AcpError::RateLimited(_)) && lease.defers_rate_limit_rejection();
                 if !deferred {
@@ -6504,11 +6507,18 @@ time.sleep(60)
             format!("{}/bin/opencode", data_dir.to_string_lossy())
         );
         assert_eq!(config.spec.args, ["--verbose", "acp"]);
-        // Only the adapter of a neutral boot is the one an update must repair.
-        use super::super::IncompatibleAdapter;
-        assert!(!IncompatibleAdapter::of(&config).fallback);
+        // An install repairs the adapter a neutral boot failed on, until a launch fails without one.
+        let failed = std::sync::Mutex::default();
+        let record = |config: &SpawnConfig| {
+            super::super::IncompatibleAdapter::record(&failed, "s", config, false);
+            let failed = failed.lock().unwrap();
+            failed.get("s").is_some_and(|a| a.fallback)
+        };
+        assert!(!record(&config));
         config.degraded = Some("Acme".into());
-        assert!(IncompatibleAdapter::of(&config).fallback);
+        assert!(record(&config));
+        config.degraded = None;
+        assert!(!record(&config));
     }
 
     /// A cold install checks the agent CLI without writing it into the launch env, so a
