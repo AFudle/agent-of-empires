@@ -208,6 +208,21 @@ pub fn structured_fork_capable(tool: &str, agent_name: Option<&str>) -> bool {
             })
 }
 
+/// The bundled agent `name` stands for: a takeover's own id or alias names the tool it took
+/// over, so fork checks judge that tool. Any other name stands for itself.
+fn bundled_name<'a>(registry: &'a crate::acp::AgentRegistry, name: &'a str) -> &'a str {
+    if builtin_acp_registry().get(name).is_some() {
+        return name;
+    }
+    registry
+        .resolved(name)
+        .and_then(|row| row.paired_tool.as_deref())
+        .filter(|tool| {
+            builtin_acp_registry().get(tool).is_some() && registry.builtin_row(tool).is_none()
+        })
+        .unwrap_or(name)
+}
+
 /// [`structured_fork_capable`] under `session`, launched from the merged `registry`. A built-in
 /// name with no built-in row there was taken over, so it follows the config. A taken-over agent without an `agent_acp_cmd`
 /// answers for its `agent_detect_as` base. The user's own `agent_acp_cmd` forks only when
@@ -220,22 +235,25 @@ pub fn structured_fork_capable_with(
     session: &crate::session::config::SessionConfig,
 ) -> bool {
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
-    let builtin = builtin_acp_registry().get(resolved).is_some();
+    let native = bundled_name(registry, resolved);
+    let own_cmd = session.agent_acp_cmd.contains_key(resolved);
+    // A name that only a takeover declares still runs the user's own command when there is one.
+    let builtin = builtin_acp_registry().get(native).is_some() && (native == resolved || !own_cmd);
     if builtin {
-        if registry.builtin_row(resolved).is_some() {
+        if registry.builtin_row(native).is_some() {
             return structured_fork_capable(tool, agent_name);
         }
         // A takeover never adds a fork: the parent conversation may be the built-in agent's own.
-        if !structured_fork_capable(tool, agent_name) {
+        if !structured_fork_capable(native, None) {
             return false;
         }
-        if !session.agent_acp_cmd.contains_key(resolved) {
+        if !own_cmd {
             let base = registry.inherited_base(resolved, &session.agent_detect_as);
             // The base may be a takeover's own id or alias, so judge the tool its row serves.
             let served = base
                 .as_deref()
                 .and_then(|base| registry.resolved(base)?.paired_tool.as_deref());
-            return structured_fork_capable(served.unwrap_or(resolved), None);
+            return structured_fork_capable(served.unwrap_or(native), None);
         }
     }
     session
@@ -277,11 +295,9 @@ pub fn structured_fork_profile_compatible(
                 || session.agent_detect_as.contains_key(resolved)
         })
     };
-    structured_fork_capable(tool, agent_name)
-        && (crate::acp::AgentRegistry::with_defaults()
-            .builtin_row(resolved)
-            .is_some()
-            || !own_launch())
+    let registry = crate::acp::AgentRegistry::with_defaults();
+    structured_fork_capable(bundled_name(&registry, resolved), None)
+        && (registry.builtin_row(resolved).is_some() || !own_launch())
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
@@ -324,7 +340,9 @@ pub fn own_command_fork_hint(
         project_path,
     )
     .session;
-    (structured_fork_capable(tool, agent_name) && session.agent_acp_cmd.contains_key(resolved))
+    let registry = crate::acp::AgentRegistry::with_defaults();
+    (structured_fork_capable(bundled_name(&registry, resolved), None)
+        && session.agent_acp_cmd.contains_key(resolved))
         .then(|| {
             format!(
                 "This session runs your own Structured view command for {resolved}, so AoE can't tell whether it can fork. In Settings, under Agents, set Run as to claude and Settings folder to the folder that command uses, then try again."
@@ -698,7 +716,25 @@ mod tests {
             .builtin_row("claude")
             .is_none());
         assert!(forks());
+        // A session that stored the alias itself is the same takeover.
+        let alias = Some("claude-alias");
+        assert!(structured_fork_capable_in("default", path, "claude", alias));
+        assert!(structured_fork_profile_compatible(
+            "claude", alias, "default", "other"
+        ));
         crate::session::config::update_config(|config| {
+            config
+                .session
+                .agent_acp_cmd
+                .insert("claude-alias".into(), "my-claude --acp".into());
+        })
+        .unwrap();
+        assert!(!structured_fork_capable_in(
+            "default", path, "claude", alias
+        ));
+        assert!(own_command_fork_hint("default", path, "claude", alias).is_some());
+        crate::session::config::update_config(|config| {
+            config.session.agent_acp_cmd.clear();
             config
                 .session
                 .agent_detect_as
