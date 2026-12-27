@@ -1223,8 +1223,55 @@ impl Instance {
         self.detect_pane_frame(profile, session, Some(capture), Some(pane), true)
     }
 
+    /// [`Self::detect_pane_for_input`] over `visible`, the pane's visible rows, before the first
+    /// prompt of an agent with ready markers. A hook that holds input decides when no rule
+    /// published a status, on core's rules too.
+    pub fn detect_marked_pane_for_input(
+        &self,
+        session: &tmux::Session,
+        visible: &str,
+        pane: &str,
+    ) -> Option<(Option<Status>, &'static str)> {
+        let profile = &self.source_profile;
+        let hook = HookRead::load(&self.id).map(HookRead::observation);
+        let holding = hook
+            .filter(|hook| hook.status != Status::Idle && !hook.running_expired())
+            .map(|hook| (Some(hook.status), Self::HOOK_RULE));
+        let no_rule = tmux::detect::Detection::idle_by_default().rule;
+        let read = self.detect_pane_for_input(profile, session, (visible, 0), pane);
+        match read {
+            // No detector reads this agent, so only a configured rule can decide before the hook.
+            None => {
+                let tool = tmux::status_rules::detection_tool(profile, &self.tool, &self.detect_as);
+                let clean = tmux::utils::strip_ansi(visible);
+                tmux::status_rules::matched_rule(profile, &tool, &clean)
+                    .map(|status| (Some(status), tmux::CONFIGURED_RULE))
+                    .or(holding)
+            }
+            Some((status, rule))
+                if rule == no_rule
+                    || (matches!(status, None | Some(Status::Unknown))
+                        && rule != PANE_UNREADABLE_RULE) =>
+            {
+                holding.or(read)
+            }
+            // A launch clears the hook and a turn writes it, so without a write a busy core rule
+            // matched text the welcome screen or a resumed transcript quotes, which never clears.
+            Some((Some(Status::Running), rule))
+                if hook.is_none()
+                    && rule != tmux::CONFIGURED_RULE
+                    && crate::agents::native_definition(&self.tool)
+                        .is_some_and(|agent| agent.hook_config.is_some())
+                    && !self.plugin_rules_read_pane() =>
+            {
+                Some((None, rule))
+            }
+            _ => read,
+        }
+    }
+
     /// Whether a plugin's declared pane rules, not core's, read this Session's pane.
-    pub fn plugin_rules_read_pane(&self) -> bool {
+    fn plugin_rules_read_pane(&self) -> bool {
         let profile = &self.source_profile;
         let alias = tmux::status_rules::effective_detect_as(profile, &self.tool, &self.detect_as);
         let manifest_tool: &str = if alias.is_empty() { &self.tool } else { &alias };

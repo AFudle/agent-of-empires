@@ -4576,8 +4576,8 @@ impl std::error::Error for TerminalPromptBlocker {}
 
 /// Whether the visible screen, not its scrollback, shows the agent's input box. A first-run dialog
 /// is an error carrying its [`TerminalPromptBlocker`]; any other screen without
-/// a ready marker, such as a stale one that has since scrolled away, is `false`. When a plugin's
-/// rules read the pane, a marker still leaves the status read to pass.
+/// a ready marker, such as a stale one that has since scrolled away, is `false`. A marker
+/// still leaves the status read to pass.
 fn pane_accepts_automatic_input(
     instance: &Instance,
     tmux: &crate::tmux::Session,
@@ -4602,42 +4602,38 @@ fn pane_accepts_automatic_input(
     let lowered = screen.to_lowercase();
     // Without a marker nothing says the box is drawn, so the caller's own wait stood in for it.
     let ready = markers.is_empty() || markers.iter().any(|marker| lowered.contains(marker));
-    // A built-in agent is trusted on its marker alone; a plugin's rules and hook are read too.
-    let plugin_rules = instance.plugin_rules_read_pane();
-    if ready && (markers.is_empty() || plugin_rules) {
-        // No marker says the box is drawn, but a status rule can still show the
-        // agent parked on a question for a person: never type into that. A bundled
-        // fallback without a pane detector cannot rule out a dialog either, so hold
-        // its prompt when no matching rule decides; a launch-only plugin agent keeps
-        // the documented allowance.
-        match instance.detect_pane_for_input(&instance.source_profile, tmux, (&capture, 0), pane) {
+    if ready {
+        // A status rule or hook can show the agent parked on a question for a person: never
+        // type into that. A markerless bundled fallback without a pane detector cannot rule out
+        // a dialog either, so hold its prompt when no matching rule decides; a launch-only
+        // plugin agent keeps the documented allowance.
+        let read = if markers.is_empty() {
+            instance.detect_pane_for_input(&instance.source_profile, tmux, (&capture, 0), pane)
+        } else {
+            instance.detect_marked_pane_for_input(tmux, &capture, pane)
+        };
+        match read {
             Some((Some(crate::session::Status::Waiting), _)) => {
                 return Err(TerminalPromptBlocker::AgentWaiting.into());
             }
             Some((Some(crate::session::Status::Running | crate::session::Status::Error), _)) => {
                 return Ok(false);
             }
-            None if crate::tmux::no_detector_verdict(
-                &instance.source_profile,
-                &instance.tool,
-                &instance.detect_as,
-                Some(&screen),
-            ) == crate::tmux::NoDetectorVerdict::Waiting =>
-            {
-                return Err(TerminalPromptBlocker::AgentWaiting.into());
-            }
-            None if crate::tmux::no_detector_verdict(
-                &instance.source_profile,
-                &instance.tool,
-                &instance.detect_as,
-                Some(&screen),
-            ) == crate::tmux::NoDetectorVerdict::NotYet =>
-            {
-                return Ok(false);
-            }
             Some((None, crate::session::PANE_UNREADABLE_RULE)) => {
                 return Err(TerminalPromptBlocker::PaneUnreadable.into());
             }
+            None if markers.is_empty() => match crate::tmux::no_detector_verdict(
+                &instance.source_profile,
+                &instance.tool,
+                &instance.detect_as,
+                Some(&screen),
+            ) {
+                crate::tmux::NoDetectorVerdict::Waiting => {
+                    return Err(TerminalPromptBlocker::AgentWaiting.into());
+                }
+                crate::tmux::NoDetectorVerdict::NotYet => return Ok(false),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -8091,11 +8087,11 @@ command = "launch-helper"
         assert!(pending_turn(&service, "sess-launch-only").await.is_none());
     }
 
-    /// A ready marker does not hide a hook that holds input when a plugin's rules read the pane;
-    /// a built-in agent is trusted on its marker alone.
+    /// A ready marker does not hide a rule or hook that holds input, whichever rules
+    /// read the pane, and a healthy welcome screen still takes the prompt.
     #[test]
     #[serial_test::serial]
-    fn a_ready_marker_still_reads_a_plugins_rules_and_hook() {
+    fn a_ready_marker_still_reads_the_rules_and_hook() {
         if !crate::tmux::is_tmux_available() {
             crate::test_require::skip_or_fail("tmux not available");
             return;
@@ -8120,6 +8116,11 @@ mode = "native_or_pane"
 [[agent_integrations.detection.pane]]
 status = "waiting"
 contains = "proceed?"
+[[agent_integrations]]
+tool = "launch-only-helper"
+command = "launch-only-helper"
+[agent_integrations.launch]
+ready_markers = ["shift+tab to cycle"]
 "#,
         )
         .unwrap();
@@ -8134,32 +8135,89 @@ contains = "proceed?"
                 manifest_hash: String::new(),
                 granted: true,
             }]);
-        // (hook, whether a plugin agent accepts input), `None` for a refusal.
-        let cases = [
-            (None, Some(true)),
-            (Some("idle"), Some(true)),
-            (Some("running"), Some(false)),
-            (Some("waiting"), None),
-        ];
-        for (tool, plugin_rules) in [("marked-helper", true), ("claude", false)] {
-            let mut inst = terminal_turn_instance(&format!("sess-{tool}"), tool, "unused");
+        let footer = "bypass permissions on (shift+tab to cycle)";
+        let rule = "\u{2500}".repeat(20);
+        let welcome = format!(
+            "Claude Code\n{rule}\n\u{276f} \x1b[2mTry \"fix lint\"\x1b[0m\n{rule}\n{footer}"
+        );
+        let quoted = format!("What's new\nFixed \"esc to interrupt\" hint\n{welcome}");
+        let viewer = format!("Showing detailed transcript\nctrl+o to toggle\n{footer}");
+        let opencode = include_str!("../../tests/fixtures/opencode/idle/002_mini.txt")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split("   ").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let busy = format!("{opencode}\nesc interrupt");
+        let (yes, hold, refuse) = (Some(true), Some(false), None);
+        // What the pane accepts with no hook, then an idle, running and waiting one.
+        for (case, tool, alias, screen, accepts) in [
+            (
+                "plugin",
+                "marked-helper",
+                "",
+                footer,
+                [yes, yes, hold, refuse],
+            ),
+            (
+                "no-rules",
+                "launch-only-helper",
+                "",
+                footer,
+                [yes, yes, hold, refuse],
+            ),
+            (
+                "alias",
+                "marked-helper",
+                "claude",
+                footer,
+                [yes, yes, hold, refuse],
+            ),
+            ("no-match", "claude", "", footer, [yes, yes, hold, refuse]),
+            ("kept", "claude", "", &viewer, [yes, yes, hold, refuse]),
+            // Claude's drawn box outranks a waiting hook.
+            ("welcome", "claude", "", &welcome, [yes, yes, hold, yes]),
+            ("quoted", "claude", "", &quoted, [yes, hold, hold, hold]),
+            (
+                "welcome",
+                "opencode",
+                "",
+                &opencode,
+                [yes, yes, hold, refuse],
+            ),
+            ("busy", "opencode", "", &busy, [hold, hold, hold, hold]),
+        ] {
+            let mut inst = terminal_turn_instance(&format!("sess-{tool}-{case}"), case, "unused");
             inst.project_path = temp.path().to_string_lossy().to_string();
             inst.tool = tool.into();
             inst.command = tool.into();
-            assert_eq!(inst.plugin_rules_read_pane(), plugin_rules, "{tool}");
-            let script = "echo 'bypass permissions on (shift+tab to cycle)'; exec cat";
-            let pane = start_terminal_pane(&inst, script, false);
-            wait_for_pane(&pane, |screen| screen.contains("shift+tab"));
+            inst.detect_as = alias.into();
+            let file = temp.path().join("screen");
+            std::fs::write(&file, screen).unwrap();
+            let script = format!("cat '{}'; exec cat", file.display());
+            let pane = start_terminal_pane(&inst, &script, false);
+            let last = screen.trim_end().lines().last().unwrap().trim();
+            wait_for_pane(&pane, |shown| shown.contains(last));
             let tmux = crate::tmux::Session::from_name(pane.name());
             let pane_id = crate::tmux::test_helpers::only_pane_id(pane.name());
-            for (hook, accepts) in cases {
-                if let Some(hook) = hook {
+            for (hook, expected) in ["", "idle", "running", "waiting"].into_iter().zip(accepts) {
+                if !hook.is_empty() {
                     let dir = crate::hooks::ensure_instance_dir_path(&inst.id).unwrap();
                     std::fs::write(dir.join("status"), hook).unwrap();
                 }
-                let read = pane_accepts_automatic_input(&inst, &tmux, &pane_id).ok();
-                let expected = if plugin_rules { accepts } else { Some(true) };
-                assert_eq!(read, expected, "{tool} {hook:?}");
+                let read = pane_accepts_automatic_input(&inst, &tmux, &pane_id);
+                assert_eq!(
+                    read.as_ref().ok().copied(),
+                    expected,
+                    "{tool} {case} {hook:?}"
+                );
+                if let Err(error) = read {
+                    assert_eq!(
+                        error.downcast_ref::<TerminalPromptBlocker>(),
+                        Some(&TerminalPromptBlocker::AgentWaiting),
+                        "{tool} {case} {hook:?}"
+                    );
+                }
             }
             crate::hooks::cleanup_hook_status_dir(&inst.id);
         }

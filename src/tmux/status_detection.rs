@@ -10,6 +10,9 @@ use super::detect::{
 };
 use super::utils::strip_ansi;
 
+/// The rule a read reports when a configured status rule decides.
+pub const CONFIGURED_RULE: &str = "configured_status_rule";
+
 /// Whether a native definition actually reads the pane. Hook-only and native-only
 /// definitions report no pane-derived status.
 pub(crate) fn has_builtin_pane_detector(agent: &crate::agents::AgentDef) -> bool {
@@ -344,7 +347,7 @@ impl<'a> DetectionPlan<'a> {
             return Detection {
                 status: Some(status),
                 visible: true,
-                rule: "configured_status_rule",
+                rule: CONFIGURED_RULE,
                 diagnostic: None,
                 mode: self.mode_detector.mode_label(clean),
             };

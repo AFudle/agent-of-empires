@@ -1172,8 +1172,10 @@ remain sanitized rather than exposing their internal causes.
 `initial_prompt` is sent to the agent as its first turn, never before the
 agent is ready. Structured sessions deliver it once the worker is live and
 retry until it lands. A terminal session running an agent with a ready marker
-waits up to 60 seconds for that marker, then types it. A terminal session that has not been launched (`aoe add` without
-`--launch`, status `stopped`) keeps its prompt until the agent starts. An agent
+waits up to 60 seconds for that marker, then reads the agent's status rules and
+hook: a dialog or question refuses the prompt, and a busy or failed agent holds
+it, with no time limit, until a later check about every 2 seconds passes. A
+terminal session that has not been launched (`aoe add` without `--launch`, status `stopped`) keeps its prompt until the agent starts. An agent
 without a ready marker has none to wait for: it gets a full 5 seconds to start,
 then is typed into. Its status rules are still read before typing, so a dialog
 they report holds the prompt back, and a markerless agent with no status rules
@@ -1188,7 +1190,7 @@ then also carries `initial_prompt_error_code`: `agent_folder_not_trusted`
 `agent_folder_trust_refused` (the same dialog with pre-trust in effect: AoE could not
 write the trust record, and the Daemon log may say why; trust the folder in the session),
 `agent_bypass_not_accepted` (open the session once and accept it), or
-`agent_waiting` (a markerless agent is waiting on a dialog: answer it in the
+`agent_waiting` (the agent is waiting on a dialog or question: answer it in the
 session). Text a
 person typed into Claude Code's or Antigravity CLI's input box and has not sent keeps the wait
 going; if it is still there at the end, nothing is typed and the code is
