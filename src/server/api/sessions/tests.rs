@@ -5003,7 +5003,7 @@ fn a_structured_fork_runs_the_parents_agent() {
         row("claude", Some("claude-acct"), "named-first"),
         row("claude-acct", None, "named-first"),
     ];
-    let path = rows[0].repo_config_path();
+    let path = rows[0].project_path.as_str();
     let ok = |agent: Option<&str>| Ok(agent.map(str::to_string));
     for (parent, tool, agent_name, want) in [
         ("tool-only", "claude-acct", None, ok(None)),
@@ -5082,7 +5082,7 @@ async fn create_holds_a_structured_fork_to_the_parents_agent_and_profile() {
     // `fork_from`, from the served "test" profile.
     for (agent_name, refusal) in [
         ("claude", "the agent of the session it forks"),
-        ("claude-acct", "the profile of the session it forks"),
+        ("claude-acct", "the source session's profile and project"),
     ] {
         let response = create::create_session(
             State(state.clone()),

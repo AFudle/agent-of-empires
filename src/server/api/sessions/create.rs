@@ -341,7 +341,7 @@ pub(super) async fn resolve_canonical_fork_seed(
             &source.tool,
             source.agent_name.as_deref(),
             (&source.source_profile, source.repo_config_path()),
-            (&profile, std::path::Path::new(&body.path)),
+            (&profile, fork_config_path(source, &body.path)),
         ) {
             return Err(api_error(
                 StatusCode::CONFLICT,
@@ -383,6 +383,19 @@ fn acp_agent_key<'a>(tool: &'a str, agent_name: Option<&'a str>) -> &'a str {
     agent_name.filter(|s| !s.is_empty()).unwrap_or(tool)
 }
 
+/// Where the child of `parent` created at `path` reads its repository config: a workspace
+/// fork names the workspace directory and launches in the same checkout as its parent.
+fn fork_config_path<'a>(
+    parent: &'a crate::session::Instance,
+    path: &'a str,
+) -> &'a std::path::Path {
+    if path == parent.project_path {
+        parent.repo_config_path()
+    } else {
+        std::path::Path::new(path)
+    }
+}
+
 /// The `agent_name` a structured fork of `parent_id` runs, held to the agent of
 /// the rows that recorded that conversation as `fork_session_id` holds it. A
 /// request naming no agent under the parent's tool inherits the parent's
@@ -391,7 +404,7 @@ fn acp_agent_key<'a>(tool: &'a str, agent_name: Option<&'a str>) -> &'a str {
 pub(super) fn structured_fork_agent_name(
     rows: &[crate::session::Instance],
     parent_id: &str,
-    (profile, path): (&str, &std::path::Path),
+    (profile, path): (&str, &str),
     tool: &str,
     agent_name: Option<&str>,
 ) -> Result<Option<String>, &'static str> {
@@ -426,7 +439,7 @@ pub(super) fn structured_fork_agent_name(
             &row.tool,
             row.agent_name.as_deref(),
             (&row.source_profile, row.repo_config_path()),
-            (profile, path),
+            (profile, fork_config_path(row, path)),
         )
     }) {
         return Err(FORK_PROFILE_MISMATCH);
@@ -2104,7 +2117,7 @@ pub(crate) async fn create_session_with(
             match structured_fork_agent_name(
                 &instances,
                 parent_id,
-                (validation_profile, std::path::Path::new(&body.path)),
+                (validation_profile, &body.path),
                 &body.tool,
                 body.agent_name.as_deref(),
             ) {
