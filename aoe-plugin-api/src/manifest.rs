@@ -2649,12 +2649,6 @@ fn validate_agent_pane_rules(
         }
     }
     if let Some(input_box) = &detection.input_box {
-        check(
-            // The host compiles it wrapped, anchored at the line start.
-            regex::Regex::new(&format!("^(?:{})", input_box.prompt))
-                .is_ok_and(|prompt| !prompt.is_match("")),
-            format!("{at}.input_box.prompt must be a regex that does not match an empty line"),
-        );
         patterns.push((
             format!("{at}.input_box.prompt"),
             &input_box.prompt,
@@ -2699,6 +2693,28 @@ fn validate_agent_pane_rules(
         patterns.len() <= AGENT_PANE_PATTERNS_MAX,
         format!("{at} must hold at most {AGENT_PANE_PATTERNS_MAX} patterns"),
     );
+    // Over a count limit the manifest is refused already, so compile nothing.
+    if pane.len() > AGENT_PANE_RULES_MAX
+        || detection.markers.len() > AGENT_PANE_MARKERS_MAX
+        || clauses > AGENT_PANE_CLAUSES_MAX
+        || patterns.len() > AGENT_PANE_PATTERNS_MAX
+    {
+        return;
+    }
+    if let Some(input_box) = &detection.input_box {
+        // The host compiles it wrapped, anchored at the line start.
+        let prompt = format!("^(?:{})", input_box.prompt);
+        check(
+            prompt.len() <= AGENT_PANE_RULE_TEXT_MAX
+                && regex::RegexBuilder::new(&prompt)
+                    .size_limit(REGEX_SIZE)
+                    .build()
+                    .is_ok_and(|prompt| !prompt.is_match("")),
+            format!(
+                "{at}.input_box.prompt must be a regex that does not match an empty line, of at most {AGENT_PANE_RULE_TEXT_MAX} bytes as ^(?:prompt)"
+            ),
+        );
+    }
     for (at, pattern, regex_size) in patterns {
         let text_ok = !pattern.trim().is_empty() && pattern.chars().all(declaration_character_ok);
         if let Some(regex_size) = regex_size {
