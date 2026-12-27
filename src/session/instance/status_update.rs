@@ -43,8 +43,8 @@ fn visible_rows(capture: &str, height: usize) -> &str {
 
 /// Core's input checks for an owned Session over the visible rows of the frame `plan` read: a
 /// dialog it reads as waiting refuses input whatever the declared `status`, and its prompt box
-/// counts, as `observation` reads it, when the declared read is idle. `height` is the pane height the caller read once, so
-/// every check of one read agrees on the rows.
+/// counts, as `observation` reads it, when the declared read is idle or kept the last status.
+/// `height` is the pane height the caller read once, so every check of one read agrees on the rows.
 fn owned_input_status(
     plan: &tmux::DetectionPlan,
     status: Option<(Option<Status>, &'static str)>,
@@ -82,7 +82,8 @@ fn owned_input_status(
             status
         };
     };
-    let idle = matches!(status, Some((Some(Status::Idle), _)));
+    // A kept status that no hook replaced leaves the prompt box to core, as an idle read does.
+    let idle = matches!(status, Some((None | Some(Status::Idle), _)));
     plan.owned_input_read(&tmux::utils::strip_ansi(rows), idle, observation)
         .map_or(status, |(read, rule)| Some((Some(read), rule)))
 }
@@ -2146,7 +2147,8 @@ contains = "task failed"
                 (kept, Status::Running, fresh, Some(Status::Running)),
                 (kept, Status::Running, stale, None),
                 (kept, Status::Error, stale, Some(Status::Error)),
-                (kept, Status::Idle, fresh, None),
+                // Core's own read of a takeover sees the idle hook.
+                (kept, Status::Idle, fresh, owned.then_some(Status::Idle)),
                 (unmatched, Status::Waiting, stale, Some(Status::Waiting)),
                 (unmatched, Status::Running, fresh, Some(Status::Running)),
                 (unmatched, Status::Running, stale, Some(Status::Idle)),
@@ -2178,6 +2180,38 @@ contains = "task failed"
             command: "claude-next".into(),
         });
         check(&claude, true, true);
+
+        // Core's prompt box counts behind a kept status, unless a hook or core's dialog holds input.
+        let plan = tmux::DetectionPlan::for_instance(&claude, "", "claude", "claude").unwrap();
+        let rule = "\u{2500}".repeat(20);
+        let prompt = format!("{rule}\n\u{276f} \n{rule}");
+        let dialog = "Do you want to proceed?\n  \u{276f} 1. Yes\n    2. No\n\n  Esc to cancel";
+        for (screen, hook, expected) in [
+            (
+                prompt.as_str(),
+                Some(Status::Idle),
+                (Some(Status::Idle), "ready_prompt"),
+            ),
+            (prompt.as_str(), None, (Some(Status::Idle), "ready_prompt")),
+            (
+                prompt.as_str(),
+                Some(Status::Waiting),
+                (Some(Status::Waiting), Instance::HOOK_RULE),
+            ),
+            ("quiet", None, kept),
+        ] {
+            let hook = hook.map(|status| tmux::detect::HookObservation {
+                status,
+                age: Some(fresh),
+            });
+            let observation = tmux::Observation::new("", hook);
+            let input =
+                owned_input_status(&plan, Some(kept), None, (screen, 0), None, &observation);
+            assert_eq!(input, Some(expected), "{screen} {hook:?}");
+        }
+        let observation = tmux::Observation::new("", None);
+        let input = owned_input_status(&plan, Some(kept), None, (dialog, 0), None, &observation);
+        assert_eq!(input.unwrap().0, Some(Status::Waiting));
     }
 
     #[test]
