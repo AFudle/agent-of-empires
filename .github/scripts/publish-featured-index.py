@@ -28,7 +28,11 @@ INDEX = "plugins/featured.toml"
 KEYS = Path("src/plugin/featured_remote.rs")
 RELEASE = "featured-index"
 ASSET = "featured-index-v1.json"
-VERSION = re.compile(r"^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]+)?$")
+# The syntax `semver::Version::parse` accepts, or no install would pick the version.
+_NUMBER = r"(0|[1-9]\d*)"
+_PRE = r"(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+VERSION = re.compile(
+    rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(-{_PRE}(\.{_PRE})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?", re.ASCII)
 PEM = re.compile(r"-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----\n?", re.S)
 
 
@@ -56,7 +60,7 @@ def problems(old, new):
         found += [f"{plugin} {v} was revoked, which is permanent; pin a new version instead"
                   for v in was["revoked"] if v not in now["revoked"]]
     found += [f"{plugin} {v} is not a full version such as 1.0.0, so no install would pick it"
-              for plugin, e in new.items() for v in e["versions"] if not VERSION.match(v)]
+              for plugin, e in new.items() for v in e["versions"] if not VERSION.fullmatch(v)]
     found += [f"{plugin} {v} is both pinned and revoked"
               for plugin, e in new.items() for v in e["revoked"] if v in e["versions"]]
     return found
@@ -145,6 +149,8 @@ def self_test():
         ("pinned and revoked", entry({"1.0.0": "x", "1.1.0": "y"}, ["0.9.0", "1.0.0"]), "both pinned and revoked"),
         ("another source", entry({"1.0.0": "x", "1.1.0": "y"}, ["0.9.0"], "gh:o/b"), "changed its source"),
         ("a partial version", entry({"1.0.0": "x", "1.1.0": "y", "1.2": "z"}, ["0.9.0"]), "1.2 is not a full version"),
+        ("a leading zero", entry({"1.0.0": "x", "1.1.0": "y", "1.2.0-01": "z"}, ["0.9.0"]), "1.2.0-01 is not a full version"),
+        ("a prerelease", entry({"1.0.0": "x", "1.1.0": "y", "1.2.0-rc.1+b.01": "z"}, ["0.9.0"]), None),
         ("a removed plugin", {}, "was removed"),
     ]
     bad = [f"{name}: {got}" for name, new, want in cases

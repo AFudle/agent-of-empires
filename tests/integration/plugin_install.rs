@@ -453,6 +453,8 @@ async fn spawn_raw_manifests(
 #[serial]
 async fn outdated_advertises_only_featured_pinned_releases() {
     let _home = isolate();
+    // A debug build fetches the signed list only from this address.
+    std::env::remove_var("AOE_UPDATE_API_BASE");
     let id = "agent-of-empires.pinned";
     let base = tempfile::tempdir().unwrap();
     let manifest = |version: &str| {
@@ -469,7 +471,8 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     let work = base.path().join("work");
     let v1_hash = agent_of_empires::plugin::integrity::tree_hash(&work).unwrap();
     write_featured_versions(base.path(), id, source, &[("1.0.0", v1_hash.as_str())]);
-    let too_new = manifest("2.0.0") + "aoe_version = \">=999.0.0\"\n";
+    let too_new = manifest("2.0.0").replace("api_version = 2", "api_version = 4")
+        + "aoe_version = \">=999.0.0\"\n";
     let server = spawn_raw_manifests(
         "agent-of-empires",
         "pinned",
@@ -528,7 +531,14 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     assert!(registry.get(id).is_none());
     let errors = registry.load_errors().join("\n");
     assert!(errors.contains("was withdrawn"), "{errors}");
+    let listed = registry.listed();
+    assert!(listed.iter().any(|p| p.id == id && p.withdrawn));
     assert_eq!(status_of(id).await.available.as_deref(), Some("1.0.0"));
+
+    // Automatic updates replace it without asking.
+    let sweep = agent_of_empires::plugin::auto_update::sweep(None).await;
+    assert_eq!(sweep.applied, [id], "{sweep:?}");
+    assert!(load_registry().get(id).is_some());
 
     server.abort();
     std::env::remove_var("AOE_FEATURED_INDEX_PATH");
