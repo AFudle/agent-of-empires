@@ -667,6 +667,26 @@ impl Instance {
         Ok(true)
     }
 
+    /// The profile config this launch's hooks and folder trust follow. A conversation recorded
+    /// before its agent declared a store resumes without `agent_config_dir`, so they do too.
+    fn launch_config(&self, agent: &crate::agents::AgentDef<'_>) -> crate::session::config::Config {
+        let mut config = crate::session::config::profile_config::resolve_config_or_warn(
+            &self.effective_profile(),
+        );
+        let unrouted = agent.native_store.is_some()
+            && !self.is_sandboxed()
+            && self
+                .conversation_target()
+                .and_then(|(_, binding, _)| binding)
+                .filter(|binding| binding.is_known())
+                .and_then(|binding| binding.execution.as_ref())
+                .is_some_and(|execution| execution.stores.is_empty());
+        if unrouted {
+            config.session.agent_config_dir.remove(&self.tool);
+        }
+        config
+    }
+
     fn ensure_disclosed_host_hook_path(
         &self,
         agent: Option<&crate::agents::AgentDef<'_>>,
@@ -674,9 +694,7 @@ impl Instance {
         let Some(agent) = agent else {
             return Ok(());
         };
-        let config = crate::session::config::profile_config::resolve_config_or_warn(
-            &self.effective_profile(),
-        );
+        let config = self.launch_config(agent);
         if !self.host_hook_approval_check(agent, &config)? {
             return Ok(());
         }
@@ -745,13 +763,11 @@ impl Instance {
     /// Install optional status-reporting agent hooks and mandatory authoritative identity hooks.
     pub(super) fn install_agent_hooks(&mut self, agent: Option<&crate::agents::AgentDef<'_>>) {
         self.identity_publisher_launched = false;
-        let config = crate::session::config::profile_config::resolve_config_or_warn(
-            &self.effective_profile(),
-        );
-        let agent_hooks_enabled = config.session.agent_hooks;
         let Some(agent) = agent else {
             return;
         };
+        let config = self.launch_config(agent);
+        let agent_hooks_enabled = config.session.agent_hooks;
         if !self.is_sandboxed()
             && crate::agents::hook_install_required(agent, agent_hooks_enabled)
             && !host_hooks_acknowledged()
@@ -878,15 +894,14 @@ impl Instance {
         if self.is_sandboxed() {
             return;
         }
-        let profile = self.effective_profile();
-        let config = crate::session::config::profile_config::resolve_config_or_warn(&profile);
-        if !config.session.pre_trust_agent_folders {
-            return;
-        }
         let (Some(agent), Some(home)) = (agent, host_home(&self.resolved_host_environment()))
         else {
             return;
         };
+        let config = self.launch_config(agent);
+        if !config.session.pre_trust_agent_folders {
+            return;
+        }
         let project_path = std::fs::canonicalize(&self.project_path)
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| self.project_path.clone());
@@ -1485,6 +1500,67 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&listed).unwrap()["trustedWorkspaces"],
             serde_json::json!([project.to_str().unwrap()])
         );
+    }
+
+    /// A conversation from before its agent declared a store resumes without
+    /// `agent_config_dir`, so its hooks and trust go where the agent reads them.
+    #[test]
+    #[serial_test::serial]
+    fn hooks_and_trust_follow_a_conversation_older_than_the_store() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _home_guard = crate::session::test_support::isolate_home(tmp.path());
+        let _app = crate::session::test_support::isolate_app_dir_at(tmp.path());
+        let _env = EnvGuard::unset(&["EXAMPLE_HOME"]);
+        crate::session::test_support::install_agent_plugin(
+            "acme.older",
+            "id = \"acme.older\"\nname = \"Older\"\nversion = \"1.0.0\"\napi_version = 75\n\
+             [[agent_integrations]]\ntool = \"example-helper\"\ncommand = \"example-helper\"\n\
+             [agent_integrations.launch.container_env]\nEXAMPLE_HOME = \"/opt/example\"\n\
+             [agent_integrations.store]\nconfig_dir_env = \"EXAMPLE_HOME\"\n\
+             default_dir = \".example\"\n[agent_integrations.hooks]\n\
+             settings_rel_path = \".example/settings.json\"\nformat = \"json_settings\"\n\
+             config_dir_env_var = \"EXAMPLE_HOME\"\n[[agent_integrations.hooks.events]]\n\
+             event = \"Stop\"\nstatus = \"idle\"\n[agent_integrations.trust]\n\
+             file = \".example.json\"\nlocation = \"config_dir_or_home\"\n\
+             pointer = \"/projects/{path}/trusted\"\nvalue = true\nsandbox = \"always\"\n",
+        );
+        acknowledge_hooks();
+        crate::session::config::update_config(|config| {
+            config.session.pre_trust_agent_folders = true;
+            let dir = tmp.path().join("work").to_string_lossy().into_owned();
+            let dirs = &mut config.session.agent_config_dir;
+            dirs.insert("example-helper".into(), dir);
+        })
+        .unwrap();
+        let mut inst = tool_instance("example-helper", tmp.path().to_str().unwrap());
+        inst.agent_session_id = Some("sid".into());
+        inst.agent_session_binding = Some(
+            serde_json::from_value(serde_json::json!({
+                "session_id": "sid",
+                "provenance": "observed",
+                "execution": {
+                    "agent": "example-helper", "stores": [], "configuration": [],
+                    "cwd": tmp.path(), "cwd_filesystem": "host", "filesystem": "host",
+                },
+            }))
+            .unwrap(),
+        );
+        let written = |path: &str| tmp.path().join(path).exists();
+        for work in [false, true] {
+            inst.with_hook_agent(|this, agent| {
+                this.ensure_disclosed_host_hook_path(agent).unwrap();
+                this.install_agent_hooks(agent);
+                this.ensure_host_folder_trust(agent);
+            });
+            assert!(written(".example/settings.json"));
+            assert!(written(".example.json"));
+            assert_eq!(written("work/settings.json"), work);
+            assert_eq!(written("work/.example.json"), work);
+            // A new conversation follows `agent_config_dir`.
+            inst.agent_session_id = None;
+            inst.agent_session_binding = None;
+        }
     }
 
     /// #4159: an event can install both an identity extractor and a status
