@@ -3,8 +3,8 @@ import { useEffect, useId, useRef, useState, useContext } from "react";
 
 import { useIsCoarsePointer } from "../../hooks/useIsCoarsePointer";
 import { restartSession } from "../../lib/api";
-import { reportError } from "../../lib/toastBus";
-import { SandboxImageBuildingContext, useCloseOnBuild } from "../dialogHooks";
+import { reportRestartFailed } from "../../lib/toastBus";
+import { SandboxImageBuildingContext, SessionTitleContext, useCloseOnBuild } from "../dialogHooks";
 import { dispatchFocusTerminal } from "../../lib/terminalFocus";
 import type { ShellMode } from "../PairedTerminal";
 import { Spinner } from "../Dialog";
@@ -161,6 +161,7 @@ function SignInPanel({
   const isCoarse = useIsCoarsePointer();
   const panelRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(false);
+  const sessionTitle = useContext(SessionTitleContext);
   useCloseOnBuild(restart.state === "restarting", useContext(SandboxImageBuildingContext), onLeave);
   useEffect(() => {
     mounted.current = true;
@@ -177,7 +178,7 @@ function SignInPanel({
     const result = await restartSession(sessionId);
     // A panel closed meanwhile must not close the one opened after it.
     if (!mounted.current) {
-      if (!result.ok) reportError(`Couldn't restart ${name}: ${result.message ?? "please try again."}`);
+      if (!result.ok) reportRestartFailed(sessionTitle, result.message);
       return;
     }
     if (result.ok) {

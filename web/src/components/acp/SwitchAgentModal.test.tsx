@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
-import { SandboxImageBuildingContext } from "../dialogHooks";
+import { toastBus } from "../../lib/toastBus";
+import { SandboxImageBuildingContext, SessionTitleContext } from "../dialogHooks";
 import { SwitchAgentModal } from "./SwitchAgentModal";
 
 vi.mock("../../lib/api", () => ({
@@ -119,7 +120,7 @@ describe("SwitchAgentModal (rate_limit)", () => {
   it.each([
     ["a rejection", () => mockSwitch.mockRejectedValue(new Error("boom")), /boom/],
     // The api helper returns null on 4xx/5xx without throwing.
-    ["a null response", () => mockSwitch.mockResolvedValue(null), /server returned no response/i],
+    ["a null response", () => mockSwitch.mockResolvedValue(null), /The switch failed, and the Agent may have stopped/],
   ])("surfaces a switch failure (%s) and keeps the modal open", async (_label, arrange, message) => {
     arrange();
     const { findByText, onPrefill, onClose } = mount();
@@ -130,12 +131,17 @@ describe("SwitchAgentModal (rate_limit)", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("closes once for an image build and stays open when reopened during the same switch", async () => {
-    mockSwitch.mockReturnValue(new Promise(() => {}));
+  it("closes once for an image build, stays open when reopened, and names the Session in a later failure", async () => {
+    let answer: (result: null) => void = () => {};
+    mockSwitch.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const error = vi.fn();
+    toastBus.handler = { error, info: vi.fn(), push: vi.fn(), openLink: vi.fn(), action: vi.fn(), infoAction: vi.fn() };
     const onClose = vi.fn();
     const modal = (open: boolean, building: boolean) => (
       <SandboxImageBuildingContext.Provider value={building}>
-        <SwitchAgentModal open={open} sessionId="s-1" currentAgent="claude" onClose={onClose} onPrefill={vi.fn()} />
+        <SessionTitleContext.Provider value="Groceries">
+          <SwitchAgentModal open={open} sessionId="s-1" currentAgent="claude" onClose={onClose} onPrefill={vi.fn()} />
+        </SessionTitleContext.Provider>
       </SandboxImageBuildingContext.Provider>
     );
     const { rerender, findByText } = render(modal(true, false));
@@ -145,5 +151,14 @@ describe("SwitchAgentModal (rate_limit)", () => {
     rerender(modal(true, true));
     await findByText("Switching...");
     expect(onClose).toHaveBeenCalledTimes(1);
+
+    rerender(modal(false, true));
+    answer(null);
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        "Couldn't switch Groceries to Codex. Its Agent may have stopped. Open the Session to start it, or try the switch again.",
+      ),
+    );
+    toastBus.handler = null;
   });
 });

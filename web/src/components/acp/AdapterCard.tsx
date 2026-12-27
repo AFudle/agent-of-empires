@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 import type { IncompatibleAgentDetail } from "../../lib/acpTypes";
@@ -9,7 +9,9 @@ import {
   type InstallAgentResponse,
 } from "../../lib/api";
 import { useRespawnSession } from "../../hooks/useRespawnSession";
-import { reportError } from "../../lib/toastBus";
+import { reportError } from "../../lib/logger";
+import { reportRestartFailed } from "../../lib/toastBus";
+import { SessionTitleContext } from "../dialogHooks";
 import { splitInstallHint, useAdapterInstall } from "./adapterRecovery";
 import { writeClipboard } from "../../lib/clipboard";
 import { BUTTON_INLINE, BUTTON_SECONDARY, CAPTION_INLINE } from "../../lib/surfaces";
@@ -187,13 +189,17 @@ export function AdapterCard({
       mounted.current = false;
     };
   }, []);
+  const sessionTitle = useContext(SessionTitleContext);
   const {
     state: respawnState,
     error: respawnError,
     respawn,
   } = useRespawnSession(sessionId, null, {
-    onFailed: (_status, error) => {
-      if (!mounted.current) reportError(`Couldn't restart the Agent: ${error}`);
+    onFailed: (_status, error, detail) => {
+      if (mounted.current) return;
+      reportError(`restart after an adapter fix failed: ${error}`, { target: "web.client", sessionId });
+      // With no reason from the server, the detail is the status text, which only the log gets.
+      reportRestartFailed(sessionTitle, detail === error ? "" : detail.slice(0, 200));
     },
   });
   // A version failure that arrives after a successful install is a new detail.

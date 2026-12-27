@@ -3,7 +3,7 @@ import { fetchAcpAgents, fetchContextPrimer, switchAcpAgent, type AcpAgentInfo }
 import { useAgentDisplayNames } from "../../lib/agentDisplayName";
 import { reportError } from "../../lib/toastBus";
 import { CancelButton, ConfirmButton, Dialog } from "../Dialog";
-import { SandboxImageBuildingContext, useCloseOnBuild } from "../dialogHooks";
+import { SandboxImageBuildingContext, SessionTitleContext, useCloseOnBuild } from "../dialogHooks";
 import { CHOICE, CHOICE_SELECTED } from "../../lib/surfaces";
 
 /** Hands the session to another ACP agent, then prefills (never sends) a handoff
@@ -34,6 +34,7 @@ export function SwitchAgentModal({
   const [agents, setAgents] = useState<AcpAgentInfo[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const agentName = useAgentDisplayNames();
+  const sessionTitle = useContext(SessionTitleContext);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,12 +121,15 @@ export function SwitchAgentModal({
     setError(null);
     const fail = (message: string) => {
       setError(message);
-      if (!openRef.current) reportError(`Couldn't switch agent: ${message}`);
+      if (openRef.current) return;
+      reportError(
+        `Couldn't switch ${sessionTitle} to ${agentName(selected)}. Its Agent may have stopped. Open the Session to start it, or try the switch again.`,
+      );
     };
     try {
       const result = await switchAcpAgent(sessionId, selected, null, rateLimited ? "rate_limited" : "manual");
       if (!result) {
-        fail("Switch failed: server returned no response.");
+        fail("The switch failed, and the Agent may have stopped. Try again, or close this and start the Session.");
         return;
       }
       const controller = new AbortController();

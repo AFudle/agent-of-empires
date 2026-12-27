@@ -45,7 +45,7 @@ import { composerBlockedReason, containerGoneRemedy } from "./containerGone";
 import { sessionState, type SessionState } from "./sessionState";
 import { OfflineCard, StartFailedLine, StoppedCard } from "./StateCard";
 import { useRespawnSession } from "../../hooks/useRespawnSession";
-import { SandboxImageBuildingContext } from "../dialogHooks";
+import { SandboxImageBuildingContext, SessionTitleContext } from "../dialogHooks";
 import { pickWorkerStoppedVariant } from "./workerStoppedBanner";
 import { useServerDown } from "../../lib/connectionState";
 import type { RecreateContainer } from "../sidebar/sessionActionTargets";
@@ -196,14 +196,16 @@ export function StructuredView(props: Props) {
                   }}
                 >
                   <SandboxImageBuildingContext.Provider value={!!props.sandboxImageBuilding}>
-                    <AcpChrome
-                      view={props}
-                      ctx={ctx}
-                      showClearedTurns={showClearedTurns}
-                      onToggleClearedTurns={() => setShowClearedTurns((v) => !v)}
-                      toolDensity={toolDensity}
-                      onToggleToolDensity={toggleToolDensity}
-                    />
+                    <SessionTitleContext.Provider value={props.recreateContainer.title.trim() || "the Session"}>
+                      <AcpChrome
+                        view={props}
+                        ctx={ctx}
+                        showClearedTurns={showClearedTurns}
+                        onToggleClearedTurns={() => setShowClearedTurns((v) => !v)}
+                        toolDensity={toolDensity}
+                        onToggleToolDensity={toggleToolDensity}
+                      />
+                    </SessionTitleContext.Provider>
                   </SandboxImageBuildingContext.Provider>
                 </BackgroundAgentsContext.Provider>
               )}

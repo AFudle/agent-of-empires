@@ -22,6 +22,9 @@ export function useDialogFocus(
 /** Whether the Session behind a Structured view is building its sandbox image. */
 export const SandboxImageBuildingContext = createContext(false);
 
+/** Names the Session behind a Structured view, for a toast that can show on another Session's page. */
+export const SessionTitleContext = createContext("the Session");
+
 /** Closes a dialog waiting on a launch once that launch builds the sandbox image, so the progress shows. */
 export function useCloseOnBuild(waiting: boolean, building: boolean, close: () => void) {
   useEffect(() => {
