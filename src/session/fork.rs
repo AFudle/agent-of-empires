@@ -310,6 +310,28 @@ pub fn structured_fork_capable_in(
     )
 }
 
+/// What to tell the user when the refusal is their own command standing in for a built-in
+/// agent that forks. `None` for every other refusal.
+pub fn own_command_fork_hint(
+    profile: &str,
+    project_path: &std::path::Path,
+    tool: &str,
+    agent_name: Option<&str>,
+) -> Option<String> {
+    let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
+    let session = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
+        profile,
+        project_path,
+    )
+    .session;
+    (structured_fork_capable(tool, agent_name) && session.agent_acp_cmd.contains_key(resolved))
+        .then(|| {
+            format!(
+                "This session runs your own Structured view command for {resolved}, so AoE can't tell whether it can fork. In Settings, under Agents, set Run as to claude and Settings folder to the folder that command uses, then try again."
+            )
+        })
+}
+
 /// Whether a canonical native agent supports terminal forking. An agent that
 /// declares two generations is forkable when either arm is, since the installed
 /// binary sits on one side or the other and refusing on the strength of the arm
@@ -693,6 +715,8 @@ mod tests {
         })
         .unwrap();
         assert!(!forks() && !forks_elsewhere());
+        assert!(own_command_fork_hint("default", path, "claude", None).is_some());
+        assert!(own_command_fork_hint("default", path, "codex", None).is_none());
         // A second claim drops both takeovers, so the bundled adapter launches again.
         crate::session::test_support::install_acp_agent_plugin("aoe.rival", "claude");
         assert!(forks() && forks_elsewhere());
