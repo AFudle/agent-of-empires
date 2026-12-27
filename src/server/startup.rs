@@ -600,7 +600,9 @@ pub(crate) async fn start_server(
     raise_fd_limit();
 
     if !read_only {
-        if let Err(error) = crate::plugin::install::recover_stale_publication() {
+        let recovered =
+            tokio::task::spawn_blocking(crate::plugin::install::recover_stale_publication).await;
+        if let Err(error) = recovered.map_err(anyhow::Error::from).flatten() {
             tracing::warn!(target: "plugin.install", %error, "plugin publication recovery is fenced");
         }
     }
