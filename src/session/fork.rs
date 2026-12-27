@@ -295,6 +295,7 @@ pub fn structured_fork_capable_with(
 pub fn structured_fork_profile_compatible(
     tool: &str,
     agent_name: Option<&str>,
+    project_path: &std::path::Path,
     parent_profile: &str,
     profile: &str,
 ) -> bool {
@@ -307,8 +308,11 @@ pub fn structured_fork_profile_compatible(
     let registry = crate::acp::AgentRegistry::with_defaults();
     let row = registry.resolved(resolved).map(|row| &row.id);
     let launches_row = |profile: &&str| {
-        let session =
-            crate::session::config::profile_config::resolve_config_or_warn(profile).session;
+        let session = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
+            profile,
+            project_path,
+        )
+        .session;
         registry
             .launched_row(&spawn_name(&registry, &session, tool, agent_name), &session)
             .map(|row| &row.id)
@@ -723,7 +727,7 @@ mod tests {
         let path = std::path::Path::new("/nonexistent");
         let forks = || structured_fork_capable_in("default", path, "claude", None);
         let forks_elsewhere =
-            || structured_fork_profile_compatible("claude", None, "default", "other");
+            || structured_fork_profile_compatible("claude", None, path, "default", "other");
         assert!(forks() && forks_elsewhere());
         // Reached through its own alias, the takeover still launches the same adapter.
         let manifest = crate::plugin::plugins_dir()
@@ -748,7 +752,7 @@ mod tests {
         let alias = Some("claude-alias");
         assert!(structured_fork_capable_in("default", path, "claude", alias));
         assert!(structured_fork_profile_compatible(
-            "claude", alias, "default", "other"
+            "claude", alias, path, "default", "other"
         ));
         crate::session::config::update_config(|config| {
             config
@@ -764,6 +768,26 @@ mod tests {
         // The canonical session redirected to the alias spawns with the alias's entries.
         assert!(!forks() && !forks_elsewhere());
         assert!(own_command_fork_hint("default", path, "claude", None).is_some());
+        // A repository's redirect to the alias counts across profiles too.
+        crate::session::config::update_config(|config| {
+            config.session.agent_detect_as.clear();
+        })
+        .unwrap();
+        assert!(forks_elsewhere());
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".agent-of-empires")).unwrap();
+        std::fs::write(
+            repo.path().join(".agent-of-empires/config.toml"),
+            "[session.agent_detect_as]\nclaude = \"claude-alias\"\n",
+        )
+        .unwrap();
+        assert!(!structured_fork_profile_compatible(
+            "claude",
+            None,
+            repo.path(),
+            "default",
+            "other"
+        ));
         crate::session::config::update_config(|config| {
             config.session.agent_acp_cmd.clear();
             config

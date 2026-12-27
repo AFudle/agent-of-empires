@@ -222,8 +222,8 @@ pub(crate) async fn project_sessions(
                     && !inst.is_sandboxed()
                     && crate::session::fork::structured_fork_capable_with(
                         &acp_registry,
-                        agent_key,
-                        None,
+                        &inst.tool,
+                        inst.agent_name.as_deref(),
                         cfg,
                     );
             }

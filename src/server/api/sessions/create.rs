@@ -340,6 +340,7 @@ pub(super) async fn resolve_canonical_fork_seed(
         if !crate::session::fork::structured_fork_profile_compatible(
             &source.tool,
             source.agent_name.as_deref(),
+            source.repo_config_path(),
             &source.source_profile,
             &profile,
         ) {
@@ -425,6 +426,7 @@ pub(super) fn structured_fork_agent_name(
         crate::session::fork::structured_fork_profile_compatible(
             &row.tool,
             row.agent_name.as_deref(),
+            row.repo_config_path(),
             &row.source_profile,
             profile,
         )
