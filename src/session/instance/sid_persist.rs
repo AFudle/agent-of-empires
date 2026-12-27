@@ -263,7 +263,10 @@ impl Instance {
             instance
                 .retroactive_capture_excludes
                 .clone_from(&self.retroactive_capture_excludes);
-            instance.resume_probe_failed_sid = None;
+            // A retry keeps the marker until its own probe settles.
+            instance
+                .resume_probe_failed_sid
+                .clone_from(&self.unwritten_retry_sid);
             instance.minted_launch.clone_from(&self.minted_launch);
             instance.unwritten_pin = None;
             instance.resume_intent.clone_from(&committed.intent);
@@ -294,7 +297,8 @@ impl Instance {
                         "Failed to clear taken sid from stale holder's tmux env: {e}");
                     }
                 }
-                self.resume_probe_failed_sid = None;
+                self.resume_probe_failed_sid
+                    .clone_from(&self.unwritten_retry_sid);
                 if promote_one_shot {
                     if let Ok(insts) = storage.load() {
                         if let Some(disk) = insts.into_iter().find(|i| i.id == self.id) {

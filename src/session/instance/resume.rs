@@ -177,6 +177,8 @@ impl LaunchProbe {
     }
 }
 
+type SpawnedLaunch = std::result::Result<(LaunchSidOutcome, LaunchProbe), Box<LaunchFailure>>;
+
 pub(super) struct LaunchFailure {
     pub(super) error: anyhow::Error,
     pub(super) born: Option<(LaunchProbe, ConversationState)>,
@@ -470,6 +472,9 @@ impl Instance {
     ///      `resume_probe_failed_sid` loop-breaker, and return
     ///      `StartOutcome::ResumeFailed`. A dead pane is not proof that the
     ///      sid is invalid, so this path must not clear it or launch fresh.
+    ///      The one exception is an id the last launch minted for a plugin
+    ///      that never confirmed it: it is started once more under the same
+    ///      id, and only the death of that launch is a `ResumeFailed`.
     ///   3. A launch that pins an already-stored id without resuming it
     ///      (`--session-id <sid>`, or a fork's pre-generated child id) is
     ///      probed the same way, but a death there fails the call outright
@@ -982,6 +987,64 @@ impl Instance {
             })
     }
 
+    /// The id the last launch minted, while the plugin that captures it has not confirmed it.
+    fn unconfirmed_minted_sid(&self) -> Option<String> {
+        if !self.resume_intent.is_default()
+            || !self
+                .declared_agent()
+                .is_some_and(|agent| agent.preassigns_in(self.is_sandboxed()))
+        {
+            return None;
+        }
+        let (launch_id, plugin) = match (&self.active_execution, &self.unresolved_launch) {
+            (Some(active), _) => (&active.launch_id, active.capture_plugin.as_deref()?),
+            (None, Some(launch)) => (&launch.launch_id, launch.plugin.as_str()),
+            (None, None) => return None,
+        };
+        self.minted_launch
+            .as_ref()
+            .filter(|minted| {
+                !minted.confirmed
+                    && minted.launch_id == *launch_id
+                    && crate::plugin::agent_integration::owns_capture(self, plugin)
+            })
+            .map(|minted| minted.session_id.clone())
+    }
+
+    /// Start `sid`, whose resume just died, through `new_session`. `None` when it can't be
+    /// prepared that way, which leaves the failed resume as the outcome.
+    fn spawn_unwritten_retry(
+        &mut self,
+        size: Option<(u16, u16)>,
+        storage: &dyn crate::session::SessionStore,
+        sid: &str,
+    ) -> Option<SpawnedLaunch> {
+        let expected = self.conversation_state();
+        self.unwritten_retry_sid = Some(sid.to_owned());
+        let prepared =
+            self.prepare_launch_command_in(CaptureStorage::Scoped(storage), expected.clone());
+        let spawned = match prepared {
+            Ok(prepared)
+                if !prepared.is_existing && self.agent_session_id.as_deref() == Some(sid) =>
+            {
+                tracing::info!(target: "session.store", session = %self.id, sid,
+                    "starting the unconfirmed conversation again under the same id");
+                Some(self.spawn_prepared_launch(size, storage, prepared))
+            }
+            Ok(_) => {
+                self.adopt_conversation_state(expected);
+                None
+            }
+            Err(error) => {
+                tracing::warn!(target: "session.store", session = %self.id, sid,
+                    error = %format_args!("{error:#}"), "could not prepare the same id again");
+                None
+            }
+        };
+        self.unwritten_retry_sid = None;
+        spawned
+    }
+
     /// Drops a spent fork parent, and returns a pending one whose child is absent.
     pub(crate) fn unwritten_fork_parent(&mut self) -> Option<ConversationBinding> {
         if !self.resume_intent.is_default() || self.resume_binding.is_none() {
@@ -999,10 +1062,10 @@ impl Instance {
             self.resume_binding = None;
         }
         let absent = on_disk == Some(false)
-            || self
-                .agent_session_id
-                .as_deref()
-                .is_some_and(|child| self.launch_reported_unwritten(child).is_some());
+            || self.agent_session_id.as_deref().is_some_and(|child| {
+                self.unwritten_retry_sid.as_deref() == Some(child)
+                    || self.launch_reported_unwritten(child).is_some()
+            });
         self.resume_binding.clone().filter(|_| absent)
     }
 
@@ -1182,6 +1245,7 @@ impl Instance {
         } = options;
         // Capture may refresh memory, but publication must compare against durable prior state.
         let prior = self.conversation_state();
+        let mut retryable = self.unconfirmed_minted_sid();
         let skipped_failed_resume_sid =
             self.capture_then_apply_resume_policy(storage, resume_policy);
         let mut abandoned = None;
@@ -1225,7 +1289,7 @@ impl Instance {
                 container_id: sandbox.container_id.clone(),
                 workdir: sandbox.container_workdir.clone(),
             });
-        let spawned = (|| {
+        let mut spawned = (|| {
             let mut prepared = self
                 .stop_carry_and_prepare_in(
                     storage,
@@ -1240,59 +1304,84 @@ impl Instance {
                 skipped_failed_resume_sid.is_some() || abandoned.is_some();
             self.spawn_prepared_launch(size, storage, prepared)
         })();
-        let (launch_outcome, probe) = match spawned {
-            Ok(spawned) => spawned,
-            Err(failure) => {
-                let LaunchFailure { error, born } = *failure;
-                if let Some(&cause) = error.downcast_ref::<LaunchIndeterminateCause>() {
-                    let mut expected = self.conversation_state();
-                    if saved_default {
-                        expected.intent = ResumeIntent::Default;
-                    }
-                    let probe = LaunchProbe {
-                        tmux_session: self.tmux_session()?.name().to_owned(),
-                        pane: None,
-                        expected,
-                    };
-                    let outcome = self.preserve_indeterminate_launch(
-                        storage,
-                        generation,
-                        &probe,
-                        sandbox_prior.as_ref(),
-                        cause,
-                    );
-                    if error.is::<super::kill::RevivalStateChangedBeforeRemoval>() {
-                        return match outcome {
-                            Ok(_) => Err(error),
-                            Err(pending) => {
-                                Err(pending.context(super::kill::RevivalStateChangedBeforeRemoval))
+        let mut retried: Option<String> = None;
+        let (outcome, probe) = loop {
+            let (mut launch_outcome, probe) =
+                match spawned {
+                    Ok(spawned) => spawned,
+                    Err(failure) => {
+                        let LaunchFailure { error, born } = *failure;
+                        if let Some(&cause) = error.downcast_ref::<LaunchIndeterminateCause>() {
+                            let mut expected = self.conversation_state();
+                            if saved_default {
+                                expected.intent = ResumeIntent::Default;
                             }
-                        };
+                            let probe = LaunchProbe {
+                                tmux_session: self.tmux_session()?.name().to_owned(),
+                                pane: None,
+                                expected,
+                            };
+                            let outcome = self.preserve_indeterminate_launch(
+                                storage,
+                                generation,
+                                &probe,
+                                sandbox_prior.as_ref(),
+                                cause,
+                            );
+                            if error.is::<super::kill::RevivalStateChangedBeforeRemoval>() {
+                                return match outcome {
+                                    Ok(_) => Err(error),
+                                    Err(pending) => Err(pending
+                                        .context(super::kill::RevivalStateChangedBeforeRemoval)),
+                                };
+                            }
+                            return outcome.map(|outcome| (outcome, None));
+                        }
+                        let (probe, prior) = born
+                            .as_ref()
+                            .map(|(probe, prior)| (Some(probe), Some(prior)))
+                            .unwrap_or((None, None));
+                        self.fail_reserved_launch(storage, generation, &error, probe, prior);
+                        return Err(error);
                     }
-                    return outcome.map(|outcome| (outcome, None));
+                };
+            // The retry settles as a resume does, so its death keeps the marker.
+            if let Some(sid) = &retried {
+                launch_outcome = LaunchSidOutcome::Existing { sid: sid.clone() };
+            }
+            let result = self.finish_resume_launch(
+                launch_outcome,
+                skipped_failed_resume_sid.clone(),
+                storage,
+                generation,
+                &probe,
+            );
+            let mut outcome = match result {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    // Probe cleanup addresses only the captured pane, never a new name owner.
+                    self.fail_reserved_launch(storage, generation, &error, None, None);
+                    return Err(error);
                 }
-                let (probe, prior) = born
-                    .as_ref()
-                    .map(|(probe, prior)| (Some(probe), Some(prior)))
-                    .unwrap_or((None, None));
-                self.fail_reserved_launch(storage, generation, &error, probe, prior);
-                return Err(error);
+            };
+            match &outcome {
+                StartOutcome::ResumeFailed { sid } if retryable.take().as_ref() == Some(sid) => {
+                    if let Some(retry) = self.spawn_unwritten_retry(size, storage, sid) {
+                        retried = Some(sid.clone());
+                        spawned = retry;
+                        continue;
+                    }
+                }
+                StartOutcome::Resumed if retried.is_some() => {
+                    self.resume_probe_failed_sid = None;
+                    self.last_error.clear();
+                    self.last_error_evidence = None;
+                    self.last_error_check = None;
+                    outcome = StartOutcome::Fresh;
+                }
+                _ => {}
             }
-        };
-        let result = self.finish_resume_launch(
-            launch_outcome,
-            skipped_failed_resume_sid,
-            storage,
-            generation,
-            &probe,
-        );
-        let outcome = match result {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                // Probe cleanup addresses only the captured pane, never a new name owner.
-                self.fail_reserved_launch(storage, generation, &error, None, None);
-                return Err(error);
-            }
+            break (outcome, probe);
         };
         if let StartOutcome::Indeterminate { cause } = outcome {
             return self
@@ -1310,7 +1399,10 @@ impl Instance {
             StartOutcome::Fresh | StartOutcome::FreshAfterFailedResume { .. }
         )
         .then_some(&probe.expected);
-        if let Err(error) = self.commit_lifecycle_launch(storage, generation, restart, expected) {
+        let settles_marker = restart || retried.is_some();
+        if let Err(error) =
+            self.commit_lifecycle_launch(storage, generation, settles_marker, expected)
+        {
             if let Some(&cause) = error.downcast_ref::<LaunchIndeterminateCause>() {
                 return self
                     .preserve_indeterminate_launch(

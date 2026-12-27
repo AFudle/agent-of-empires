@@ -137,6 +137,7 @@ impl Instance {
             resume_probe_failed_sid: None,
             resume_intent: ResumeIntent::Default,
             force_fresh_next_launch: false,
+            unwritten_retry_sid: None,
             extra_args_delivered_turns: None,
             launched_startup_turns: None,
             replaced_extra_args: None,

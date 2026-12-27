@@ -301,7 +301,8 @@ impl Instance {
                         &stored,
                     ) == Some(false)
                 });
-            if absent || reported_unwritten {
+            let retried = preassigns && self.unwritten_retry_sid.as_ref() == Some(&stored);
+            if absent || reported_unwritten || retried {
                 tracing::info!(
                     target: "session.store",
                     sid = %stored,

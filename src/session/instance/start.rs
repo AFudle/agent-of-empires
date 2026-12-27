@@ -2212,6 +2212,165 @@ mod tests {
         }
     }
 
+    const CAPTURE_HELPER: (&str, &str) = ("acme.capture", "capture-helper");
+
+    /// Restart a row whose last launch minted its id, after `edit`, with an agent that lives only
+    /// when its arguments match `lives`. Returns the outcome, both copies of the row, and each
+    /// launch's arguments.
+    fn restart_unwritten(
+        (plugin, tool): (&str, &str),
+        sandboxed: bool,
+        edit: impl Fn(&mut Instance),
+        lives: &str,
+    ) -> (StartOutcome, [Instance; 2], Vec<String>) {
+        use crate::session::test_support::install_login_shell_path_command;
+        let tmp = tempfile::tempdir().unwrap();
+        let (_guards, id) = preassigned_row(tmp.path(), plugin, tool, sandboxed);
+        crate::session::config::update_config(|config| config.systemd.enabled = false).unwrap();
+        let log = tmp.path().join("launches");
+        let _agent = install_login_shell_path_command(
+            tmp.path(),
+            tool,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *--resume*|*--session-id*) echo \"$*\" >> '{}' ;; esac\ncase \"$*\" in *{lives}*) exec sleep 60 ;; esac\nexit 1\n",
+                log.display()
+            ),
+        );
+        if sandboxed {
+            let shim = tmp.path().join("bin/container");
+            let script = std::fs::read_to_string(&shim)
+                .unwrap()
+                .replace("[{", "[{\"status\":\"running\",")
+                .replace(
+                    "\"mounts\":[]",
+                    "\"mounts\":[],\"labels\":{\"com.agent-of-empires.sandbox-store-generation\":\"2\"}",
+                )
+                .replace(
+                    "case \"$last\" in\n",
+                    "case \"$last\" in\n  *--resume*|*--session-id*) exec sh -c \"$(echo \"$last\" | sed s,/workspace/project,/,)\" ;;\n",
+                );
+            std::fs::write(&shim, script).unwrap();
+        }
+        let (_, mut row) = publish_start(&id, sandboxed);
+        let storage = crate::session::Storage::new_unwatched("default").unwrap();
+        storage
+            .update(|rows, _| {
+                edit(&mut rows[0]);
+                Ok(())
+            })
+            .unwrap();
+        let _pane = crate::tmux::test_helpers::TmuxTestSession::from_name(
+            row.tmux_session().unwrap().name(),
+        );
+        let outcome = row
+            .restart_with_resume_policy(None, true, ResumeAttemptPolicy::Allow)
+            .unwrap();
+        row.stop_and_flush_poller();
+        let launches = std::fs::read_to_string(&log).unwrap_or_default();
+        let stored = storage.load().unwrap().remove(0);
+        (
+            outcome,
+            [row, stored],
+            launches.lines().map(str::to_owned).collect(),
+        )
+    }
+
+    /// The agent never wrote the minted id, so resuming it fails; the same restart starts it once
+    /// more under the same id and leaves no failure behind (#7612).
+    #[test]
+    #[serial_test::serial]
+    fn a_restart_starts_an_unwritten_minted_id_again() {
+        crate::tmux::test_helpers::require_tmux!();
+        for sandboxed in [false, true] {
+            let (outcome, [row, stored], launches) =
+                restart_unwritten(CAPTURE_HELPER, sandboxed, |_| {}, "--session-id");
+
+            let sid = row.agent_session_id.clone().unwrap();
+            assert_eq!(
+                (outcome, launches),
+                (
+                    StartOutcome::Fresh,
+                    vec![format!("--resume {sid}"), format!("--session-id {sid}")]
+                ),
+                "sandboxed={sandboxed}"
+            );
+            assert_eq!(row.last_error.as_deref(), None);
+            assert!(row.last_error_evidence.is_none());
+            assert_eq!(stored.status, Status::Starting);
+            assert!(stored.lifecycle_reservation.is_none());
+            for row in [&row, &stored] {
+                assert_eq!(row.agent_session_id.as_deref(), Some(sid.as_str()));
+                assert_eq!(row.resume_probe_failed_sid, None);
+                assert_eq!(row.unresolved_launch.is_some(), sandboxed);
+                let minted = row.minted_launch.as_ref().unwrap();
+                assert_eq!(
+                    Some(minted.launch_id.as_str()),
+                    crate::plugin::agent_integration::active_launch(row)
+                );
+            }
+        }
+    }
+
+    /// A retry that dies too ends as the failed resume it was, and a confirmed id gets no retry.
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_resume_is_retried_at_most_once_and_only_while_unconfirmed() {
+        crate::tmux::test_helpers::require_tmux!();
+        for confirmed in [false, true] {
+            let (outcome, [row, stored], launches) = restart_unwritten(
+                CAPTURE_HELPER,
+                false,
+                |row| row.minted_launch.as_mut().unwrap().confirmed = confirmed,
+                "never",
+            );
+
+            let sid = row.agent_session_id.clone().unwrap();
+            let mut expected = vec![format!("--resume {sid}")];
+            if !confirmed {
+                expected.push(format!("--session-id {sid}"));
+            }
+            assert_eq!(launches, expected);
+            assert_eq!(outcome, StartOutcome::ResumeFailed { sid: sid.clone() });
+            assert_eq!(stored.status, Status::Error);
+            assert!(row.last_error.as_deref().unwrap().contains("resume failed"));
+            for row in [&row, &stored] {
+                assert_eq!(row.agent_session_id.as_deref(), Some(sid.as_str()));
+                assert_eq!(row.resume_probe_failed_sid.as_deref(), Some(sid.as_str()));
+            }
+        }
+    }
+
+    /// The retry of an unwritten Claude fork child forks its parent again: a plain fresh start of
+    /// the child would drop the parent's history.
+    #[test]
+    #[serial_test::serial]
+    fn a_restart_forks_an_unwritten_child_from_its_parent_again() {
+        crate::tmux::test_helpers::require_tmux!();
+        let parent = "11111111-2222-3333-4444-555555555555";
+        let forked = |row: &mut Instance| {
+            let mut binding = row.agent_session_binding.clone().unwrap();
+            binding.session_id = parent.into();
+            binding.provenance = ConversationProvenance::Observed;
+            row.resume_binding = Some(binding);
+        };
+        let (outcome, [_, stored], launches) =
+            restart_unwritten(("aoe.capture", "claude"), false, forked, "--fork-session");
+
+        let child = stored.agent_session_id.clone().unwrap();
+        assert_eq!(outcome, StartOutcome::Fresh, "{launches:?}");
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert!(launches[0].contains(&format!("--resume {child}")));
+        for flag in [
+            format!("--resume {parent}"),
+            format!("--session-id {child}"),
+        ] {
+            assert!(launches[1].contains(&flag), "{launches:?}");
+        }
+        assert_eq!(stored.resume_intent, ResumeIntent::Default);
+        assert_eq!(stored.resume_binding.unwrap().session_id, parent);
+        assert_eq!(stored.resume_probe_failed_sid, None);
+    }
+
     /// A `claude` conversation recorded in `store` by the fallback, then a sidecar takeover.
     fn sidecar_takeover(
         root: &std::path::Path,
