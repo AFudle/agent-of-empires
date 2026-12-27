@@ -6,10 +6,15 @@ use super::*;
 /// The rule a status read reports when the pane could not be captured and nothing else decides.
 pub const CAPTURE_FAILED_RULE: &str = "capture_failed";
 
-/// The `last_error` of a kept Error that has no explanation of its own: its pane can't be read, or
-/// could not be and no status was published since.
+/// The `last_error` of a kept Error that has no explanation while its pane can't be read.
 const PANE_UNREAD_ERROR: &str =
     "AoE could not read this Session's terminal. The Session is still in tmux, and AoE keeps trying.";
+
+/// The `last_error` of a kept Error that has no explanation while no rule publishes a status, such
+/// as over an agent's viewer. The explanation is not saved, so a Daemon restart loses it.
+const ERROR_KEPT_ERROR: &str =
+    "The last known status of this Session is Error, and AoE cannot tell the current one yet. \
+     Open the Session to check the agent. AoE keeps checking too.";
 
 /// The rule `Instance::detect_pane_for_input` reports when an owned Session's visible rows
 /// cannot be read, so its dialog check could not run.
@@ -371,6 +376,7 @@ impl Instance {
     /// refused, `lead` and the remedy. An explanation already recorded stays, and a confirmed
     /// absence marks it gone, so the Session still reads as terminated.
     fn latch_missing_pane(&mut self, absence: TmuxAbsence, message: &str, lead: &str) {
+        self.drop_kept_error_text();
         if absence == TmuxAbsence::Gone {
             self.gone_after_unreachable();
         }
@@ -524,13 +530,7 @@ impl Instance {
     ) {
         let prior = self.agent_mode.take();
         let had_mode = prior.is_some();
-        // The poll drops these texts once tmux shows the pane, but may then publish no status.
-        let unread = self.last_error.absence().is_some()
-            || self.last_error.as_deref() == Some(PANE_UNREAD_ERROR);
         let evidence = self.poll_screen(metadata, resolved_name, had_mode);
-        if unread {
-            self.explain_unread_error();
-        }
         self.settle_mode(prior, evidence);
     }
 
@@ -670,9 +670,9 @@ impl Instance {
                     self.detection.observation_key = None;
                     self.detection.hook = None;
                     self.detection.ended = false;
-                } else if self.last_error.as_deref() == Some(PANE_UNREAD_ERROR) {
+                } else {
                     // This poll reads the pane again.
-                    self.last_error.clear();
+                    self.drop_kept_error_text();
                 }
             }
         }
@@ -807,7 +807,7 @@ impl Instance {
             .then(|| prime_live(self))
             .flatten();
             let Some(live) = live else {
-                self.explain_unread_error();
+                self.explain_kept_error(PANE_UNREAD_ERROR);
                 return ModeEvidence::Unread;
             };
             live
@@ -883,10 +883,20 @@ impl Instance {
         ModeEvidence::Unread
     }
 
-    /// Gives an Error kept over an unread pane a text when it has none.
-    fn explain_unread_error(&mut self) {
+    /// Gives a kept Error `text` when it has none.
+    fn explain_kept_error(&mut self, text: &str) {
         if self.status == Status::Error && self.last_error.is_none() {
-            self.last_error.set(PANE_UNREAD_ERROR);
+            self.last_error.set(text);
+        }
+    }
+
+    /// Drops a text [`Self::explain_kept_error`] gave, which only the poll that gave it vouches for.
+    fn drop_kept_error_text(&mut self) {
+        if matches!(
+            self.last_error.as_deref(),
+            Some(PANE_UNREAD_ERROR | ERROR_KEPT_ERROR)
+        ) {
+            self.last_error.clear();
         }
     }
 
@@ -1450,6 +1460,7 @@ impl Instance {
             // A plugin reload withdrew the declaration between selection and this read, so
             // nothing describes the screen now: keep the last verdict and let the next poll
             // select again.
+            self.explain_kept_error(ERROR_KEPT_ERROR);
             return ModeEvidence::Kept { pane: None };
         };
         let observed_hook = hook.map(HookRead::observation);
@@ -1503,6 +1514,7 @@ impl Instance {
                 .is_none_or(tmux::utils::is_shell_command);
         if screen_unchanged && self.detection.pane_dead == is_dead && !recheck_wait {
             self.detection.rule = Some("screen_unchanged");
+            self.explain_kept_error(ERROR_KEPT_ERROR);
             let pane = self.mode_pane(has_mode, metadata, session, is_dead, ownership);
             return ModeEvidence::Kept { pane: Some(pane) };
         }
@@ -1553,9 +1565,11 @@ impl Instance {
         let Some(candidate) = candidate.filter(|_| capture_ok || !shell_stale) else {
             // The screen is a live agent-owned viewer, or was not read; the last known status
             // stands rather than being overwritten by what a pager shows.
-            if !capture_ok {
-                self.explain_unread_error();
-            }
+            self.explain_kept_error(if capture_ok {
+                ERROR_KEPT_ERROR
+            } else {
+                PANE_UNREAD_ERROR
+            });
             self.stamp_capture(capture_ok, activity, captured_at, is_dead);
             self.detection.rule = Some(detection.rule);
             self.detection.observation_key = observation_key;
@@ -2180,8 +2194,8 @@ contains = "task failed"
         }
     }
 
-    /// A `keep_status` screen publishes nothing, so an Error whose text spoke for an unread or
-    /// missing pane still has one; a published status replaces it.
+    /// A `keep_status` screen publishes nothing, so an Error kept over it gets a text that holds
+    /// for a pane AoE can read, also after a restart lost the saved one.
     #[test]
     #[serial_test::serial]
     fn a_kept_error_has_a_text_until_a_status_is_published() {
@@ -2191,21 +2205,29 @@ contains = "task failed"
         }
         let home = crate::session::test_support::isolate_app_dir();
         let viewer = "showing detailed transcript, ctrl+o to toggle";
-        for (label, absent, screen, expected) in [
-            ("unread, viewer", false, viewer, Some(PANE_UNREAD_ERROR)),
-            ("gone, viewer", true, viewer, Some(PANE_UNREAD_ERROR)),
-            ("unread, published", false, "turn over", None),
+        let unread = || {
+            let mut error = LastError::default();
+            error.set(PANE_UNREAD_ERROR);
+            error
+        };
+        let mut gone = LastError::default();
+        gone.latch_tmux(TmuxAbsence::Gone, TMUX_SESSION_GONE_ERROR);
+        for (label, before, screen, expected) in [
+            ("unread, viewer", unread(), viewer, Some(ERROR_KEPT_ERROR)),
+            ("gone, viewer", gone, viewer, Some(ERROR_KEPT_ERROR)),
+            (
+                "restart, viewer",
+                LastError::default(),
+                viewer,
+                Some(ERROR_KEPT_ERROR),
+            ),
+            ("unread, published", unread(), "turn over", None),
         ] {
             let mut inst = Instance::new("aoe_test_kept_error", "/tmp");
             inst.tool = "claude".into();
             inst.view = crate::session::View::Terminal;
             inst.status = Status::Error;
-            if absent {
-                inst.last_error
-                    .latch_tmux(TmuxAbsence::Gone, TMUX_SESSION_GONE_ERROR);
-            } else {
-                inst.last_error.set(PANE_UNREAD_ERROR);
-            }
+            inst.last_error = before;
             let frame = home.path().join("frame.txt");
             std::fs::write(&frame, format!("{screen}\n")).unwrap();
             let name = tmux::Session::generate_name(&inst.id, &inst.title);
@@ -2213,10 +2235,16 @@ contains = "task failed"
             assert!(wait_for_pane(&name, screen), "{label}: never painted");
             let cache = crate::tmux::SessionCacheGuard::capture();
             cache.force_present(&[name.as_str()]);
-            let metadata = live_pane_metadata(&name, "claude", None);
-            inst.update_status_with_metadata_inner(Some(&metadata), Some(&name));
-            assert_eq!(inst.status == Status::Error, expected.is_some(), "{label}");
-            assert_eq!(inst.last_error.as_deref(), expected, "{label}");
+            let before = Timestamp::now().as_unix_secs() - 100;
+            let metadata = live_pane_metadata(&name, "claude", Some(before));
+            // The second poll reuses the unchanged screen.
+            for reused in [false, true] {
+                inst.update_status_with_metadata_inner(Some(&metadata), Some(&name));
+                let rule = inst.detection.rule;
+                assert_eq!(rule == Some("screen_unchanged"), reused, "{label}");
+                assert_eq!(inst.status == Status::Error, expected.is_some(), "{label}");
+                assert_eq!(inst.last_error.as_deref(), expected, "{label}");
+            }
         }
     }
 
