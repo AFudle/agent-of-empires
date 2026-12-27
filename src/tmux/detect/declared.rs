@@ -78,7 +78,7 @@ pub fn install(declarations: Vec<(String, String, AgentDetectionDeclaration)>) {
     }
 }
 
-fn compile(agent: &str, rules: &AgentDetectionDeclaration) -> anyhow::Result<Detector> {
+pub(super) fn compile(agent: &str, rules: &AgentDetectionDeclaration) -> anyhow::Result<Detector> {
     Ok(Detector {
         manifest: Manifest::declared(agent, rules.clone())?,
         adapter: &adapter::PLAIN,

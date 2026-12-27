@@ -326,6 +326,62 @@ pub fn detect_native_only_status(_content: &str) -> Status {
 mod tests {
     use super::*;
 
+    /// Core's `claude.toml` as a plugin declares it.
+    static CLAUDE_PORT: std::sync::LazyLock<Detector> = std::sync::LazyLock::new(|| {
+        let manifest = aoe_plugin_api::PluginManifest::from_toml_str(include_str!(
+            "../../tests/fixtures/claude-port/aoe-plugin.toml"
+        ))
+        .expect("the port is a valid plugin manifest");
+        let detection = manifest.agent_integrations[0].detection.as_ref();
+        super::super::detect::compile_declared("claude", detection.expect("pane rules"))
+    });
+
+    /// Core's read of a Claude screen, checked against what a takeover Session reads through
+    /// [`CLAUDE_PORT`].
+    fn detect_claude<'a>(
+        clean: &'a str,
+        title: &'a str,
+        hook: Option<HookObservation>,
+    ) -> Detection<'a> {
+        let observation = Observation::new(title, hook, true);
+        let detector = super::super::detect::detector("claude").expect("claude has a manifest");
+        let core = detector.detect(clean, &observation);
+        let port = DetectionPlan {
+            profile: "claude-port-test",
+            rules_tool: "claude",
+            detector: Some(&CLAUDE_PORT),
+            mode_detector: detector,
+            declared_fallback: false,
+            owned: true,
+        }
+        .detect(clean, &observation);
+        assert_eq!(
+            (port.status, port.visible),
+            (core.status, core.visible),
+            "port rule {}, core rule {}, hook {hook:?}, title {title:?}: {clean}",
+            port.rule,
+            core.rule
+        );
+        core
+    }
+
+    // These two shadow the functions under test, so every Claude screen below also checks the port.
+    fn detect_via_manifest(
+        agent: &str,
+        raw_content: &str,
+        osc_title: &str,
+        hook: Option<HookObservation>,
+    ) -> Status {
+        if agent == "claude" {
+            detect_claude(&strip_ansi(raw_content), osc_title, hook);
+        }
+        super::detect_via_manifest(agent, raw_content, osc_title, hook)
+    }
+
+    fn detect_claude_status(raw_content: &str) -> Status {
+        detect_via_manifest("claude", raw_content, "", None)
+    }
+
     #[test]
     #[serial_test::serial]
     fn detection_plan_puts_configured_rules_and_the_title_in_reach() {
@@ -399,6 +455,9 @@ mod tests {
             [secs(30), secs(900), secs(1800)],
             "fixture invariant"
         );
+        let mut port: Vec<_> = CLAUDE_PORT.hook_age_bounds().collect();
+        port.sort();
+        assert_eq!(port, expected, "a hook on a screen rule bounds it too");
 
         let _registry = super::super::status_rules::ProfileRegistryGuard::take(PROFILE);
         let plan = DetectionPlan::for_manifest(PROFILE, "claude", "claude").unwrap();
@@ -422,7 +481,9 @@ mod tests {
     }
 
     fn claude_rule_matches(rule: &str, content: &str) -> bool {
-        super::super::detect::rule_matches("claude", rule, &strip_ansi(content), "", None)
+        let clean = strip_ansi(content);
+        detect_claude(&clean, "", None);
+        super::super::detect::rule_matches("claude", rule, &clean, "", None)
     }
 
     fn vibe_rule_matches(rule: &str, content: &str) -> bool {
@@ -434,13 +495,7 @@ mod tests {
     }
 
     fn claude_rule(content: &str) -> &'static str {
-        super::super::detect::detect(
-            "claude",
-            &strip_ansi(content),
-            &Observation::new("", None, true),
-        )
-        .expect("claude has a manifest")
-        .rule
+        detect_claude(&strip_ansi(content), "", None).rule
     }
 
     fn claude_fresh_bound() -> std::time::Duration {
