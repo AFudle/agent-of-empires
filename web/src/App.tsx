@@ -3911,6 +3911,7 @@ function AppContent({
                     : {
                         toStructured: false as const,
                         sessionId: switchViewTarget.sessionId,
+                        building: switchViewSession.sandbox_image_building,
                         onSwitched: () =>
                           handleSwitchedToTerminal(switchViewTarget.sessionId, switchViewTarget.preferenceAtOpen),
                       })}

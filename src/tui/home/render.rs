@@ -3893,6 +3893,7 @@ impl HomeView {
                 .and_then(|id| self.get_instance(id))
                 .is_some_and(|inst| {
                     inst.status == Status::Stopped
+                        && !inst.sandbox_image_building
                         && inst.last_error.as_deref()
                             != Some(crate::session::TMUX_SERVER_UNREACHABLE_ERROR)
                 });

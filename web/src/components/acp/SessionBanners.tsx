@@ -61,21 +61,24 @@ export function SessionBanners({
   return (
     <>
       {/* A gone container and an incompatible adapter have their own card, which owns recovery. */}
-      {state.startupError && state.startupCause?.kind !== "container_missing" && !state.incompatibleAgent && (
-        <StartupErrorBanner
-          sessionId={sessionId}
-          tool={tool}
-          message={state.startupError}
-          acpWorkerState={acpWorkerState}
-          retriedError={state.retriedError}
-          restartFailed={state.restartFailedStart}
-          restartEpoch={state.restartEpoch}
-          onRetryStarted={(epoch, message) => onRestarted?.(epoch, message)}
-          onRetryFailed={(epoch, message) => onRestartFailed?.(epoch, message)}
-          cause={state.startupCause}
-          onSwitchToTerminal={onSwitchToTerminal}
-        />
-      )}
+      {!buildingImage &&
+        state.startupError &&
+        state.startupCause?.kind !== "container_missing" &&
+        !state.incompatibleAgent && (
+          <StartupErrorBanner
+            sessionId={sessionId}
+            tool={tool}
+            message={state.startupError}
+            acpWorkerState={acpWorkerState}
+            retriedError={state.retriedError}
+            restartFailed={state.restartFailedStart}
+            restartEpoch={state.restartEpoch}
+            onRetryStarted={(epoch, message) => onRestarted?.(epoch, message)}
+            onRetryFailed={(epoch, message) => onRestartFailed?.(epoch, message)}
+            cause={state.startupCause}
+            onSwitchToTerminal={onSwitchToTerminal}
+          />
+        )}
       {state.integrationLost && <IntegrationLostBanner reason={state.integrationLost} />}
       {variant === "trashed" && <TrashedWorkerStoppedBanner sessionId={sessionId} onRestore={onRestore} />}
       {variant === "archived" && <ArchivedWorkerStoppedBanner sessionId={sessionId} />}
@@ -91,7 +94,7 @@ export function SessionBanners({
           sessionId={sessionId}
           agent={startingAgent}
           queuedPending={state.queuedPrompts.length > 0}
-          canRestart={canRestart}
+          canRestart={canRestart && !buildingImage}
           restartEpoch={state.restartEpoch}
           onRestarted={onRestarted}
           onRestartFailed={onRestartFailed}

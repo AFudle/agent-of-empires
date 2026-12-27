@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchAcpAgents, fetchContextPrimer, switchAcpAgent, type AcpAgentInfo } from "../../lib/api";
 import { useAgentDisplayNames } from "../../lib/agentDisplayName";
+import { reportError } from "../../lib/toastBus";
 import { CancelButton, ConfirmButton, Dialog } from "../Dialog";
+import { SandboxImageBuildingContext, useCloseOnBuild } from "../dialogHooks";
 import { CHOICE, CHOICE_SELECTED } from "../../lib/surfaces";
 
 /** Hands the session to another ACP agent, then prefills (never sends) a handoff
@@ -40,6 +42,12 @@ export function SwitchAgentModal({
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const rateLimited = trigger === "rate_limit";
+  useCloseOnBuild(open && submitting, useContext(SandboxImageBuildingContext), onClose);
+  // A failure after the build closed this modal has nowhere else to show.
+  const openRef = useRef(open);
+  useLayoutEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   // Reset during render; the key also tracks closed so a same-agent reopen resets again.
   const [depKey, setDepKey] = useState(() => `${open}-${currentAgent}-${rateLimited}`);
@@ -102,10 +110,14 @@ export function SwitchAgentModal({
     if (!selected) return;
     setSubmitting(true);
     setError(null);
+    const fail = (message: string) => {
+      setError(message);
+      if (!openRef.current) reportError(`Couldn't switch agent: ${message}`);
+    };
     try {
       const result = await switchAcpAgent(sessionId, selected, null, rateLimited ? "rate_limited" : "manual");
       if (!result) {
-        setError("Switch failed: server returned no response.");
+        fail("Switch failed: server returned no response.");
         return;
       }
       const controller = new AbortController();
@@ -124,7 +136,7 @@ export function SwitchAgentModal({
       onPrefill(prefill);
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Switch failed.");
+      fail(e instanceof Error ? e.message : "Switch failed.");
     } finally {
       setSubmitting(false);
     }

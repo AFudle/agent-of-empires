@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { toastBus } from "../../lib/toastBus";
+import { RecreateContainerDialog } from "../sidebar/RecreateContainerDialog";
 import { PANE_SURFACES, jsonResponse, makeSession, makeWorkspace, openRowMenu } from "./fixtures";
 
 afterEach(() => {
@@ -50,5 +51,31 @@ describe("Recreate container", () => {
       await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Recreate container" })).toBeNull());
       expect(info).toHaveBeenCalledWith("Restarting boxed on a new container…");
     }
+  });
+
+  it("closes once the image build starts, still reports a failure, and refuses a second recreate", async () => {
+    let answer: (response: Response) => void = () => {};
+    const fetchSpy = vi.fn<typeof fetch>(() => new Promise<Response>((resolve) => (answer = resolve)));
+    vi.stubGlobal("fetch", fetchSpy);
+    const error = vi.fn();
+    toastBus.handler = { error, info: vi.fn(), push: vi.fn(), openLink: vi.fn() };
+    const onClose = vi.fn();
+    const dialog = (building: boolean) => (
+      <RecreateContainerDialog sessionId="s1" sessionTitle="boxed" onClose={onClose} building={building} />
+    );
+    const first = render(dialog(false));
+    fireEvent.click(screen.getByTestId("recreate-container-confirm"));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+    first.rerender(dialog(true));
+    expect(onClose).toHaveBeenCalled();
+    first.unmount();
+    render(dialog(true));
+    fireEvent.click(screen.getByTestId("recreate-container-confirm"));
+    expect((await screen.findByRole("alert")).textContent).toContain("already running");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    answer(jsonResponse({ error: "launch_failed", message: "build failed" }, 500));
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith("Couldn't recreate boxed's container: build failed"));
   });
 });

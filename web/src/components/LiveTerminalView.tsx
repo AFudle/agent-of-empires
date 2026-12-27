@@ -607,6 +607,17 @@ export function LiveTerminalView({ session, readOnly, active = true, surface = "
     if (focused instanceof HTMLElement && focused.matches("[data-keyboard-proxy]")) focused.blur();
   }, []);
 
+  // While the image builds nothing here can start or restart, so no such action shows.
+  const building = surface !== "home" && !!session.sandbox_image_building;
+  if (building && (errorHeld || (!readOnly && ensureState !== "ready") || banner === "exited")) {
+    return (
+      <div className="flex-1 flex items-center justify-center gap-2 bg-surface-950">
+        <Spinner />
+        <span className="text-meta text-text-secondary">Building the sandbox image</span>
+      </div>
+    );
+  }
+
   if (errorHeld) return <SessionErrorPanel session={session} readOnly={readOnly} />;
 
   if (!readOnly && ensureState === "pending") {

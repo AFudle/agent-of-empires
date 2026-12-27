@@ -3,7 +3,8 @@ import { flushSync } from "react-dom";
 import { switchViewCopy, terminalSwitchPlan, type TerminalSwitchPlan } from "../lib/acpKeepContext";
 import { acpDisable, acpTerminalCheck, type TerminalCheck } from "../lib/api";
 import { CancelButton, ConfirmButton, Dialog } from "./Dialog";
-import { useBusyAction, useConfirmKeys, useDialogFocus } from "./dialogHooks";
+import { reportError } from "../lib/toastBus";
+import { useBusyAction, useCloseOnBuild, useConfirmKeys, useDialogFocus } from "./dialogHooks";
 
 type Props = {
   sessionTitle: string;
@@ -18,6 +19,8 @@ type Props = {
   | {
       toStructured: false;
       sessionId: string;
+      /** The Session is building its sandbox image. */
+      building?: boolean;
       /** The switch succeeded; the caller closes the dialog. */
       onSwitched: () => void;
     }
@@ -31,6 +34,7 @@ export function SwitchViewDialog(props: Props) {
       sessionTitle={props.sessionTitle}
       sessionId={props.sessionId}
       onSwitched={props.onSwitched}
+      building={props.building}
       onCancel={props.onCancel}
     />
   );
@@ -126,9 +130,11 @@ function ToTerminalDialog({
   sessionId,
   onSwitched,
   onCancel,
+  building = false,
 }: {
   sessionTitle: string;
   sessionId: string;
+  building?: boolean;
   onSwitched: () => void;
   onCancel: () => void;
 }) {
@@ -156,6 +162,15 @@ function ToTerminalDialog({
     return () => controller.abort();
   }, [sessionId]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useCloseOnBuild(switching, building, onCancel);
+
   const handleConfirm = async () => {
     if (check.status !== "ready" || !plan || !canConfirm || switching) return;
     setSwitching(true);
@@ -163,6 +178,9 @@ function ToTerminalDialog({
     const { context, reason } = check.data;
     const result = await acpDisable(sessionId, plan.conversation, { context, reason });
     if (result.ok) return onSwitched();
+    if (!mountedRef.current) {
+      return reportError(`Couldn't switch ${sessionTitle} to terminal: ${result.message ?? "please try again."}`);
+    }
     if (result.code === "plan_changed") {
       const fresh = await acpTerminalCheck(sessionId);
       setSwitching(false);

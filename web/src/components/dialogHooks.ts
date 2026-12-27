@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { type RefObject, createContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** Focuses `target` on mount; on unmount returns focus to `returnTo`, else the previously focused element. */
 export function useDialogFocus(
@@ -20,6 +20,18 @@ export function useDialogFocus(
 }
 
 /** Runs `action` with a busy flag that stays set on success (the dialog unmounts) and clears on failure. */
+/** Whether the Session behind a Structured view is building its sandbox image. */
+export const SandboxImageBuildingContext = createContext(false);
+
+/** Closes a dialog waiting on a launch once that launch builds the sandbox image, so the progress shows. */
+export function useCloseOnBuild(waiting: boolean, building: boolean, close: () => void) {
+  useEffect(() => {
+    // The flag arrives from the Daemon, not from anything the user did here.
+    // eslint-disable-next-line react-you-might-not-need-an-effect/no-event-handler
+    if (waiting && building) close();
+  }, [waiting, building, close]);
+}
+
 export function useBusyAction(action: () => Promise<void>) {
   const [busy, setBusy] = useState(false);
   const run = useCallback(async () => {
