@@ -177,7 +177,7 @@ function SignInPanel({
     const result = await restartSession(sessionId);
     // A panel closed meanwhile must not close the one opened after it.
     if (!mounted.current) {
-      if (!result.ok) reportError(`Couldn't restart ${name}: ${result.message}`);
+      if (!result.ok) reportError(`Couldn't restart ${name}: ${result.message ?? "please try again."}`);
       return;
     }
     if (result.ok) {

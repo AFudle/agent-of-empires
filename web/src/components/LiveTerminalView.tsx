@@ -608,7 +608,7 @@ export function LiveTerminalView({ session, readOnly, active = true, surface = "
   }, []);
 
   // While the image builds nothing here can start or restart, so no such action shows.
-  const building = surface !== "home" && !!session.sandbox_image_building;
+  const building = (surface === "agent" || surface === "paired-container") && !!session.sandbox_image_building;
   if (building && (errorHeld || (!readOnly && ensureState !== "ready") || banner === "exited")) {
     return (
       <div className="flex-1 flex items-center justify-center gap-2 bg-surface-950">

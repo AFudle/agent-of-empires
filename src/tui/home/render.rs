@@ -3893,7 +3893,6 @@ impl HomeView {
                 .and_then(|id| self.get_instance(id))
                 .is_some_and(|inst| {
                     inst.status == Status::Stopped
-                        && !inst.sandbox_image_building
                         && inst.last_error.as_deref()
                             != Some(crate::session::TMUX_SERVER_UNREACHABLE_ERROR)
                 });
@@ -4760,15 +4759,27 @@ impl HomeView {
     /// Calm placeholder for a pane that is simply gone (the generic gone-error), in
     /// place of the red crash error; the row's status icon still signals the state.
     fn render_stopped_preview(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        // A start building the sandbox image offers no second one.
+        let building = self
+            .selected_session
+            .as_ref()
+            .and_then(|id| self.get_instance(id))
+            .is_some_and(|inst| inst.sandbox_image_building);
         render_placeholder(
             frame,
             area,
             theme,
             Placeholder {
-                heading: "Stopped",
-                body: "This session isn't running.".into(),
+                heading: if building { "Starting" } else { "Stopped" },
+                body: if building {
+                    "Building the sandbox image".into()
+                } else {
+                    "This session isn't running.".into()
+                },
                 inst: None,
-                hint: self.activate_hint(theme, " to start it."),
+                hint: self
+                    .activate_hint(theme, " to start it.")
+                    .filter(|_| !building),
                 wrap: false,
             },
         );
