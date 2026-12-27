@@ -150,11 +150,16 @@ macro_rules! container_prefix {
 
 /// `sh -c <this> sh <binary> <package>`. `--force` lets npm replace a link it did not make, and
 /// `--globalconfig` keeps the image's registry and proxy settings, which npm looks up under the
-/// prefix.
+/// prefix. It fails when PATH still finds another copy; a version manager's shim, next to its `npm`
+/// and with the prefix off PATH, counts as the new one.
 const CONTAINER_INSTALL_SCRIPT: &str = concat!(
     container_prefix!(),
-    r#"exec npm install -g --force --globalconfig "$(npm config get globalconfig)" "#,
-    r#"--prefix "$p" "$2""#,
+    r#"npm install -g --force --globalconfig "$(npm config get globalconfig)" "#,
+    r#"--prefix "$p" "$2" || exit; hash -r; a=$(command -v "$1"); n=$(command -v npm); "#,
+    r#"[ "$a" -ef "$p/bin/$1" ] && exit; case ":$PATH:" in *":$p/bin:"*) ;; "#,
+    r#"*) [ "$a" ] && [ "${a%/*}" = "${n%/*}" ] && exit;; esac; "#,
+    r#"echo "npm installed $1 in $p/bin, but the Session's PATH finds ${a:-no copy} instead. "#,
+    r#"Put $p/bin first on the PATH in the sandbox environment, or remove the other copy." >&2; exit 1"#,
 );
 
 /// Builds a plugin's adapter in a directory of its own, which nothing runs yet:
@@ -1228,13 +1233,30 @@ allowlist = ["ZZ_KEY"]
                 &["shims", "usr/bin"],
                 "asdf/node",
             ),
+            (
+                "npm shim, adapter shim",
+                "asdf/node",
+                "shims/npm",
+                "shims/zeta",
+                &["shims", "usr/bin"],
+                "asdf/node",
+            ),
+            (
+                "copy outside a bin dir",
+                "usr",
+                "usr/bin/npm",
+                "tools/zeta",
+                &["tools", "usr/bin"],
+                "usr",
+            ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let at = |rel: &str| root.path().join(rel);
             let npm_script = format!(
                 "#!/bin/sh\ncase $1 in prefix) echo '{}';; config) echo npmrc;; \
                  ci) mkdir -p node_modules/pkg; printf '#!/bin/sh\\necho ran' > node_modules/pkg/cli.js;; \
-                 *) echo \"$*\";; esac\n",
+                 *) echo \"$*\"; mkdir -p \"$7/bin\"; echo '#!/bin/sh' > \"$7/bin/zeta\"; \
+                 chmod +x \"$7/bin/zeta\";; esac\n",
                 at(npm_prefix).display()
             );
             for (rel, script) in [(npm, npm_script.as_str()), (copy, "#!/bin/sh\n")] {
@@ -1252,7 +1274,9 @@ allowlist = ["ZZ_KEY"]
             )
             .unwrap();
             // The shim's own bin dir is off PATH, so a plain link there can't be found.
-            let found = layout != "npm shim";
+            let found = !layout.starts_with("npm shim") || layout == "npm shim, image copy";
+            // npm can't replace a copy outside a `bin` dir, so a core install reports it.
+            let core_ok = !matches!(layout, "npm shim" | "copy outside a bin dir");
             let run = |args: &[String], stdin: &[u8], ok: bool| {
                 use std::io::{Seek, Write};
                 let mut input = tempfile::tempfile().unwrap();
@@ -1268,7 +1292,7 @@ allowlist = ["ZZ_KEY"]
                 String::from_utf8(output.stdout).unwrap()
             };
             assert_eq!(
-                run(&core.steps("")[0][1..], b"", true),
+                run(&core.steps("")[0][1..], b"", core_ok),
                 format!(
                     "install -g --force --globalconfig npmrc --prefix {} pkg@1.0.0\n",
                     at(want).display()
