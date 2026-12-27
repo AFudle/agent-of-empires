@@ -337,5 +337,6 @@ pub(crate) fn instance() -> Value {
             }
         }),
     );
+    row["session_id_file_tool"] = json!("claude");
     round_trip_sample::<Instance>(row)
 }

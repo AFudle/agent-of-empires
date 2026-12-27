@@ -1063,6 +1063,9 @@ pub struct Instance {
     /// Set by a capture owner's absence report; consumed by the next launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) unwritten_pin: Option<UnwrittenPin>,
+    /// The tool the `session_id` file belongs to while `tool` has not launched since a switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id_file_tool: Option<String>,
     /// Poller observations must carry this through the storage CAS to update the sid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omp_capture_generation: Option<String>,
@@ -1113,11 +1116,6 @@ pub struct Instance {
     /// while that retry is prepared.
     #[serde(skip)]
     pub(super) unwritten_retry_sid: Option<String>,
-    /// Runtime-only: a restart switched the tool, so the launch removes the `session_id` file
-    /// once the outgoing agent, which may still write it, is stopped.
-    #[serde(skip)]
-    pub drop_outgoing_session_id: bool,
-
     /// Runtime-only, launch-scoped: the leading positional words of `extra_args` the
     /// outgoing launch already delivered. `None` strips every positional word;
     /// `Some(words)` drops only those. Set by the restart handler; never serialized.

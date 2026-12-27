@@ -5277,18 +5277,9 @@ async fn prepare_agent_session_inner(
         }
         started.source_profile = native.storage().profile().to_owned();
         started.file_watch = Some(worker_state.file_watch.clone());
-        // The final capture has read this file. Under another tool it would name that tool's
-        // conversation. A launch refused before it stops the old pane leaves only this removal.
-        let drops_session_id = started.tool != outgoing.tool && !account_swap;
-        if drops_session_id {
-            if let Err(error) = crate::hooks::unlink_session_id_via_guard(&started.id) {
-                tracing::warn!(target: "session.restart", session = %started.id, %error, "could not remove the previous tool's session id file");
-            }
-        }
         // Only a launch that creates its pane settles that it delivered the replacement: one
         // that fails before that puts the superseded fields back.
         crate::server::reload::merge_runtime_fields(outgoing, &mut started);
-        started.drop_outgoing_session_id |= drops_session_id;
         record_replaced_arguments(&mut started, &replaced);
         let store: &dyn crate::session::SessionStore = &native;
         let reservation_generation = started.lifecycle_generation;

@@ -960,10 +960,6 @@ impl Instance {
         if !self.can_recover_launch_child() {
             return;
         }
-        // Until the teardown removes it, the file is the outgoing tool's.
-        if self.drop_outgoing_session_id && self.capture_reads_hook_sidecar() {
-            return;
-        }
         if let Some(observation) = self.capture_freshest_conversation_in(stores) {
             if self.recovers_launch_child(Some(&observation.sid)) {
                 self.apply_conversation_observation(&observation);
@@ -1549,12 +1545,6 @@ impl Instance {
                     == crate::tmux::SessionExistence::Absent,
                 LaunchIndeterminateCause::OwnershipUnproven
             );
-        }
-        if std::mem::take(&mut self.drop_outgoing_session_id) {
-            if let Err(error) = crate::hooks::unlink_session_id_via_guard(&self.id) {
-                tracing::warn!(target: "session.store", session = %self.id, %error,
-                    "could not remove the previous tool's session id file");
-            }
         }
         if let Some(carry) = conversation_carry {
             self.absorb_published_prime_session(publication);

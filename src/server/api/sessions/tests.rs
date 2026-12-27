@@ -15284,6 +15284,8 @@ async fn a_tool_switch_ignores_the_id_file_of_the_tool_it_leaves() {
     row.tool = "claude".into();
     row.agent_session_id = Some(parked.into());
     row.swap_tool("codex");
+    // Codex has launched since.
+    row.session_id_file_tool = None;
     row.status = Status::Stopped;
     let _pane =
         crate::tmux::test_helpers::TmuxTestSession::from_name(row.tmux_session().unwrap().name());
@@ -15309,6 +15311,87 @@ async fn a_tool_switch_ignores_the_id_file_of_the_tool_it_leaves() {
     let stored = crate::session::Storage::open_unwatched("default").unwrap();
     let stored = stored.load().unwrap().remove(0);
     assert_eq!(stored.agent_session_id.as_deref(), Some(parked));
+}
+
+/// A switch that fails before it stops the old agent leaves that agent's id file for a switch back,
+/// and the new tool does not read it.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_failed_tool_switch_keeps_the_id_file_of_the_agent_still_running() {
+    crate::tmux::test_helpers::require_tmux!();
+    let home = crate::session::test_support::isolate_app_dir();
+    let approve_hooks = |approved| {
+        crate::session::config::update_app_state(|state| {
+            state.has_acknowledged_agent_hooks = approved;
+        })
+        .unwrap();
+    };
+    approve_hooks(true);
+    let _agent = crate::session::test_support::install_login_shell_path_command(
+        home.path(),
+        "claude",
+        "#!/bin/sh\nexec sleep 60\n",
+    );
+    let (parked, published) = (
+        "11111111-2222-3333-4444-555555555555",
+        "99999999-2222-3333-4444-555555555555",
+    );
+    let mut row = Instance::new("failed-switch", home.path().to_str().unwrap());
+    row.source_profile = "default".into();
+    row.tool = "claude".into();
+    row.agent_session_id = Some(parked.into());
+    row.swap_tool("codex");
+    // Codex has launched since.
+    row.session_id_file_tool = None;
+    row.status = Status::Running;
+    let session = row.tmux_session().unwrap();
+    let _pane = crate::tmux::test_helpers::TmuxTestSession::from_name(session.name());
+    session
+        .create(&row.project_path, Some("sleep 60"), "default")
+        .unwrap();
+    crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+    let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
+    crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+    crate::hooks::write_session_id_via_guard(&row.id, published, None).unwrap();
+    let stored = || {
+        let storage = crate::session::Storage::open_unwatched("default").unwrap();
+        storage.load().unwrap().remove(0)
+    };
+
+    let to_claude = crate::daemon::RestartSessionBody {
+        tool: Some("claude".into()),
+        ..Default::default()
+    };
+    // The launch is refused after the switch is stored and before the old pane is stopped.
+    let (entered, release) =
+        lifecycle::launch_hook_gate::arm(&row.id, lifecycle::launch_hook_gate::Stage::BeforeHooks);
+    let ((status, _), ()) = tokio::join!(restart_with(&state, &row.id, to_claude), async {
+        let entered = tokio::time::timeout(std::time::Duration::from_secs(10), entered);
+        entered.await.unwrap().unwrap();
+        approve_hooks(false);
+        release.send(()).unwrap();
+    });
+    assert!(!status.is_success(), "{status}");
+    assert!(session.exists());
+    let file = crate::hooks::read_hook_session_id_any_age(&row.id);
+    assert_eq!(file.as_deref(), Some(published));
+    let after = stored();
+    assert_eq!(
+        (after.tool.as_str(), after.agent_session_id.as_deref()),
+        ("claude", Some(parked))
+    );
+    let mut back = after.clone();
+    assert_eq!(back.session_id_file_tool.as_deref(), Some("codex"));
+    back.swap_tool("codex");
+    assert_eq!(back.session_id_file_tool, None);
+
+    approve_hooks(true);
+    let (status, response) = restart_with(&state, &row.id, Default::default()).await;
+    let file = crate::hooks::read_hook_session_id_any_age(&row.id);
+    crate::hooks::cleanup_hook_status_dir(&row.id);
+    assert!(status.is_success(), "{status}: {response}");
+    assert_eq!(stored().agent_session_id.as_deref(), Some(parked));
+    assert_eq!(file, None);
 }
 
 #[tokio::test]

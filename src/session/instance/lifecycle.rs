@@ -398,6 +398,7 @@ impl Instance {
             active_execution,
             unresolved_launch,
             unwritten_pin,
+            session_id_file_tool,
             launch_declaration,
             sandbox_launch,
             acp_effort,

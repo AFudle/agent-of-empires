@@ -845,6 +845,13 @@ impl Instance {
                 "agent launch command prepared"
             );
 
+            // No pane is left to write it, and this launch's own file must be read again.
+            if self.session_id_file_tool.take().is_some() {
+                if let Err(error) = crate::hooks::unlink_session_id_via_guard(&self.id) {
+                    tracing::warn!(target: "session.store", session = %self.id, %error,
+                        "could not remove the previous tool's session id file");
+                }
+            }
             self.clear_pane_identity_sidecar();
             // The outgoing process is gone, so its last status says nothing about this launch.
             if let Err(error) = crate::hooks::unlink_status_via_guard(&self.id) {
@@ -972,6 +979,7 @@ impl Instance {
                         .expect("validated handoff")
                         .launch = handoff_launch.clone();
                 }
+                row.session_id_file_tool = None;
                 if handoff_key.is_none() {
                     row.unproven_native_birth_generation = Some(generation);
                     row.native_birth_checkpoint = None;

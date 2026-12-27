@@ -138,7 +138,7 @@ impl Instance {
             resume_intent: ResumeIntent::Default,
             force_fresh_next_launch: false,
             unwritten_retry_sid: None,
-            drop_outgoing_session_id: false,
+            session_id_file_tool: None,
             extra_args_delivered_turns: None,
             launched_startup_turns: None,
             replaced_extra_args: None,
@@ -922,8 +922,17 @@ impl Instance {
     /// Whether this pane's conversation id is published into its AoE hook sidecar. See
     /// [`crate::agents::SessionCaptureSpec::reads_hook_sidecar`].
     pub(super) fn capture_reads_hook_sidecar(&self) -> bool {
-        self.source_session_support()
-            .is_some_and(|(capture, context)| capture.reads_hook_sidecar(context))
+        !self.session_id_file_is_foreign()
+            && self
+                .source_session_support()
+                .is_some_and(|(capture, context)| capture.reads_hook_sidecar(context))
+    }
+
+    /// Whether the `session_id` file is that of a tool this row left, whose agent may still run.
+    pub(super) fn session_id_file_is_foreign(&self) -> bool {
+        self.session_id_file_tool
+            .as_ref()
+            .is_some_and(|owner| *owner != self.tool)
     }
 
     pub(super) fn source_capture_backend(&self) -> Option<crate::agents::SessionCaptureBackend> {

@@ -76,7 +76,6 @@ impl Instance {
         self.last_start_time = prior.last_start_time;
         self.retroactive_capture_excludes = prior.retroactive_capture_excludes;
         self.force_fresh_next_launch = prior.force_fresh_next_launch;
-        self.drop_outgoing_session_id = prior.drop_outgoing_session_id;
         // Launch-scoped: the launch sets these after its merge, and a launch that ran clears
         // them on the row it adopts, so only the launch that still owes a prompt carries them.
         self.extra_args_delivered_turns = prior.extra_args_delivered_turns;
@@ -288,6 +287,7 @@ impl Instance {
     /// structured view agent switch.
     pub(crate) fn rebind_terminal_tool_fresh(&mut self, new_tool: &str) {
         self.capture_poller.clear();
+        self.leave_session_id_file(new_tool);
         self.adopt_tool(new_tool);
         self.command.clear();
         self.extra_args.clear();
@@ -367,6 +367,7 @@ impl Instance {
         } else {
             self.unresolved_launch = None;
         }
+        self.leave_session_id_file(new_tool);
         self.adopt_tool(new_tool);
 
         self.acp_load_session_capable = None;
@@ -430,6 +431,16 @@ impl Instance {
         // A carried transcript permits a new probe under the selected account.
         self.resume_probe_failed_sid = None;
         self.acp_load_session_capable = None;
+    }
+
+    /// Keep naming the tool that last launched, so a switch back before `new_tool` launches reads
+    /// its file again.
+    fn leave_session_id_file(&mut self, new_tool: &str) {
+        let owner = self
+            .session_id_file_tool
+            .take()
+            .unwrap_or_else(|| self.tool.clone());
+        self.session_id_file_tool = (owner != new_tool).then_some(owner);
     }
 
     /// Take on `new_tool`'s identity: the name plus the `agent_detect_as`

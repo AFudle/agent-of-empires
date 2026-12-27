@@ -1190,6 +1190,7 @@
         }
       ],
       "scratch": "boolean",
+      "session_id_file_tool": "string",
       "smart_rename_attempted": "boolean",
       "snoozed_until": "string",
       "status": "string",

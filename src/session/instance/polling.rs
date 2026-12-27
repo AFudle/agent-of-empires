@@ -324,7 +324,7 @@ impl Instance {
             return Ok(PollerStart::NotApplicable);
         };
         let backend = capture.backend;
-        if !self.supports_session_poller() {
+        if self.session_id_file_is_foreign() || !self.supports_session_poller() {
             return Ok(PollerStart::NotApplicable);
         }
         let prime_options = if self.active_execution.is_none()

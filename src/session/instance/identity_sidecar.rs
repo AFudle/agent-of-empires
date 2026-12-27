@@ -141,6 +141,9 @@ impl Instance {
     }
 
     fn extension_sidecar_source(&self) -> Option<SessionSidecarSource> {
+        if self.session_id_file_is_foreign() {
+            return None;
+        }
         if let Some(active) = &self.active_execution {
             return match &active.capture {
                 Some(CaptureContext::Pi { source, .. }) => Some(source.clone()),
