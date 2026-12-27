@@ -2214,6 +2214,38 @@ mod tests {
         }
     }
 
+    /// Another plugin that takes the tool over is not handed an id its predecessor's launch left
+    /// unresolved.
+    #[test]
+    #[serial_test::serial]
+    fn an_unresolved_id_is_not_resumed_by_another_plugin() {
+        for sandboxed in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let tool = "capture-helper";
+            let (_guards, id) = preassigned_row(tmp.path(), "acme.capture", tool, sandboxed);
+            let (_, mut row) = publish_start(&id, true);
+            let path = crate::plugin::plugins_dir().unwrap().join("acme.capture");
+            let manifest = std::fs::read_to_string(path.join("aoe-plugin.toml")).unwrap();
+            crate::session::config::update_config(|config| {
+                config.plugins.remove("acme.capture");
+            })
+            .unwrap();
+            std::fs::remove_dir_all(path).unwrap();
+            crate::plugin::host_api::tests::install_plugin_manifest(
+                "acme.other",
+                &manifest.replace("acme.capture", "acme.other"),
+            );
+            assert_eq!(row.declared_agent().unwrap().plugin_id(), "acme.other");
+
+            super::super::execution::FAIL_NEXT_NATIVE_RESOLUTION.with(|fail| fail.set(!sandboxed));
+            let error = row
+                .prepare_launch_command(row.conversation_state())
+                .err()
+                .unwrap_or_else(|| panic!("sandboxed={sandboxed}: the id was handed over"));
+            assert!(error.is::<ManagedResumeRefused>(), "{error:#}");
+        }
+    }
+
     /// Switching tools parks an unresolved id with its launch, so switching back resumes it.
     #[test]
     #[serial_test::serial]
@@ -2685,13 +2717,13 @@ mod tests {
             row.active_execution.as_mut().unwrap().binding.cwd = "/elsewhere".into();
         };
         let other_plugin = |row: &mut Instance| {
-            row.unresolved_launch.as_mut().unwrap().plugin = "acme.other".into();
+            row.active_execution.as_mut().unwrap().capture_plugin = Some("acme.other".into());
         };
         type Edit<'a> = &'a dyn Fn(&mut Instance);
         let cases: [(&str, bool, Edit); 4] = [
             ("moved", false, &moved),
             ("resolved to unresolved", true, &resolve_last_launch),
-            ("another plugin", true, &other_plugin),
+            ("another plugin", false, &other_plugin),
             ("unresolved to resolved", false, &unresolve_last_launch),
         ];
         for (case, sandboxed, edit) in cases {

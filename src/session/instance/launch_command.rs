@@ -1143,19 +1143,35 @@ impl Instance {
     }
 
     /// Whether a Default resume may pass its id on although no execution resolved: the id records
-    /// none to compare with, and either this runtime never provides one or the launch that used the
-    /// id last resolved none. Prime never resumes without an attested execution.
+    /// none to compare with, and the launch that used the id last ran this same plugin and resolved
+    /// none, or no such launch is on record and this runtime never provides one. Prime never
+    /// resumes without an attested execution.
     fn resumes_unbound(
         &self,
         error: &anyhow::Error,
         binding: Option<&ConversationBinding>,
     ) -> bool {
+        let same_owner = match &self.unresolved_launch {
+            Some(launch) => self
+                .declared_agent()
+                .is_some_and(|agent| agent.plugin_id() == launch.plugin),
+            None => error.is::<UnattestableContainer>(),
+        };
         binding.is_none_or(|binding| binding.execution.is_none())
-            && (error.is::<UnattestableContainer>() || self.unresolved_launch.is_some())
+            && same_owner
             && self.supports_native_resume()
             && self
                 .default_selector_agent()
                 .is_none_or(|agent| agent.name != "prime-agent")
+    }
+
+    /// Whether the launch that used the id last resolved no execution and ran another plugin than
+    /// the one that provides the tool now.
+    fn unresolved_under_another_plugin(&self) -> bool {
+        self.unresolved_launch
+            .as_ref()
+            .zip(self.declared_agent())
+            .is_some_and(|(launch, agent)| agent.plugin_id() != launch.plugin)
     }
 
     /// The execution to pin, or for an unpinned launch the executable and
@@ -1181,6 +1197,7 @@ impl Instance {
             (Ok(execution), _) => Ok(Some(execution)),
             (Err(error), Some((sid, binding, explicit)))
                 if explicit
+                    || self.unresolved_under_another_plugin()
                     || ((self.status_agent().is_some()
                         || self.default_selector_agent().is_some()
                         || binding.is_some_and(ConversationBinding::is_known))
