@@ -3,7 +3,6 @@
 
 use crate::agents::{native_definition, ForkStrategy};
 use crate::session::ConversationProvenance;
-use std::sync::{Arc, Mutex, PoisonError};
 
 /// The kind of one-shot fork a freshly-created session should perform on its first launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,38 +208,13 @@ pub fn structured_fork_capable(tool: &str, agent_name: Option<&str>) -> bool {
             })
 }
 
-/// True when the launch of `agent` follows the user's config: the merged registry holds no
-/// built-in row for it, because it has none or a plugin took it over.
-pub fn fork_follows_config(agent: &str) -> bool {
-    with_merged_registry(|registry| registry.builtin_row(agent).is_none())
-}
-
-fn with_merged_registry<R>(read: impl FnOnce(&crate::acp::AgentRegistry) -> R) -> R {
-    type Merged = (
-        Arc<crate::plugin::PluginRegistry>,
-        Vec<Option<String>>,
-        crate::acp::AgentRegistry,
-    );
-    // The session list and the menus ask per row, so merge only when the merge's inputs change.
-    static MERGED: Mutex<Option<Merged>> = Mutex::new(None);
-    let plugins = crate::plugin::registry();
-    let proxies = crate::acp::agent_registry::proxy_files(&plugins);
-    let mut merged = MERGED.lock().unwrap_or_else(PoisonError::into_inner);
-    if !matches!(&*merged, Some((of, on, _)) if Arc::ptr_eq(of, &plugins) && *on == proxies) {
-        *merged = None;
-    }
-    let (_, _, registry) = merged.get_or_insert_with(|| {
-        let registry = crate::acp::AgentRegistry::with_snapshot(&plugins);
-        (plugins, proxies, registry)
-    });
-    read(registry)
-}
-
-/// [`structured_fork_capable`] under `session`. A taken-over agent without an `agent_acp_cmd`
+/// [`structured_fork_capable`] under `session`, launched from the merged `registry`. A built-in
+/// name with no built-in row there was taken over, so it follows the config. A taken-over agent without an `agent_acp_cmd`
 /// answers for its `agent_detect_as` base. The user's own `agent_acp_cmd` forks only when
 /// it declares the `agent_execution_as` and `agent_config_dir` contract for a native agent
 /// whose adapter forks. `agent_detect_as` proves nothing about what the command runs.
 pub fn structured_fork_capable_with(
+    registry: &crate::acp::AgentRegistry,
     tool: &str,
     agent_name: Option<&str>,
     session: &crate::session::config::SessionConfig,
@@ -248,13 +222,11 @@ pub fn structured_fork_capable_with(
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
     let builtin = builtin_acp_registry().get(resolved).is_some();
     if builtin {
-        if !fork_follows_config(resolved) {
+        if registry.builtin_row(resolved).is_some() {
             return structured_fork_capable(tool, agent_name);
         }
         if !session.agent_acp_cmd.contains_key(resolved) {
-            let base = with_merged_registry(|registry| {
-                registry.inherited_base(resolved, &session.agent_detect_as)
-            });
+            let base = registry.inherited_base(resolved, &session.agent_detect_as);
             return structured_fork_capable(base.as_deref().unwrap_or(resolved), None);
         }
     }
@@ -274,9 +246,9 @@ pub fn structured_fork_capable_with(
 
 /// Whether a structured fork of a parent running `tool`/`agent_name` in
 /// `parent_profile` may run in `profile`. A built-in launches the same adapter
-/// everywhere, but a custom agent launches what its profile declares, and a
-/// repository cannot override those keys, so the profile fixes its command and
-/// store.
+/// everywhere, but a custom or taken-over agent launches what its profile declares,
+/// and a repository cannot override its command or store keys, so the profile
+/// fixes them.
 pub fn structured_fork_profile_compatible(
     tool: &str,
     agent_name: Option<&str>,
@@ -284,6 +256,11 @@ pub fn structured_fork_profile_compatible(
     profile: &str,
 ) -> bool {
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
+    if crate::session::config::effective_profile(parent_profile)
+        == crate::session::config::effective_profile(profile)
+    {
+        return true;
+    }
     let own_launch = || {
         [parent_profile, profile].iter().any(|profile| {
             let session =
@@ -292,13 +269,16 @@ pub fn structured_fork_profile_compatible(
                 || session.agent_detect_as.contains_key(resolved)
         })
     };
-    (structured_fork_capable(tool, agent_name) && !(fork_follows_config(resolved) && own_launch()))
-        || crate::session::config::effective_profile(parent_profile)
-            == crate::session::config::effective_profile(profile)
+    structured_fork_capable(tool, agent_name)
+        && (crate::acp::AgentRegistry::with_defaults()
+            .builtin_row(resolved)
+            .is_some()
+            || !own_launch())
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
-/// `project_path`, reading config only when the launch can follow it.
+/// `project_path`, reading config only when the launch can follow it. It merges the
+/// registry, so ask once per action, not per row or render.
 pub fn structured_fork_capable_in(
     profile: &str,
     project_path: &std::path::Path,
@@ -306,10 +286,12 @@ pub fn structured_fork_capable_in(
     agent_name: Option<&str>,
 ) -> bool {
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
-    if !fork_follows_config(resolved) {
+    let registry = crate::acp::AgentRegistry::with_defaults();
+    if registry.builtin_row(resolved).is_some() {
         return structured_fork_capable(tool, agent_name);
     }
     structured_fork_capable_with(
+        &registry,
         tool,
         agent_name,
         &crate::session::config::repo_config::resolve_config_with_repo_or_warn(

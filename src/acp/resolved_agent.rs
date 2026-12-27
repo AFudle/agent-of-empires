@@ -289,7 +289,7 @@ fn adapter_argv(
 
 /// The regular file `rel` under `root`, with symlinks resolved: a link or `..` leaving the root
 /// is refused, and so is a path that is not valid UTF-8.
-pub(super) fn resolve_beneath(root: &Path, rel: &str) -> Result<String, String> {
+fn resolve_beneath(root: &Path, rel: &str) -> Result<String, String> {
     let root = root
         .canonicalize()
         .map_err(|e| format!("install directory is unreadable ({e})"))?;
