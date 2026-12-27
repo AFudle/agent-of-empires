@@ -1181,9 +1181,9 @@ ready marker, and any wait for the marker to come back; a Daemon restart or a re
 terminal session that has not been launched (`aoe add` without `--launch`, status `stopped`) keeps its prompt until the agent starts. An agent
 without a ready marker has none to wait for: it gets a full 5 seconds to start,
 then is typed into. Its status rules are still read before typing, so a dialog
-they report holds the prompt back, as does a rule that keeps the last status,
-and a markerless agent with no status rules
-gets no dialog check. A shell or a command-override session is refused
+they report holds the prompt back. So does a rule that keeps the last status,
+unless a plugin's rules replace a built-in agent's and AoE's own rules see its
+prompt box. A markerless agent with no status rules gets no dialog check. A shell or a command-override session is refused
 immediately and surfaces `initial_prompt_error`. On timeout nothing is typed;
 a send error can leave partial input in the pane. Either way the session row
 carries `initial_prompt_error`. Claude Code's first-run folder-trust dialog and
