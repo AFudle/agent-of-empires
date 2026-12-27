@@ -668,6 +668,7 @@ impl HomeView {
             }
             instance.last_error_evidence = row.last_error_evidence;
             instance.pane_dead_observed = row.pane_dead_observed;
+            instance.sandbox_image_building = row.sandbox_image_building;
             if let Some(status) = Status::from_api_str(&row.status) {
                 instance.status = status;
             }

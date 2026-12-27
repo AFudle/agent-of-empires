@@ -55,8 +55,10 @@ const IMAGE_ERRORS: Record<NonNullable<SessionResponse["sandbox_image_error"]>, 
     "Couldn't add the plugin's tools to this sandbox, so its agent may be missing. To try again, recreate the container from the web dashboard.",
 };
 
-/** Why the first affected Session runs its base sandbox image, or null. Skips archived and trashed Sessions, which can't recreate. */
+/** Why the first affected Session runs its base sandbox image, or null. Skips archived and trashed Sessions, which can't recreate, and ones being rebuilt. */
 export function sandboxImageErrorText(sessions: SessionResponse[]): string | null {
-  const error = sessions.find((s) => s.sandbox_image_error && !s.archived_at && !s.trashed_at)?.sandbox_image_error;
+  const error = sessions.find(
+    (s) => s.sandbox_image_error && !s.sandbox_image_building && !s.archived_at && !s.trashed_at,
+  )?.sandbox_image_error;
   return error ? IMAGE_ERRORS[error] : null;
 }

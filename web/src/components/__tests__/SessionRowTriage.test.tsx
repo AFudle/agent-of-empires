@@ -101,8 +101,9 @@ describe("SessionRow chips", () => {
   });
 
   it("says a sandbox image is being built", () => {
-    renderRow(ws({ sandbox_image_building: true }));
+    renderRow(ws({ sandbox_image_building: true, sandbox_image_error: "build_failed" }));
     expect(screen.getByText("Building the sandbox image")).not.toBeNull();
+    expect(screen.queryByTitle(/Couldn't add the plugin's tools/)).toBeNull();
   });
 
   it("says why a sandbox runs its base image", () => {
