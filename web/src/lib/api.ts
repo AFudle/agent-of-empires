@@ -916,6 +916,8 @@ export interface PluginView {
   ui_contributions: { slot: string; id: string }[];
   granted: boolean;
   needs_reapproval: boolean;
+  /** Its version was withdrawn, so it does not load until it is updated. */
+  withdrawn: boolean;
   /** The installed commit or file hash, null when none is recorded. A reinstall can change it but not `version`. */
   revision: string | null;
 }

@@ -215,6 +215,8 @@ pub struct PluginRegistry {
     /// Approved plugins that are inactive only because a file they run changed. A featured one
     /// may be here alone: the edit also cost it the pin its reserved name needs.
     edited: Vec<LoadedPlugin>,
+    /// Installed plugins left out of `plugins` because their version was withdrawn.
+    withdrawn: Vec<LoadedPlugin>,
     load_errors: Vec<String>,
     // Previously approved sandbox filters paused by the takeover policy or an edited file they run.
     paused_sandbox_rewrites: Vec<(String, ValidationState)>,
@@ -246,6 +248,7 @@ impl PluginRegistry {
         Self {
             plugins,
             edited: Vec::new(),
+            withdrawn: Vec::new(),
             load_errors: Vec::new(),
             paused_sandbox_rewrites: Vec::new(),
             page_revisions: HashMap::new(),
@@ -330,8 +333,16 @@ impl PluginRegistry {
             })
             .cloned()
             .collect();
+        let mut withdrawn: Vec<_> = unpinned
+            .into_iter()
+            .filter(|p| p.source.is_some() && featured.is_revoked(p.id(), &p.manifest.version))
+            .filter(|p| !plugins.iter().any(|loaded| loaded.id() == p.id()))
+            .collect();
+        // A stale copy sorts after the installed one.
+        withdrawn.dedup_by(|b, a| a.id() == b.id());
         let mut registry = Self {
             edited,
+            withdrawn,
             page_revisions: page_revisions(&plugins),
             page_folders: Default::default(),
             adapter_grants,
@@ -377,6 +388,10 @@ impl PluginRegistry {
 
     pub fn all(&self) -> &[LoadedPlugin] {
         &self.plugins
+    }
+
+    pub fn withdrawn(&self) -> &[LoadedPlugin] {
+        &self.withdrawn
     }
 
     /// Enabled, approved plugins that only an edited file they run keeps inactive.

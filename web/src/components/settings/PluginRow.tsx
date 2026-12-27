@@ -87,6 +87,7 @@ export function PluginRow({
               needs approval
             </span>
           )}
+          {plugin.withdrawn && <span className={WARNING_PILL}>withdrawn</span>}
           {plugin.validation === "dev" && <span className={WARNING_PILL}>dev</span>}
         </div>
         {plugin.id === WEB_PLUGIN_ID ? (
@@ -105,12 +106,14 @@ export function PluginRow({
       {updateButton}
       {!readOnly && (
         <div className="relative flex shrink-0 items-center gap-3">
-          <SuggestionSwitch
-            label={`Enable ${plugin.name}`}
-            checked={plugin.enabled}
-            disabled={toggleBusy}
-            onChange={onToggle}
-          />
+          {!plugin.withdrawn && (
+            <SuggestionSwitch
+              label={`Enable ${plugin.name}`}
+              checked={plugin.enabled}
+              disabled={toggleBusy}
+              onChange={onToggle}
+            />
+          )}
           {/* A row with nothing in its menu keeps the ⋯ slot, so the switches stay in line. */}
           {!plugin.builtin &&
             (menu.length > 0 ? (

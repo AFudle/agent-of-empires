@@ -110,7 +110,7 @@ struct ListedPlugin {
     revision: Option<String>,
 }
 
-/// `GET /api/plugins`: every known plugin plus load errors.
+/// `GET /api/plugins`: every loaded or withdrawn plugin plus load errors.
 pub async fn list_plugins(State(state): State<std::sync::Arc<AppState>>) -> Response {
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
@@ -122,11 +122,11 @@ pub async fn list_plugins(State(state): State<std::sync::Arc<AppState>>) -> Resp
     };
     let registry = plugin::registry();
     let plugins: Vec<_> = registry
-        .all()
-        .iter()
-        .map(|p| ListedPlugin {
-            view: p.view(),
-            revision: lock.get(p.id()).map(|l| l.revision().to_string()),
+        .listed()
+        .into_iter()
+        .map(|view| ListedPlugin {
+            revision: lock.get(&view.id).map(|l| l.revision().to_string()),
+            view,
         })
         .collect();
     Json(json!({

@@ -27,7 +27,8 @@ interface Props {
 }
 
 /** Why a plugin's page shows no settings. */
-function noSettings({ name, enabled, needs_reapproval }: PluginView): string {
+function noSettings({ name, enabled, needs_reapproval, withdrawn }: PluginView): string {
+  if (withdrawn) return `${name} doesn't run, so it has no settings to show.`;
   if (needs_reapproval) return `Approve ${name} to see its settings.`;
   return enabled ? `${name} has no settings.` : `Turn ${name} on to see its settings.`;
 }
@@ -64,7 +65,7 @@ export function PluginPage({
           </div>
           <Description text={plugin.description} />
         </div>
-        {!readOnly && (
+        {!readOnly && !plugin.withdrawn && (
           <SuggestionSwitch
             label={`Enable ${plugin.name}`}
             checked={plugin.enabled}
@@ -74,6 +75,14 @@ export function PluginPage({
         )}
       </div>
 
+      {plugin.withdrawn && (
+        <Notice tone="warning" title="This version was withdrawn">
+          <p>
+            AoE no longer loads {plugin.name} {plugin.version}.
+            {!readOnly && ` ${update?.needs_update ? "Update it" : "Check for updates"} below, or uninstall it.`}
+          </p>
+        </Notice>
+      )}
       {plugin.needs_reapproval && (
         <Notice tone="warning" title="Needs your approval before it runs">
           <p>

@@ -183,7 +183,7 @@ fn drop_missing(
 
 fn installed_slugs() -> Vec<String> {
     super::registry()
-        .all()
+        .listed()
         .iter()
         .filter_map(|p| p.source.as_deref())
         .filter_map(|s| PluginSource::parse(s).ok())

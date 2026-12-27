@@ -438,6 +438,17 @@ describe("updates", () => {
     expect(screen.getByTestId("plugins-yours").textContent).not.toContain("update available");
   });
 
+  it("a withdrawn plugin offers its replacement and Uninstall, and no switch", async () => {
+    outdated({ available: "0.0.9" });
+    renderWith([STATUS, { ...EXAMPLE, withdrawn: true }]);
+    const row = await screen.findByTestId("plugin-example.plugin");
+    expect(row.textContent).toContain("withdrawn");
+    expect(within(row).queryByRole("switch")).toBeNull();
+    expect(within(row).getByRole("button", { name: "More for Example" })).toBeTruthy();
+    await click("plugins-check-updates");
+    expect((await screen.findByTestId("plugin-update-example.plugin")).textContent).toBe("Update to 0.0.9");
+  });
+
   it("a check another tab started later keeps its result, whatever its clock said", async () => {
     let finish!: (res: unknown) => void;
     api.fetchPluginUpdates.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));

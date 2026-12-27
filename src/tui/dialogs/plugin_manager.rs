@@ -178,6 +178,8 @@ pub struct PluginManagerDialog {
     /// The shared view-model the web dashboard also renders from, built off
     /// the registry so the TUI re-derives no plugin fields.
     rows: Vec<crate::plugin::PluginView>,
+    /// The registry the rows show, so `tick` can follow a reload made elsewhere.
+    revision: u64,
     load_errors: Vec<String>,
     selected: usize,
     error: Option<String>,
@@ -459,6 +461,7 @@ impl PluginManagerDialog {
     pub fn new() -> Self {
         let mut dialog = Self {
             rows: Vec::new(),
+            revision: 0,
             load_errors: Vec::new(),
             selected: 0,
             error: None,
@@ -527,12 +530,43 @@ impl PluginManagerDialog {
     fn reload(&mut self) {
         // Only a config-mutating action reloads, so flag the mutation here.
         self.mutated = true;
-        let registry = crate::plugin::reload_registry();
-        self.rows = registry.all().iter().map(|p| p.view()).collect();
+        crate::plugin::reload_registry();
+        self.show_registry();
+    }
+
+    fn show_registry(&mut self) {
+        // Before the registry: a reload in between then only shows it twice.
+        self.revision = crate::plugin::registry_revision();
+        let registry = crate::plugin::registry();
+        self.rows = registry.listed();
         self.load_errors = registry.load_errors().to_vec();
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
         }
+    }
+
+    /// Shows a registry that something else reloaded, such as a new featured list.
+    fn follow_registry(&mut self) -> bool {
+        if crate::plugin::registry_revision() == self.revision {
+            return false;
+        }
+        let selected = self.rows.get(self.selected).map(|row| row.id.clone());
+        let shown = std::mem::take(&mut self.rows);
+        self.show_registry();
+        for row in &mut self.rows {
+            // The settings screen may hold an unsaved toggle here.
+            if let Some(old) = shown.iter().find(|old| old.id == row.id) {
+                row.enabled = old.enabled;
+            }
+        }
+        if let Some(at) = self
+            .rows
+            .iter()
+            .position(|row| Some(&row.id) == selected.as_ref())
+        {
+            self.selected = at;
+        }
+        true
     }
 
     fn open_popup(&mut self, popup: Popup) {
@@ -817,6 +851,13 @@ impl PluginManagerDialog {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
+        if row.withdrawn {
+            self.info = Some(format!(
+                "{} {} was withdrawn. Press c to check for a replacement, or x to uninstall it.",
+                row.id, row.version
+            ));
+            return;
+        }
         let id = row.id.clone();
         let target = !row.enabled;
         let (tx, rx) = oneshot::channel();
@@ -885,7 +926,8 @@ impl PluginManagerDialog {
             return;
         };
         let registry = crate::plugin::registry();
-        let Some(plugin) = registry.get(&row.id) else {
+        let withdrawn = || registry.withdrawn().iter().find(|p| p.id() == row.id);
+        let Some(plugin) = registry.get(&row.id).or_else(withdrawn) else {
             return;
         };
         let m = &plugin.manifest;
@@ -1194,7 +1236,7 @@ impl PluginManagerDialog {
     pub fn tick(&mut self) -> bool {
         use oneshot::error::TryRecvError;
         let Some(pending) = &mut self.pending else {
-            return false;
+            return self.follow_registry();
         };
         match pending {
             Pending::Updates(rx) => match rx.try_recv() {
@@ -1830,7 +1872,9 @@ impl PluginManagerDialog {
 
     fn render_details(&self, f: &mut Frame, area: Rect, theme: &Theme, details: &Details) {
         let view = &details.view;
-        let state = if !view.enabled {
+        let state = if view.withdrawn {
+            "withdrawn"
+        } else if !view.enabled {
             "disabled"
         } else if view.needs_reapproval {
             "needs approval"
@@ -2172,7 +2216,9 @@ impl PluginManagerDialog {
             .rows
             .iter()
             .map(|row| {
-                let state = if !row.enabled {
+                let state = if row.withdrawn {
+                    ("withdrawn", theme.waiting)
+                } else if !row.enabled {
                     ("disabled", theme.dimmed)
                 } else if row.needs_reapproval {
                     // Waiting on re-approval, not failed.
@@ -2334,6 +2380,9 @@ impl PluginManagerDialog {
         } else {
             vec!["space toggle", "enter details"]
         };
+        if self.rows.get(self.selected).is_some_and(|r| r.withdrawn) {
+            hints.retain(|hint| *hint != "space toggle");
+        }
         // Update / approve / uninstall only apply to some rows.
         if let Some(row) = self.rows.get(self.selected) {
             if self.updates.get(&row.id).is_some_and(|u| u.needs_update) {

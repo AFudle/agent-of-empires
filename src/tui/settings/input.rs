@@ -389,7 +389,8 @@ impl SettingsView {
         // Space stages enable/disable into this view's config so it saves
         // through Ctrl-s like any other row, unless the manager is itself
         // capturing input (consent popup, discovery search).
-        if key.code == KeyCode::Char(' ') && !self.plugin_manager.captures_input() {
+        let withdrawn = self.plugin_manager.selected().is_some_and(|p| p.withdrawn);
+        if key.code == KeyCode::Char(' ') && !self.plugin_manager.captures_input() && !withdrawn {
             if let Some(p) = self.plugin_manager.selected() {
                 let id = p.id.clone();
                 let enabled = !p.enabled;
