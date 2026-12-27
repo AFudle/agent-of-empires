@@ -636,49 +636,65 @@ fn declared_image_layers_build_on_each_runtime() {
             }
             continue;
         }
-        // Unique, so the first call has to build.
-        let id = uuid::Uuid::new_v4().to_string();
-        let layers = [AgentSandboxLayer {
-            run: vec![["sh", "-c", "echo \"built $LAYER\" > /layer"]
-                .map(String::from)
-                .to_vec()],
-            env: [("LAYER".to_string(), id.clone())].into(),
-        }];
         let base = runtime.ensure_image(BASE, false, &cancel).unwrap();
-        let (tag, exists) = runtime.layered_image_status(&base, &layers).unwrap();
-        assert!(!exists, "{binary}");
-        let cleanup = ImageCleanup { binary, image: tag };
-        let built = runtime
-            .ensure_layered_image(&base, &layers, &cancel)
-            .unwrap();
-        assert_eq!(
-            built.error, None,
-            "{binary}: see the build output in the log"
-        );
-        assert_eq!(built.image, cleanup.image, "{binary}");
-        assert_eq!(
-            runtime.layered_image_status(&base, &layers).unwrap(),
-            (built.image.clone(), true),
-            "{binary}"
-        );
-        let base_tags = Command::new(binary)
-            .args(["image", "inspect", "--format", "{{.RepoTags}}", &base])
-            .output()
-            .unwrap();
-        let base_tags = String::from_utf8_lossy(&base_tags.stdout).into_owned();
-        assert!(
-            base_tags.contains("busybox") && !base_tags.contains("aoe-sandbox-base"),
-            "{binary}: {base_tags}"
-        );
-        let output = Command::new(binary)
-            .args(["run", "--rm", &built.image, "cat", "/layer"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            format!("built {id}"),
-            "{binary}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let run = |args: &[&str]| {
+            let output = Command::new(binary).args(args).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{binary} {args:?}: {stderr}");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        // An image that only its ID names.
+        let container = run(&["create", &base, "true"]);
+        let committed = run(&["commit", &container]);
+        let _untagged_cleanup = ImageCleanup {
+            binary,
+            image: committed.clone(),
+        };
+        run(&["rm", &container]);
+        let untagged = run(&["image", "inspect", "--format", "{{.Id}}", &committed]);
+        for base in [base, untagged.clone()] {
+            // Unique, so the first call has to build.
+            let id = uuid::Uuid::new_v4().to_string();
+            let layers = [AgentSandboxLayer {
+                run: vec![["sh", "-c", "echo \"built $LAYER\" > /layer"]
+                    .map(String::from)
+                    .to_vec()],
+                env: [("LAYER".to_string(), id.clone())].into(),
+            }];
+            let (tag, exists) = runtime.layered_image_status(&base, &layers).unwrap();
+            assert!(!exists, "{binary}");
+            let cleanup = ImageCleanup { binary, image: tag };
+            let built = runtime
+                .ensure_layered_image(&base, &layers, &cancel)
+                .unwrap();
+            assert_eq!(
+                built.error, None,
+                "{binary}: see the build output in the log"
+            );
+            assert_eq!(built.image, cleanup.image, "{binary}");
+            assert_eq!(
+                runtime.layered_image_status(&base, &layers).unwrap(),
+                (built.image.clone(), true),
+                "{binary}"
+            );
+            // Without its pin, and still there if only its ID named it.
+            let base_tags = run(&["image", "inspect", "--format", "{{.RepoTags}}", &base]);
+            let kept = usize::from(base == untagged && binary == "docker");
+            assert_eq!(
+                base_tags.matches("aoe-sandbox-base").count(),
+                kept,
+                "{binary}: {base_tags}"
+            );
+            let output = Command::new(binary)
+                .args(["run", "--rm", &built.image, "cat", "/layer"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                format!("built {id}"),
+                "{binary}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 }

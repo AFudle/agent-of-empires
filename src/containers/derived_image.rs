@@ -12,6 +12,8 @@ use super::image_pull;
 use super::runtime::{ContainerRuntime, RuntimeKind};
 use super::runtime_base::RuntimeBase;
 
+/// The repository of [`PinnedBase`]'s tags.
+const PINNED_BASE: &str = "localhost/aoe-sandbox-base";
 const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How much build output reaches the log.
 const LOGGED_OUTPUT_CHARS: usize = 4000;
@@ -30,13 +32,7 @@ trait ImageBuilder {
     /// `Err` when the runtime gave no clear answer, which is not absence.
     fn exists_locally(&self, image: &str) -> Result<bool>;
     /// The base image stands in for a `LayerBuildFailed`; any other error ends the start.
-    fn build(
-        &self,
-        tag: &str,
-        base: &str,
-        base_id: &str,
-        layers: &[AgentSandboxLayer],
-    ) -> Result<()>;
+    fn build(&self, tag: &str, base_id: &str, layers: &[AgentSandboxLayer]) -> Result<()>;
 }
 
 fn ensure_layered(
@@ -49,7 +45,7 @@ fn ensure_layered(
     let error = if builder.exists_locally(&tag)? {
         None
     } else {
-        match builder.build(&tag, base, &base_id, layers) {
+        match builder.build(&tag, &base_id, layers) {
             Ok(()) => None,
             Err(DockerError::LayerBuildFailed(error)) => Some(error),
             Err(error) => return Err(error),
@@ -122,18 +118,12 @@ impl ImageBuilder for RuntimeBuilder<'_> {
     }
 
     /// Joins this process's running build of `tag`, or starts one.
-    fn build(
-        &self,
-        tag: &str,
-        base: &str,
-        base_id: &str,
-        layers: &[AgentSandboxLayer],
-    ) -> Result<()> {
+    fn build(&self, tag: &str, base_id: &str, layers: &[AgentSandboxLayer]) -> Result<()> {
         let runtime = ContainerRuntime {
             base: self.runtime.base,
             kind: self.runtime.kind,
         };
-        let (built, base, base_id) = (tag.to_owned(), base.to_owned(), base_id.to_owned());
+        let (built, base_id) = (tag.to_owned(), base_id.to_owned());
         let layers = layers.to_vec();
         image_pull::join_with(self.runtime.build_key(tag), move |flight| {
             let builder = RuntimeBuilder {
@@ -144,7 +134,7 @@ impl ImageBuilder for RuntimeBuilder<'_> {
             if builder.exists_locally(&built)? {
                 return Ok(());
             }
-            builder.run_build(&built, &base, &base_id, &layers)
+            builder.run_build(&built, &base_id, &layers)
         })
         .wait(self.cancel)
     }
@@ -180,36 +170,15 @@ impl RuntimeBuilder<'_> {
             .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"false")
     }
 
-    fn run_build(
-        &self,
-        tag: &str,
-        base: &str,
-        base_id: &str,
-        layers: &[AgentSandboxLayer],
-    ) -> Result<()> {
-        // Untagging an image named only by its ID would delete it, and an ID can't move on.
-        let tags = || {
-            let args = ["--format", "{{json .RepoTags}}"];
-            let tags = inspect_image(&self.runtime.base, &args, base_id, self.cancel)?;
-            // `null` when it has none.
-            Ok(serde_json::from_str::<Option<Vec<String>>>(&tags)
-                .ok()
-                .flatten()
-                .unwrap_or_default())
-        };
-        let pinned = if is_image_id(base, base_id, tags)? {
-            None
-        } else {
-            Some(PinnedBase::new(self.runtime, base_id, self.cancel)?)
-        };
-        let from = pinned.as_ref().map_or(base_id, |pinned| &pinned.name);
+    fn run_build(&self, tag: &str, base_id: &str, layers: &[AgentSandboxLayer]) -> Result<()> {
+        let pinned = PinnedBase::new(self.runtime, base_id, self.cancel)?;
         let base = self.runtime.base;
         // This host's I/O trouble, such as a full disk, says nothing about the runtime.
         let host_failure = |error: std::io::Error| {
             tracing::warn!(target: "containers.image", runtime = %base.name, %tag, %error, "could not run the sandbox image build");
             DockerError::LayerBuildFailed(SandboxImageError::BuildFailed)
         };
-        let stdin = match dockerfile_stdin(&dockerfile(from, layers)) {
+        let stdin = match dockerfile_stdin(&dockerfile(&pinned.name, layers)) {
             Ok(stdin) => stdin,
             Err(error) => return Err(host_failure(error)),
         };
@@ -276,9 +245,11 @@ impl RuntimeBuilder<'_> {
 }
 
 /// A tag of its own for the inspected base image, so a build uses that image even if the name it
-/// was found by moves on meanwhile. BuildKit takes no image ID in `FROM`. Untagged on drop.
+/// was found by moves on meanwhile. BuildKit takes no image ID in `FROM`. Untagged on drop, but
+/// never so that the image is deleted.
 struct PinnedBase<'a> {
     runtime: &'a ContainerRuntime,
+    id: String,
     name: String,
 }
 
@@ -287,57 +258,58 @@ impl<'a> PinnedBase<'a> {
         // `localhost/` keeps both runtimes from looking for the name in a public registry.
         let pinned = Self {
             runtime,
-            name: format!("localhost/aoe-sandbox-base:{}", uuid::Uuid::new_v4()),
+            id: id.to_owned(),
+            name: format!("{PINNED_BASE}:{}", uuid::Uuid::new_v4()),
         };
-        let mut cmd = runtime.base.command();
-        cmd.args(["tag", id, &pinned.name]);
-        let output = runtime
-            .base
-            .probe_output_until_cancelled(&mut cmd, cancel)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(image_probe_error(&runtime.base, id, &stderr));
-        }
+        tag_image(&runtime.base, id, &pinned.name, cancel)?;
         Ok(pinned)
+    }
+
+    /// `docker rmi` deletes an image with its last tag. One without a tag of the user's gets a
+    /// lasting tag first, the same for every build.
+    fn keep_untagged_image(&self) -> Result<()> {
+        let (base, cancel) = (&self.runtime.base, CancellationToken::new());
+        let args = ["--format", "{{json .RepoTags}}"];
+        let tags = inspect_image(base, &args, &self.id, &cancel)?;
+        let tags: Option<Vec<String>> = serde_json::from_str(&tags).unwrap_or_default();
+        let ours = format!("{PINNED_BASE}:");
+        if tags.iter().flatten().any(|tag| !tag.starts_with(&ours)) {
+            return Ok(());
+        }
+        let hex = self.id.strip_prefix("sha256:").unwrap_or(&self.id);
+        tag_image(base, &self.id, &format!("{ours}{hex}"), &cancel)
     }
 }
 
 impl Drop for PinnedBase<'_> {
     fn drop(&mut self) {
-        let mut cmd = self.runtime.base.command();
+        let base = &self.runtime.base;
+        let mut cmd = base.command();
         // Forced, `docker rmi` only untags an image a container still uses, where Podman would
-        // remove the container.
-        match self.runtime.kind {
-            RuntimeKind::Podman => cmd.args(["untag", &self.name, &self.name]),
-            _ => cmd.args(["rmi", "-f", &self.name]),
+        // remove the container. `podman untag` never deletes the image.
+        let kept = if self.runtime.kind == RuntimeKind::Podman {
+            cmd.args(["untag", &self.name, &self.name]);
+            Ok(())
+        } else {
+            cmd.args(["rmi", "-f", &self.name]);
+            self.keep_untagged_image()
         };
-        let untagged = self.runtime.base.probe_output(&mut cmd);
+        let untagged = kept.and_then(|()| base.probe_output(&mut cmd));
         if !untagged.is_ok_and(|output| output.status.success()) {
-            tracing::warn!(target: "containers.image", runtime = %self.runtime.base.name, name = %self.name, "could not remove the temporary base image tag");
+            tracing::warn!(target: "containers.image", runtime = %base.name, name = %self.name, "could not remove the temporary base image tag");
         }
     }
 }
 
-/// Whether `image` can only be the ID, or its start, of the image `id`. `tags` are that image's.
-fn is_image_id(image: &str, id: &str, tags: impl FnOnce() -> Result<Vec<String>>) -> Result<bool> {
-    let hex = |id: &str| id.strip_prefix("sha256:").unwrap_or(id).to_owned();
-    let (given, full) = (hex(image), hex(id));
-    if !full.starts_with(&given) {
-        return Ok(false);
+fn tag_image(base: &RuntimeBase, id: &str, name: &str, cancel: &CancellationToken) -> Result<()> {
+    let mut cmd = base.command();
+    cmd.args(["tag", id, name]);
+    let output = base.probe_output_until_cancelled(&mut cmd, cancel)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(image_probe_error(base, id, &stderr));
     }
-    // A runtime takes no name that reads as a whole ID, but `cafe` can be either.
-    if given == full {
-        return Ok(true);
-    }
-    let name = if image.contains(':') {
-        image.to_owned()
-    } else {
-        format!("{image}:latest")
-    };
-    // Podman lists a short name with its registry.
-    Ok(!tags()?
-        .iter()
-        .any(|tag| *tag == name || tag.ends_with(&format!("/{name}"))))
+    Ok(())
 }
 
 /// A file, because the child must not wait on a pipe this thread fills.
@@ -472,7 +444,7 @@ mod tests {
         fn exists_locally(&self, image: &str) -> Result<bool> {
             Ok(self.built.borrow().iter().any(|tag| tag == image))
         }
-        fn build(&self, tag: &str, _: &str, _: &str, _: &[AgentSandboxLayer]) -> Result<()> {
+        fn build(&self, tag: &str, _: &str, _: &[AgentSandboxLayer]) -> Result<()> {
             assert!(!self.exists_locally(tag)?, "built twice");
             (self.outcome)()?;
             self.built.borrow_mut().push(tag.to_owned());
@@ -542,6 +514,7 @@ cd "${0%/*}"
 echo "$*" >> log
 case "$*" in
     "image inspect aoe-sandbox:"*) [ -e built ] || { echo "Error: No such image" >&2; exit 1; } ;;
+    *RepoTags*) echo '["base:latest"]' ;;
     "image inspect"*) echo sha256:0123456789abcdef ;;
     build*) cat >> log; while [ ! -e go ]; do sleep 0.05; done; touch built ;;
 esac
@@ -579,26 +552,6 @@ esac
         assert_eq!(log.matches("build -t").count(), 1, "{log}");
         assert!(log.contains(&format!("FROM {pinned}\n")), "{log}");
         assert!(log.contains(&format!("rmi -f {pinned}\n")), "{log}");
-    }
-
-    #[test]
-    fn a_name_that_starts_like_the_image_id_is_no_id() {
-        let id = "sha256:cafe0123";
-        for (image, tag, is_id) in [
-            ("cafe", "cafe:latest", false),
-            ("cafe", "localhost/cafe:latest", false),
-            ("cafe", "decafe:latest", true),
-            ("sha256:cafe0123", "base:latest", true),
-            ("cafe0123", "base:latest", true),
-            ("base", "base:latest", false),
-        ] {
-            let tags = || Ok(vec![tag.to_owned()]);
-            assert_eq!(
-                is_image_id(image, id, tags).unwrap(),
-                is_id,
-                "{image} {tag}"
-            );
-        }
     }
 
     #[test]
