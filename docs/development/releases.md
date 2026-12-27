@@ -28,7 +28,7 @@ The pins live on `main` rather than in the release PR because `.github/workflows
 
 A host merges the signed list into the compiled-in one. It takes only added and revoked versions of plugins its build knows, from the same repository, so a new plugin or a new `provides_agents` still needs a release. It refuses a list that no key in `src/plugin/featured_remote.rs` signed, or whose `serial`, the commit count of `main`, is below the stored one. Someone who can block the download can hold a host on its last list, but cannot add a pin.
 
-The private key is the secret `FEATURED_INDEX_KEY` of the `featured-index` environment, which only `main` can use. To rotate it, add the new public key to `PUBLIC_KEYS`, wait until the builds that must follow have it, then replace the secret.
+The private key is the secret `FEATURED_INDEX_KEY` of the `featured-index` environment, which only `main` can use. To rotate it, add the new public key to `PUBLIC_KEYS`, wait until the builds that must follow have it, then replace the secret and run the workflow by hand to sign the list again.
 
 `cargo run -p aoe-featured-pins` pins every release above each plugin's newest pinned version: it lists the plugin repository's published stable GitHub Releases, clones each missing tag, and hashes the tree with the same `tree_hash` an install verifies against. It needs an authenticated `gh` for the release list. A release this `aoe` cannot pin (a `release-binary` worker, or a manifest it cannot parse) is reported and skipped so it does not block the releases above it, and the PR still opens with the pins that landed; a transient failure such as a clone or hash error stops that plugin there, fails its publish job after the pins that landed are published, and is retried on the next run.
 

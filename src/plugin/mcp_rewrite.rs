@@ -546,6 +546,7 @@ command = "agy-next"
             "adapter lock",
             "edited file",
             "edited file, pin lost",
+            "pin lost",
         ] {
             std::fs::write(bin.join("filter"), "approved").unwrap();
             crate::session::test_support::install_agent_plugin(ID, manifest);
@@ -562,7 +563,7 @@ command = "agy-next"
                             [("agy".into(), "sha256:stale".into())].into()
                     }
                     // Its reserved id then keeps it out of the registry.
-                    "edited file, pin lost" => plugin.dev = false,
+                    "edited file, pin lost" | "pin lost" => plugin.dev = false,
                     _ => {}
                 }
             })

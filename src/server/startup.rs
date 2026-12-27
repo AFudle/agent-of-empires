@@ -286,7 +286,8 @@ async fn follow_featured_list(
     shutdown: CancellationToken,
 ) {
     use crate::plugin::featured_remote;
-    let mut applied = featured_remote::cached_serial();
+    // The registry may predate a list another process stored, so the first tick applies it.
+    let mut applied = None;
     let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
     hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {

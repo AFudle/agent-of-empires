@@ -520,11 +520,15 @@ async fn outdated_advertises_only_featured_pinned_releases() {
         "the update is now current"
     );
 
-    // Withdrawing the installed version stops it from loading.
+    // Withdrawing the installed version stops it from loading and offers the older pin.
     let index = write_featured_versions(base.path(), id, source, &[("1.0.0", v1_hash.as_str())]);
     let pinned = std::fs::read_to_string(&index).unwrap();
     std::fs::write(&index, pinned + "revoked = [\"1.1.0\"]\n").unwrap();
-    assert!(load_registry().get(id).is_none());
+    let registry = load_registry();
+    assert!(registry.get(id).is_none());
+    let errors = registry.load_errors().join("\n");
+    assert!(errors.contains("was withdrawn"), "{errors}");
+    assert_eq!(status_of(id).await.available.as_deref(), Some("1.0.0"));
 
     server.abort();
     std::env::remove_var("AOE_FEATURED_INDEX_PATH");

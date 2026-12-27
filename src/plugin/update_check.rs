@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 
+use super::featured::FeaturedIndex;
 use super::fetch::FetchedPlugin;
 use super::install::ReservedNamespaceRefusal;
 use super::lockfile::{LockedPlugin, Lockfile};
@@ -24,13 +25,14 @@ struct Target {
 }
 
 pub async fn outdated() -> Vec<UpdateStatus> {
-    let targets: Vec<Target> = super::registry()
-        .all()
-        .iter()
-        .filter_map(|p| {
+    // Not from the registry, which leaves out a withdrawn plugin.
+    let targets: Vec<Target> = crate::session::Config::load_or_warn()
+        .plugins
+        .into_iter()
+        .filter_map(|(id, plugin)| {
             Some(Target {
-                id: p.id().to_string(),
-                source: p.source.clone()?,
+                id,
+                source: plugin.source?,
             })
         })
         .collect();
@@ -166,11 +168,13 @@ async fn github_available(
     match reference {
         Some(_) => Ok((!reported_commit.eq_ignore_ascii_case(&current_commit))
             .then(|| short(&reported_commit))),
-        None => Ok(release_is_newer(
+        // A withdrawn version is replaced even by an older pin.
+        None => Ok((release_is_newer(
             &version,
             &locked.version,
             !reported_commit.eq_ignore_ascii_case(&current_commit),
-        )
+        ) || FeaturedIndex::load()
+            .is_ok_and(|index| index.is_revoked(&target.id, &locked.version)))
         .then_some(version)),
     }
 }

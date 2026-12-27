@@ -48,8 +48,8 @@
 #
 #   [plugins."agent-of-empires.example"]
 #   source = "gh:agent-of-empires/example"
-#   versions = { "1.0" = "sha256:<hex>", "1.1" = "sha256:<hex>" }
-#   revoked = ["0.9"]  # optional; withdrawn versions
+#   versions = { "1.0.0" = "sha256:<hex>", "1.1.0" = "sha256:<hex>" }
+#   revoked = ["0.9.0"]  # optional; withdrawn versions
 #   suggestions = true  # optional; see below
 #   provides_agents = ["example"]  # optional; see below
 #

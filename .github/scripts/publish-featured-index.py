@@ -96,12 +96,10 @@ def publish(repo):
     new = {"serial": int(run("git", "rev-list", "--count", "--first-parent", "HEAD")), "plugins": listed(Path(INDEX).read_text())}
     old = published(repo)
     if old:
-        if old["plugins"] == new["plugins"]:
-            print("The published list is already current.")
-            return 0
         found = problems(old["plugins"], new["plugins"])
-        if new["serial"] <= old["serial"]:
-            found.append(f"serial {new['serial']} is not above the published {old['serial']}")
+        # An equal serial is the same list, signed again after a key rotation.
+        if new["serial"] < old["serial"]:
+            found.append(f"serial {new['serial']} is below the published {old['serial']}")
         if found:
             print("\n".join(f"::error::{p}" for p in found))
             return 1

@@ -2556,8 +2556,8 @@ fn pinned_hint(id: &str) -> String {
     });
     let installed = super::plugins_dir().is_ok_and(|dir| dir.join(id).exists());
     match newest {
-        Some((_, version)) if installed => {
-            format!("the newest pinned release is {version}")
+        Some((source, version)) if installed => {
+            format!("the newest pinned release is {version}; to get it, run `aoe plugin uninstall {id}`, then `aoe plugin install {source}`")
         }
         Some((source, version)) => format!(
             "the newest pinned release is {version}; install it with `aoe plugin install {source}@v{version}`"
@@ -3593,7 +3593,7 @@ mod tests {
         std::fs::create_dir_all(crate::plugin::plugins_dir().unwrap().join("acme.board")).unwrap();
         let installed = pinned_hint("acme.board");
         assert!(
-            installed.contains("1.10.0") && !installed.contains("aoe plugin install"),
+            installed.contains("1.10.0") && installed.contains("aoe plugin uninstall acme.board"),
             "{installed}"
         );
         assert_eq!(
