@@ -17,9 +17,11 @@ use super::runtime_base::RuntimeBase;
 /// The repository of [`pin_base`]'s tags.
 const PINNED_BASE: &str = "localhost/aoe-sandbox-base";
 const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
-/// The default sandbox image, 11 GB, took 3 minutes to save on a cloud disk.
+/// The default sandbox image, 11 GB, takes about 2 minutes to save on a cloud disk.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(600);
-/// Bounds what is read of one JSON file in a saved image.
+/// How long the last buffered bytes of a finished save may take to arrive.
+const SAVE_READ_GRACE: Duration = Duration::from_secs(10);
+/// Bounds the JSON kept in memory from one saved image.
 const MAX_CONFIG_BYTES: u64 = 8 * 1024 * 1024;
 /// How much build output reaches the log.
 const LOGGED_OUTPUT_CHARS: usize = 4000;
@@ -193,59 +195,106 @@ impl RuntimeBuilder<'_> {
 
     /// Why no layers are built on this base image. `Err` only when the start has to end.
     fn refusal(&self, base_id: &str) -> Result<Option<String>> {
-        let has_onbuild = if self.runtime.kind == RuntimeKind::Podman {
-            match self.saved_onbuild(base_id) {
-                Err(error @ DockerError::Cancelled(_)) => return Err(error),
-                answer => answer.map_err(|error| error.to_string()),
+        let has_onbuild = self.is_podman().and_then(|podman| {
+            if podman {
+                return self.saved_onbuild(base_id);
             }
-        } else {
             let inspect = inspect_image(&self.runtime.base, &[], base_id, self.cancel)?;
             serde_json::from_str(&inspect)
                 .ok()
                 .and_then(|images: serde_json::Value| has_onbuild(images.get(0)?.get("Config")?))
-                .ok_or_else(|| "unreadable image data".to_owned())
-        };
+                .ok_or_else(|| other_error("unreadable image data"))
+        });
         Ok(match has_onbuild {
             Ok(false) => None,
             Ok(true) => Some("the base image declares ONBUILD steps".to_owned()),
+            Err(error @ DockerError::Cancelled(_)) => return Err(error),
             Err(error) => Some(format!(
                 "could not tell whether the base image declares ONBUILD steps: {error}"
             )),
         })
     }
 
+    /// Podman can also answer as `docker`: through its shim, or its socket behind Docker's CLI.
+    /// `version` names it in both cases.
+    fn is_podman(&self) -> Result<bool> {
+        if self.runtime.kind == RuntimeKind::Podman {
+            return Ok(true);
+        }
+        let base = self.runtime.base;
+        let mut cmd = base.command();
+        cmd.arg("version");
+        let output = base.probe_output_until_cancelled(&mut cmd, self.cancel)?;
+        if !output.status.success() {
+            let stderr = tail(&output.stderr);
+            return Err(other_error(format!("docker version failed: {stderr}")));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).contains("Podman"))
+    }
+
     /// Podman reports ONBUILD steps nowhere but in the config of a saved image. An image ID
-    /// names one config, so this process saves each base image once.
+    /// names one config, so this process saves each base image once; concurrent builds share it.
     fn saved_onbuild(&self, base_id: &str) -> Result<bool> {
         static KNOWN: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
         let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(answer) = known().get(base_id) {
             return Ok(*answer);
         }
-        // Podman's own choice for large files; `/tmp` may be in memory. Without a name, the files
-        // go away even if this process is killed.
-        let dir = std::env::var_os("TMPDIR").unwrap_or_else(|| "/var/tmp".into());
-        let archive = tempfile::tempfile_in(&dir)?;
-        let mut stderr = tempfile::tempfile_in(&dir)?;
+        let runtime = ContainerRuntime {
+            base: self.runtime.base,
+            kind: self.runtime.kind,
+        };
+        let key = image_pull::PullKey {
+            operation: image_pull::Operation::Save,
+            ..runtime.build_key(base_id)
+        };
+        let id = base_id.to_owned();
+        image_pull::join_with(key, move |flight| {
+            let builder = RuntimeBuilder {
+                runtime: &runtime,
+                cancel: flight.kill,
+            };
+            let answer = builder.save_and_read_onbuild(&id)?;
+            known().insert(id, answer);
+            Ok(())
+        })
+        .wait(self.cancel)?;
+        let answer = known().get(base_id).copied();
+        answer.ok_or_else(|| other_error("no answer from the image save"))
+    }
+
+    /// The image can be many GB, so its archive is read from a pipe. Podman still
+    /// buffers one layer at a time on disk.
+    fn save_and_read_onbuild(&self, base_id: &str) -> Result<bool> {
+        let (archive, writer) = std::io::pipe()?;
+        // A file, so a chatty save can't block on it.
+        let mut stderr = tempfile::tempfile()?;
         let base = self.runtime.base;
         let mut cmd = base.command();
-        // An OCI archive has no field for the steps.
-        cmd.args(["save", "--format", "docker-archive", base_id])
+        cmd.arg("save");
+        // The default, but Docker's CLI refuses the flag. An OCI archive would lose the steps.
+        if self.runtime.kind == RuntimeKind::Podman {
+            cmd.args(["--format", "docker-archive"]);
+        }
+        cmd.arg(base_id)
             .stdin(std::process::Stdio::null())
-            .stdout(archive.try_clone()?)
+            .stdout(writer)
             .stderr(stderr.try_clone()?);
+        // On its own thread, so a timeout or cancel ends the save while a read blocks.
+        let (sender, config) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(archived_config(archive)));
         tracing::info!(target: "containers.image", runtime = %base.name, base = %base_id, "saving the base image to read its ONBUILD steps");
         let status = crate::process::run_status_with_timeout_process_group(
             &mut cmd,
             SAVE_TIMEOUT,
             Some(self.cancel),
         )?;
+        // It holds the pipe's other write end.
+        drop(cmd);
         if self.cancel.is_cancelled() {
             return Err(DockerError::Cancelled(format!("save of {base_id}")));
         }
-        let failed = |reason: String| {
-            DockerError::IoError(std::io::Error::other(format!("podman save {reason}")))
-        };
+        let failed = |reason: String| other_error(format!("image save {reason}"));
         let status = status.ok_or_else(|| failed("timed out".into()))?;
         if !status.success() {
             let mut output = Vec::new();
@@ -253,12 +302,12 @@ impl RuntimeBuilder<'_> {
             stderr.read_to_end(&mut output)?;
             return Err(failed(format!("failed: {}", tail(&output))));
         }
-        let answer = archived_config(archive)
-            .as_ref()
+        config
+            .recv_timeout(SAVE_READ_GRACE)
+            .ok()
+            .flatten()
             .and_then(|config| has_onbuild(config.get("config")?))
-            .ok_or_else(|| failed("wrote no readable image config".into()))?;
-        known().insert(base_id.to_owned(), answer);
-        Ok(answer)
+            .ok_or_else(|| failed("wrote no readable image config".into()))
     }
 
     fn run_build(&self, tag: &str, base_id: &str, layers: &[AgentSandboxLayer]) -> Result<()> {
@@ -357,6 +406,10 @@ fn pin_base(base: &RuntimeBase, id: &str, cancel: &CancellationToken) -> Result<
     Ok(name)
 }
 
+fn other_error(reason: impl Into<String>) -> DockerError {
+    DockerError::IoError(std::io::Error::other(reason.into()))
+}
+
 /// A file, because the child must not wait on a pipe this thread fills.
 fn dockerfile_stdin(dockerfile: &str) -> std::io::Result<std::fs::File> {
     let mut stdin = tempfile::tempfile()?;
@@ -394,19 +447,28 @@ fn has_onbuild(config: &serde_json::Value) -> Option<bool> {
     }
 }
 
-/// The image config in a `docker-archive`. Its `manifest.json` names it, and comes last.
-fn archived_config(mut archive: std::fs::File) -> Option<serde_json::Value> {
-    let mut json = |name: &str| -> Option<serde_json::Value> {
-        archive.rewind().ok()?;
-        let mut archive = tar::Archive::new(&archive);
-        let entry = archive.entries_with_seek().ok()?.find_map(|entry| {
-            let entry = entry.ok()?;
-            (entry.path_bytes() == name.as_bytes()).then_some(entry)
-        })?;
-        serde_json::from_reader(entry.take(MAX_CONFIG_BYTES)).ok()
-    };
-    let manifest = json("manifest.json")?;
-    json(manifest.get(0)?.get("Config")?.as_str()?)
+/// The image config in a `docker-archive`. Its `manifest.json` names it, and comes last, so every
+/// JSON file at the top level is kept until then.
+fn archived_config(mut archive: impl Read) -> Option<serde_json::Value> {
+    let mut files = HashMap::new();
+    let mut left = MAX_CONFIG_BYTES;
+    let mut tar = tar::Archive::new(&mut archive);
+    for entry in tar.entries().ok()? {
+        let mut entry = entry.ok()?;
+        let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+        if name.contains('/') || !name.ends_with(".json") {
+            continue;
+        }
+        left = left.checked_sub(entry.size())?;
+        let mut json = Vec::new();
+        entry.read_to_end(&mut json).ok()?;
+        files.insert(name, json);
+    }
+    // The writer fails if its last padding finds no reader.
+    std::io::copy(&mut archive, &mut std::io::sink()).ok()?;
+    let json =
+        |name: &str| -> Option<serde_json::Value> { serde_json::from_slice(files.get(name)?).ok() };
+    json(json("manifest.json")?.get(0)?.get("Config")?.as_str()?)
 }
 
 /// `Ok(false)` only when the runtime says it has no such image.
@@ -479,10 +541,14 @@ impl ContainerRuntime {
     }
 
     /// The image [`Self::ensure_image`] would use from this host alone. Pulls nothing.
-    pub fn local_image(&self, image: &str, automatic: bool) -> Result<String> {
-        let cancel = CancellationToken::new();
+    pub fn local_image(
+        &self,
+        image: &str,
+        automatic: bool,
+        cancel: &CancellationToken,
+    ) -> Result<String> {
         super::sandbox_image::local_sandbox_image(image, automatic, |image| {
-            image_exists(&self.base, image, &cancel)
+            image_exists(&self.base, image, cancel)
         })
     }
 
@@ -492,6 +558,7 @@ impl ContainerRuntime {
         &self,
         base: &str,
         layers: &[AgentSandboxLayer],
+        cancel: &CancellationToken,
     ) -> Result<LayeredImageStatus> {
         if self.kind == RuntimeKind::AppleContainer {
             return Ok(LayeredImageStatus::Refused(
@@ -500,7 +567,7 @@ impl ContainerRuntime {
         }
         let builder = RuntimeBuilder {
             runtime: self,
-            cancel: &CancellationToken::new(),
+            cancel,
         };
         let base_id = builder.image_id(base)?;
         let tag = layered_tag(&base_id, layers);
@@ -610,6 +677,7 @@ case "$*" in
     "image inspect aoe-sandbox:"*) [ -e built ] || { echo "Error: No such image" >&2; exit 1; } ;;
     "image inspect --format"*) echo sha256:0123456789abcdef ;;
     "image inspect"*) [ -e onbuild ] && steps='"RUN x"'; echo "[{\"Config\":{\"OnBuild\":[$steps]}}]" ;;
+    version) [ ! -e shim ] || echo "Client: Podman Engine"; [ ! -e down ] ;;
     save*) echo junk; [ ! -e fail ] || { echo "no space" >&2; exit 1; } ;;
     build*) cat >> log; while [ ! -e go ]; do sleep 0.05; done; [ ! -e fail ] && touch built ;;
 esac
@@ -646,7 +714,11 @@ esac
         let root = tempfile::tempdir().unwrap();
         let _path = fake_docker(root.path());
         let docker = ContainerRuntime::docker();
-        let status = || docker.layered_image_status("base", &layers()).unwrap();
+        let status = || {
+            docker
+                .layered_image_status("base", &layers(), &CancellationToken::new())
+                .unwrap()
+        };
         assert!(matches!(status(), LayeredImageStatus::Missing(_)));
         std::fs::write(root.path().join("onbuild"), "").unwrap();
         assert!(matches!(status(), LayeredImageStatus::Refused(_)));
@@ -717,6 +789,47 @@ esac
         ));
     }
 
+    #[test]
+    fn a_cut_off_archive_has_no_config() {
+        let mut tar = tar::Builder::new(Vec::new());
+        let layer = [b'x'; 2000];
+        for (name, data) in [
+            ("layer.tar", &layer[..]),
+            ("abc.json", br#"{"config":{"OnBuild":["RUN x"]}}"#),
+            ("manifest.json", br#"[{"Config":"abc.json"}]"#),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            tar.append_data(&mut header, name, data).unwrap();
+        }
+        let archive = tar.into_inner().unwrap();
+        let config = archived_config(&archive[..]).unwrap();
+        assert_eq!(has_onbuild(&config["config"]), Some(true));
+        // Inside the layer, then before and inside `manifest.json`.
+        for cut in [1000, 3584, 4100] {
+            assert_eq!(archived_config(&archive[..cut]), None, "{cut}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn docker_inspect_is_not_trusted_when_podman_or_nothing_answers() {
+        let root = tempfile::tempdir().unwrap();
+        let _path = fake_docker(root.path());
+        let cancel = CancellationToken::new();
+        for (file, reason) in [("shim", "image save"), ("down", "docker version failed")] {
+            std::fs::write(root.path().join(file), "").unwrap();
+            let status = ContainerRuntime::docker()
+                .layered_image_status("base", &layers(), &cancel)
+                .unwrap();
+            assert!(
+                matches!(&status, LayeredImageStatus::Refused(why) if why.contains(reason)),
+                "{status:?}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     #[serial_test::serial]
@@ -727,7 +840,9 @@ esac
         let podman = ContainerRuntime::podman();
         // The fake's `save` writes no archive, and fails once `fail` exists.
         for reason in ["no readable image config", "save failed: no space"] {
-            let status = podman.layered_image_status("base", &layers()).unwrap();
+            let status = podman
+                .layered_image_status("base", &layers(), &CancellationToken::new())
+                .unwrap();
             assert!(
                 matches!(&status, LayeredImageStatus::Refused(why) if why.contains(reason)),
                 "{status:?}"

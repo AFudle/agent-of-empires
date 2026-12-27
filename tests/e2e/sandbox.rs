@@ -709,7 +709,9 @@ fn declared_image_layers_build_on_each_runtime() {
                     .to_vec()],
                 env: [("LAYER".to_string(), id.clone())].into(),
             }];
-            let status = runtime.layered_image_status(&base, &layers).unwrap();
+            let status = runtime
+                .layered_image_status(&base, &layers, &cancel)
+                .unwrap();
             let LayeredImageStatus::Missing(tag) = status else {
                 panic!("{binary}: {status:?}");
             };
@@ -723,7 +725,9 @@ fn declared_image_layers_build_on_each_runtime() {
             );
             assert_eq!(built.image, cleanup.image, "{binary}");
             assert_eq!(
-                runtime.layered_image_status(&base, &layers).unwrap(),
+                runtime
+                    .layered_image_status(&base, &layers, &cancel)
+                    .unwrap(),
                 LayeredImageStatus::Built(built.image.clone()),
                 "{binary}"
             );

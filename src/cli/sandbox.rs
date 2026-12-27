@@ -5,6 +5,7 @@ use std::io::Write;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use tokio_util::sync::CancellationToken;
 
 use crate::migrations::progress::format_bytes;
 use crate::session::config::container_config::{
@@ -71,20 +72,35 @@ pub async fn run(profile: &str, command: SandboxCommands) -> Result<()> {
         SandboxCommands::Reclaim(args) => run_reclaim(args),
         SandboxCommands::Login(args) => run_sandbox_login(profile, args).await,
         SandboxCommands::Doctor => {
-            run_doctor(profile);
+            // Its runtime commands have their own process group, which Ctrl-C does not reach.
+            let cancel = CancellationToken::new();
+            let doctor = tokio::task::spawn_blocking({
+                let (profile, cancel) = (profile.to_owned(), cancel.clone());
+                move || run_doctor(&profile, &cancel)
+            });
+            let interrupt = cancel.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    interrupt.cancel();
+                }
+            });
+            doctor.await?;
+            if cancel.is_cancelled() {
+                return Err(super::Exit(130).into());
+            }
             Ok(())
         }
     }
 }
 
-fn run_doctor(profile: &str) {
+fn run_doctor(profile: &str, cancel: &CancellationToken) {
     use crate::containers::{derived_image::LayeredImageStatus, error::DockerError};
 
     let config = crate::session::config::profile_config::resolve_config_or_warn(profile);
     let runtime = crate::containers::get_container_runtime();
     let image = config.sandbox.effective_image();
     let automatic = config.sandbox.picks_automatic_image(&image);
-    let base = match runtime.local_image(&image, automatic) {
+    let base = match runtime.local_image(&image, automatic, cancel) {
         Ok(base) => {
             println!("Base image: {base}");
             base
@@ -114,7 +130,7 @@ fn run_doctor(profile: &str) {
             let status = if !used {
                 "not used: another agent or command provides this tool".to_string()
             } else {
-                match runtime.layered_image_status(&base, layers) {
+                match runtime.layered_image_status(&base, layers, cancel) {
                     Ok(LayeredImageStatus::Built(tag)) => format!("{tag} (built)"),
                     Ok(LayeredImageStatus::Missing(tag)) => {
                         format!("{tag} (built on the next sandbox start)")
@@ -122,6 +138,7 @@ fn run_doctor(profile: &str) {
                     Ok(LayeredImageStatus::Refused(reason)) => {
                         format!("not built: {reason}, sandboxes use the base image")
                     }
+                    Err(DockerError::Cancelled(_)) => return,
                     Err(DockerError::ImageNotFound(_)) => {
                         "not built: the base image is not on this host yet".into()
                     }

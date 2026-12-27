@@ -93,11 +93,12 @@ pub struct PullKey {
     pub image: String,
 }
 
-/// In the key, so a pull and a build of the same tag never share a result or a cancel.
+/// In the key, so different operations on one image never share a result or a cancel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Operation {
     Pull,
     Build,
+    Save,
 }
 
 struct Flight {
