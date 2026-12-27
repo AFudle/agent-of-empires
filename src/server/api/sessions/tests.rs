@@ -15262,7 +15262,8 @@ async fn restart_with(
     (status, body)
 }
 
-/// The id file of the tool a restart leaves says nothing about the conversation it returns to.
+/// The id file of the tool a restart leaves says nothing about the conversation it returns to,
+/// also when the old agent writes it while the launch hooks run.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_tool_switch_ignores_the_id_file_of_the_tool_it_leaves() {
@@ -15289,14 +15290,19 @@ async fn a_tool_switch_ignores_the_id_file_of_the_tool_it_leaves() {
     crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
     let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
     crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
-    let codex_id = "99999999-2222-3333-4444-555555555555";
-    crate::hooks::write_session_id_via_guard(&row.id, codex_id, None).unwrap();
-
     let body = crate::daemon::RestartSessionBody {
         tool: Some("claude".into()),
         ..Default::default()
     };
-    let (status, response) = restart_with(&state, &row.id, body).await;
+    let (entered, release) =
+        lifecycle::launch_hook_gate::arm(&row.id, lifecycle::launch_hook_gate::Stage::BeforeHooks);
+    let ((status, response), ()) = tokio::join!(restart_with(&state, &row.id, body), async {
+        let entered = tokio::time::timeout(std::time::Duration::from_secs(10), entered);
+        entered.await.unwrap().unwrap();
+        let codex_id = "99999999-2222-3333-4444-555555555555";
+        crate::hooks::write_session_id_via_guard(&row.id, codex_id, None).unwrap();
+        release.send(()).unwrap();
+    });
 
     crate::hooks::cleanup_hook_status_dir(&row.id);
     assert!(status.is_success(), "{status}: {response}");

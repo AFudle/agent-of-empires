@@ -76,6 +76,7 @@ impl Instance {
         self.last_start_time = prior.last_start_time;
         self.retroactive_capture_excludes = prior.retroactive_capture_excludes;
         self.force_fresh_next_launch = prior.force_fresh_next_launch;
+        self.drop_outgoing_session_id = prior.drop_outgoing_session_id;
         // Launch-scoped: the launch sets these after its merge, and a launch that ran clears
         // them on the row it adopts, so only the launch that still owes a prompt carries them.
         self.extra_args_delivered_turns = prior.extra_args_delivered_turns;
