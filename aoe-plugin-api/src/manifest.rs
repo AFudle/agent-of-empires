@@ -2526,6 +2526,29 @@ const AGENT_PANE_RESERVED_IDS: [&str; 8] = [
     "pane_unreadable",
 ];
 
+/// Whether a detection table writes a key or a list that a host below API 75 cannot parse. The
+/// parsed manifest cannot tell one set to its default from an absent one.
+fn writes_api_75_pane_keys(doc: &toml::Value) -> bool {
+    let tables = |list: Option<&toml::Value>| {
+        let list = list.and_then(toml::Value::as_array);
+        list.cloned().unwrap_or_default()
+    };
+    tables(doc.get("agent_integrations"))
+        .iter()
+        .filter_map(|integration| integration.get("detection"))
+        .any(|detection| {
+            detection.get("input_box").is_some()
+                || detection.get("markers").is_some()
+                || tables(detection.get("pane"))
+                    .iter()
+                    .filter_map(toml::Value::as_table)
+                    .flatten()
+                    .any(|(key, value)| {
+                        !matches!(key.as_str(), "status" | "contains" | "regex") || !value.is_str()
+                    })
+        })
+}
+
 fn validate_agent_pane_rules(
     i: usize,
     detection: &crate::agent_integration::AgentDetectionDeclaration,
@@ -2806,8 +2829,9 @@ impl PluginManifest {
     /// Parse and validate an `aoe-plugin.toml` document.
     pub fn from_toml_str(input: &str) -> Result<Self, ManifestError> {
         // Check api_version first so a newer manifest reports "upgrade aoe", not "unknown field".
-        if let Some(found) = toml::from_str::<toml::Value>(input)
-            .ok()
+        let doc = toml::from_str::<toml::Value>(input).ok();
+        if let Some(found) = doc
+            .as_ref()
             .and_then(|doc| doc.get("api_version").and_then(toml::Value::as_integer))
         {
             if found > API_VERSION as i64 {
@@ -2819,6 +2843,12 @@ impl PluginManifest {
         }
         let manifest: Self = toml::from_str(input)?;
         manifest.validate()?;
+        if manifest.api_version < 75 && doc.as_ref().is_some_and(writes_api_75_pane_keys) {
+            return Err(ManifestError::Invalid(vec![
+                "agent_integrations.detection uses a key that requires api_version >= 75, even at its default value"
+                    .into(),
+            ]));
+        }
         Ok(manifest)
     }
 
@@ -4263,8 +4293,20 @@ mod tests {
         rule(75, hook_only).expect("a hook-only rule needs no matcher");
         rule(75, "status = \"idle\"\nregex = '\\w{100}'")
             .expect("the pre-75 form keeps the default size limit");
-        let error = rule(74, hook_only).unwrap_err();
-        assert!(error.contains("requires api_version >= 75"), "{error}");
+        let plain = "status = \"idle\"\ncontains = \"a\"";
+        rule(74, plain).expect("the pre-75 form is valid below API 75");
+        for keys in [
+            hook_only.to_string(),
+            format!("{plain}\nvisible = false"),
+            format!("{plain}\nregex = []"),
+            format!("{plain}\n[agent_integrations.detection.markers]"),
+        ] {
+            let error = rule(74, &keys).unwrap_err();
+            assert!(
+                error.contains("requires api_version >= 75"),
+                "{keys}: {error}"
+            );
+        }
         for (keys, expected) in [
             ("contains = \"a\"", "exactly one of status or keep_status"),
             ("status = \"idle\"\nkeep_status = true\ncontains = \"a\"", "exactly one of status or keep_status"),
