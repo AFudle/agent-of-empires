@@ -2204,6 +2204,39 @@ mod tests {
         }
     }
 
+    /// Switching tools parks an unresolved id with its launch, so switching back resumes it.
+    #[test]
+    #[serial_test::serial]
+    fn an_unresolved_id_resumes_after_a_switch_to_another_tool_and_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_guards, id) = preassigned_row(tmp.path(), "aoe.capture", "claude", false);
+        let (_, first) = publish_start(&id, true);
+        let sid = first.agent_session_id.unwrap();
+
+        let storage = crate::session::Storage::new_unwatched("default").unwrap();
+        for (tool, held) in [("codex", None), ("claude", Some(&sid))] {
+            let row = storage
+                .update(|rows, _| {
+                    rows[0].swap_tool(tool);
+                    Ok(rows[0].clone())
+                })
+                .unwrap();
+            assert_eq!(row.agent_session_id.as_ref(), held);
+            assert!(held.is_some() || row.unresolved_launch.is_none());
+        }
+        let (prepared, mut row) = publish_start(&id, true);
+        assert!(prepared.command.unwrap().contains(&sid));
+        assert_eq!(row.agent_session_id, Some(sid));
+
+        // Another row took the parked id over: its launch must not describe the next one.
+        row.acp_session_id = Some("acp".into());
+        row.swap_tool("codex");
+        let parked = row.prior_tool_session_ids.get_mut("claude").unwrap();
+        parked.agent_session_id = None;
+        row.swap_tool("claude");
+        assert!(row.unresolved_launch.is_none());
+    }
+
     /// An absence report starts the id fresh only while launches stay unresolved: a resolved one
     /// has a store the report says nothing about.
     #[test]

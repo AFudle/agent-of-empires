@@ -976,7 +976,11 @@
             "transcript_path": "string"
           },
           "agent_session_id": "string",
-          "pi_session_path": "string"
+          "pi_session_path": "string",
+          "unresolved_launch": {
+            "launch_id": "string",
+            "plugin": "string"
+          }
         }
       },
       "project_path": "string",

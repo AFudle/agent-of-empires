@@ -212,6 +212,9 @@ pub struct PriorToolSession {
     pub(crate) pi_session_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) acp_session_id: Option<String>,
+    /// The launch that used `agent_session_id` last, when it resolved no execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unresolved_launch: Option<UnresolvedLaunch>,
 }
 
 impl PriorToolSession {

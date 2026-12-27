@@ -341,6 +341,7 @@ impl Instance {
                 agent_session_binding: self.agent_session_binding.take(),
                 pi_session_path: self.pi_session_path.take(),
                 acp_session_id: self.acp_session_id.take(),
+                unresolved_launch: self.unresolved_launch.take(),
             };
             if !outgoing.is_empty() {
                 self.prior_tool_session_ids
@@ -356,15 +357,20 @@ impl Instance {
                 restored.pi_session_path,
             );
             self.acp_session_id = restored.acp_session_id;
+            // The parked id may have moved to another row since.
+            self.unresolved_launch = restored
+                .unresolved_launch
+                .filter(|_| self.agent_session_id.is_some());
             self.resume_intent = ResumeIntent::Default;
             self.resume_binding = None;
+        } else {
+            self.unresolved_launch = None;
         }
         self.adopt_tool(new_tool);
 
         self.acp_load_session_capable = None;
         self.resume_probe_failed_sid = None;
         self.active_execution = None;
-        self.unresolved_launch = None;
         // Both name a launch of the outgoing tool, which says nothing about a restored conversation.
         self.unwritten_pin = None;
         self.launch_declaration = None;
@@ -1357,6 +1363,7 @@ mod tests {
             PriorToolSession {
                 agent_session_id: Some("stale-on-the-other-account".to_string()),
                 acp_session_id: None,
+                unresolved_launch: None,
                 agent_session_binding: None,
                 pi_session_path: None,
             },
@@ -1396,6 +1403,7 @@ mod tests {
             PriorToolSession {
                 agent_session_id: Some("keep-me".to_string()),
                 acp_session_id: None,
+                unresolved_launch: None,
                 agent_session_binding: None,
                 pi_session_path: None,
             },
