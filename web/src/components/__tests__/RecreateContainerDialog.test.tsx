@@ -72,7 +72,9 @@ describe("Recreate container", () => {
     first.unmount();
     render(dialog(true));
     fireEvent.click(screen.getByTestId("recreate-container-confirm"));
-    expect((await screen.findByRole("alert")).textContent).toContain("already running");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This Session's container is already being recreated. Wait for it to finish.",
+    );
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
     answer(jsonResponse({ error: "launch_failed", message: "build failed" }, 500));

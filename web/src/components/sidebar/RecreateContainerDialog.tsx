@@ -40,7 +40,9 @@ export function RecreateContainerDialog({
   useCloseOnBuild(busy, building, onClose);
   const confirm = async () => {
     if (sendingRef.current) return;
-    if (inFlight.has(sessionId)) return setError("one is already running for this Session.");
+    if (inFlight.has(sessionId)) {
+      return setError("This Session's container is already being recreated. Wait for it to finish.");
+    }
     sendingRef.current = true;
     setBusy(true);
     setError(null);
@@ -54,7 +56,7 @@ export function RecreateContainerDialog({
       onRecreated?.();
       if (mountedRef.current) onClose();
     } else if (mountedRef.current) {
-      setError(result.message ?? "please try again.");
+      setError(`Couldn't recreate the container: ${result.message ?? "please try again."}`);
     } else {
       reportError(`Couldn't recreate ${sessionTitle}'s container: ${result.message ?? "please try again."}`);
     }
@@ -93,7 +95,7 @@ export function RecreateContainerDialog({
       </p>
       {error && (
         <p role="alert" className="mt-2 text-[13px] md:text-body text-text-primary">
-          Couldn&apos;t recreate the container: {error}
+          {error}
         </p>
       )}
     </Dialog>
