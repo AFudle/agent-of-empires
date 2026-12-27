@@ -225,6 +225,10 @@ pub fn structured_fork_capable_with(
         if registry.builtin_row(resolved).is_some() {
             return structured_fork_capable(tool, agent_name);
         }
+        // A takeover never adds a fork: the parent conversation may be the built-in agent's own.
+        if !structured_fork_capable(tool, agent_name) {
+            return false;
+        }
         if !session.agent_acp_cmd.contains_key(resolved) {
             let base = registry.inherited_base(resolved, &session.agent_detect_as);
             return structured_fork_capable(base.as_deref().unwrap_or(resolved), None);
@@ -669,6 +673,20 @@ mod tests {
         // A second claim drops both takeovers, so the bundled adapter launches again.
         crate::session::test_support::install_acp_agent_plugin("aoe.rival", "claude");
         assert!(forks() && forks_elsewhere());
+
+        // A takeover mapped to a forking base gains no fork its built-in agent lacked.
+        crate::session::test_support::install_acp_agent_plugin("aoe.omp", "omp");
+        assert!(crate::acp::AgentRegistry::with_defaults()
+            .builtin_row("omp")
+            .is_none());
+        crate::session::config::update_config(|config| {
+            config
+                .session
+                .agent_detect_as
+                .insert("omp".into(), "claude".into());
+        })
+        .unwrap();
+        assert!(!structured_fork_capable_in("default", path, "omp", None));
     }
 
     #[test]
