@@ -70,7 +70,7 @@ pub struct SweepSummary {
 /// applied update.
 pub async fn sweep(notifier: Option<&Arc<dyn UpdateNotifier>>) -> SweepSummary {
     let mut summary = SweepSummary::default();
-    for status in update_check::outdated().await {
+    for status in update_check::check_installed().await {
         if let Some(error) = &status.error {
             tracing::warn!(
                 target: "plugin.auto_update",

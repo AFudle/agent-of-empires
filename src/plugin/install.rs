@@ -1006,6 +1006,9 @@ async fn prepare_install(
     if dev && !matches!(source, PluginSource::Local(_)) {
         bail!("--dev requires a local plugin directory");
     }
+    if matches!(source, PluginSource::Github { .. }) {
+        super::featured_remote::refresh().await;
+    }
     let resolved = resolve_source(source, true).await?;
     let mut staged = Some(fetch::fetch(&resolved.source, operation).await?);
     let result = (|| {
@@ -1619,6 +1622,7 @@ fn agent_integrations_changed(
 async fn prepare_update(
     id: &str,
     allow_local_source: bool,
+    refresh_list: bool,
     operation: Option<Arc<StorageFlock>>,
 ) -> Result<Prepared> {
     let config = Config::load()?;
@@ -1636,6 +1640,9 @@ async fn prepare_update(
     let source = PluginSource::parse(&source_str)?;
     if !allow_local_source && (dev || matches!(source, PluginSource::Local(_))) {
         bail!("local plugin directories and --dev require a verified local Unix socket peer");
+    }
+    if refresh_list && matches!(source, PluginSource::Github { .. }) {
+        super::featured_remote::refresh().await;
     }
     let resolved = resolve_source(source, false).await?;
     let mut staged = Some(fetch::fetch(&resolved.source, operation).await?);
@@ -1952,7 +1959,9 @@ fn apply_prepared(
 
 async fn update_with_consent(id: &str, mode: ConsentMode) -> Result<UpdateOutcome> {
     let operation = begin_operation()?;
-    let prepared = prepare_update(id, true, Some(operation.clone())).await?;
+    // An automatic update takes the list the Daemon last fetched, if the user lets it fetch.
+    let asked = mode != ConsentMode::CleanOnlyNonInteractive;
+    let prepared = prepare_update(id, true, asked, Some(operation.clone())).await?;
     if mode != ConsentMode::CleanOnlyNonInteractive {
         eprintln!("{}", prepared.notice);
     }
@@ -2107,7 +2116,7 @@ async fn changelog_of(p: &Prepared) -> UpdateChangelog {
 
 pub async fn preview_update(id: &str, allow_local_source: bool) -> Result<UpdatePreview> {
     let operation = begin_operation()?;
-    let prepared = prepare_update(id, allow_local_source, Some(operation)).await?;
+    let prepared = prepare_update(id, allow_local_source, true, Some(operation)).await?;
     let preview = if prepared.prior_fingerprint.as_ref() == Some(&prepared.fingerprint)
         && prepared.installed_matches_source
     {
@@ -2148,7 +2157,7 @@ pub async fn apply_update(
     log: OperationLog,
 ) -> Result<InstallReport> {
     let operation = begin_operation()?;
-    let prepared = prepare_update(id, allow_local_source, Some(operation.clone())).await?;
+    let prepared = prepare_update(id, allow_local_source, true, Some(operation.clone())).await?;
     match &expected_fingerprint {
         Some(expected) if *expected != prepared.fingerprint => {
             prepared.fetched.cleanup().await?;
@@ -2579,9 +2588,6 @@ async fn resolve_source(
     source: PluginSource,
     allow_branch_fallback: bool,
 ) -> Result<ResolvedSource> {
-    if matches!(source, PluginSource::Github { .. }) {
-        super::featured_remote::refresh().await;
-    }
     match &source {
         PluginSource::Local(_) => Ok(ResolvedSource {
             unverified: false,
@@ -5038,7 +5044,7 @@ mod tests {
         };
 
         let operation = begin_operation().unwrap();
-        let declined = prepare_update("acme.upd", true, Some(operation.clone()))
+        let declined = prepare_update("acme.upd", true, true, Some(operation.clone()))
             .await
             .unwrap();
         assert!(declined.needs_consent);
@@ -5051,7 +5057,7 @@ mod tests {
         assert_eq!(installed_version(), "0.1.0");
 
         let operation = begin_operation().unwrap();
-        let approved = prepare_update("acme.upd", true, Some(operation.clone()))
+        let approved = prepare_update("acme.upd", true, true, Some(operation.clone()))
             .await
             .unwrap();
         let grant = CapabilityGrant {
@@ -5845,7 +5851,7 @@ else:
         )
         .unwrap();
         let operation = begin_operation().unwrap();
-        let mut prepared = prepare_update("acme.budget", true, Some(operation.clone()))
+        let mut prepared = prepare_update("acme.budget", true, true, Some(operation.clone()))
             .await
             .unwrap();
         prepared.fetched.budget = super::super::execution::Budget::controlled_for_test(&EXPIRED);

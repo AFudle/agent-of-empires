@@ -87,6 +87,16 @@ pub fn cached_serial() -> Option<u64> {
     cached().map(|list| list.serial)
 }
 
+static STORED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Resolves when this process stored a newer list. For its one follower.
+pub async fn stored() {
+    STORED.notified().await;
+}
+
+/// How often a follower looks for a list or a plugin that another process stored.
+pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Reloads the registry when the stored list is not the one `applied` names. Any aoe process
 /// may have stored it, also before this one loaded its registry, so start with `None`.
 pub async fn apply_stored(applied: &mut Option<u64>) -> Option<Arc<super::PluginRegistry>> {
@@ -118,7 +128,10 @@ pub async fn follow_stored() {
     let mut applied = None;
     let mut installed = super::lockfile::Lockfile::modified();
     loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::select! {
+            _ = stored() => {}
+            _ = tokio::time::sleep(FOLLOW_INTERVAL) => {}
+        }
         let now = super::lockfile::Lockfile::modified();
         if apply_stored(&mut applied).await.is_some()
             || (now != installed && reload().await.is_some())
@@ -150,7 +163,9 @@ fn store(keys: &[&str], path: &Path, bytes: &[u8]) -> Result<()> {
             return Ok(());
         }
     }
-    crate::session::atomic_write(path, bytes)
+    crate::session::atomic_write(path, bytes)?;
+    STORED.notify_one();
+    Ok(())
 }
 
 /// Fetch the newest list. Best effort: on any failure the lists already on this host stay

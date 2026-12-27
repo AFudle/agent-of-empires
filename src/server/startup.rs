@@ -282,6 +282,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// Keeps the signed featured list current, and applies one that any aoe process stored, so
 /// a withdrawn plugin's worker stops. Also runs the automatic plugin updates: at start, which
 /// `first_sweep_done` reports, after each new list, and hourly while a plugin fails.
+/// The list is fetched hourly, and one stored meanwhile applies within a minute.
 async fn follow_featured_list(
     host: Option<Arc<crate::plugin::host::PluginHost>>,
     read_only: bool,
@@ -293,47 +294,67 @@ async fn follow_featured_list(
     let mut applied = None;
     // A sweep writes plugin storage, which a read-only Daemon leaves alone.
     let mut sweep_due = !read_only;
+    let mut retry_due = false;
     // At most one. Not awaited in the loop: a stalled `git` must not hold back a withdrawal.
     let mut sweep = tokio::task::JoinSet::new();
-    let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
-    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let ticks = |period| {
+        let mut ticks = tokio::time::interval(period);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticks
+    };
+    let mut hourly = ticks(Duration::from_secs(60 * 60));
+    let mut follow = ticks(featured_remote::FOLLOW_INTERVAL);
+    follow.reset();
     loop {
-        tokio::select! {
+        let hour = tokio::select! {
             _ = shutdown.cancelled() => {
                 // An install that has started finishes; the shutdown deadline bounds it.
                 sweep.join_next().await;
                 return;
             }
-            Some(retry) = sweep.join_next() => sweep_due |= retry.unwrap_or(true),
-            _ = hourly.tick() => match crate::session::Config::load() {
-                Ok(config) => {
-                    let checks = !read_only && config.updates.update_check_mode.is_enabled();
+            Some(retry) = sweep.join_next() => {
+                retry_due = retry.unwrap_or(true);
+                if let Some(done) = first_sweep_done.take() {
+                    let _ = done.send(());
+                }
+                continue;
+            }
+            _ = hourly.tick() => true,
+            _ = featured_remote::stored() => false,
+            _ = follow.tick() => false,
+        };
+        match crate::session::Config::load() {
+            Ok(config) => {
+                let checks = !read_only && config.updates.update_check_mode.is_enabled();
+                if hour {
                     if checks {
                         featured_remote::refresh().await;
                     }
-                    if let Some(registry) = featured_remote::apply_stored(&mut applied).await {
-                        if let Some(host) = &host {
-                            host.reconcile(&registry).await;
-                        }
-                        sweep_due = !read_only;
-                    }
-                    if sweep_due && sweep.is_empty() {
-                        sweep_due = false;
-                        let notifier = host
-                            .clone()
-                            .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
-                        sweep.spawn(async move {
-                            let done = auto_update::run_if_enabled(&config, notifier).await;
-                            // A sweep downloads the list, so with checks off it is not repeated.
-                            !done && checks
-                        });
-                    }
+                    sweep_due |= std::mem::take(&mut retry_due);
                 }
-                // The defaults could fetch against the user's choice, or drop a due sweep.
-                Err(e) => {
-                    tracing::warn!(target: "plugin.host", "plugin updates wait for a readable config: {e:#}");
+                if let Some(registry) = featured_remote::apply_stored(&mut applied).await {
+                    if let Some(host) = &host {
+                        host.reconcile(&registry).await;
+                    }
+                    sweep_due = !read_only;
                 }
-            },
+                if sweep_due && sweep.is_empty() {
+                    sweep_due = false;
+                    let notifier = host
+                        .clone()
+                        .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
+                    sweep.spawn(async move {
+                        let done = auto_update::run_if_enabled(&config, notifier).await;
+                        // With checks off, nothing asks GitHub again unprompted.
+                        !done && checks
+                    });
+                }
+            }
+            // The defaults could fetch against the user's choice, or drop a due sweep.
+            Err(e) if hour => {
+                tracing::warn!(target: "plugin.host", "plugin updates wait for a readable config: {e:#}");
+            }
+            Err(_) => {}
         }
         if sweep.is_empty() {
             if let Some(done) = first_sweep_done.take() {
