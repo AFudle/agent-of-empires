@@ -15,6 +15,7 @@ pub(super) struct LaunchCommandParts {
     sandbox_launch: Option<super::SandboxLaunch>,
     unresolved_launch: Option<super::UnresolvedLaunch>,
     launch_declaration: Option<super::LaunchDeclaration>,
+    declared: Option<crate::plugin::agent_integration::DeclaredAgent>,
 }
 
 #[derive(Default)]
@@ -40,6 +41,8 @@ pub(super) struct PreparedLaunch {
     pub(super) unresolved_launch: Option<super::UnresolvedLaunch>,
     /// The takeover declaration the launch branch taken runs, recorded on commit.
     pub(super) launch_declaration: Option<super::LaunchDeclaration>,
+    /// The declaration the command was built from.
+    pub(super) declared: Option<crate::plugin::agent_integration::DeclaredAgent>,
     /// Relocated and store-adopted conversations require durable confirmation.
     pub(super) require_conversation_publication: bool,
 }
@@ -1354,6 +1357,7 @@ impl Instance {
                 sandbox_launch,
                 unresolved_launch,
                 launch_declaration,
+                declared,
             },
             mut execution,
             canonical_conversation,
@@ -1400,6 +1404,7 @@ impl Instance {
             sandbox_launch,
             unresolved_launch,
             launch_declaration,
+            declared,
             require_conversation_publication,
         })
     }
@@ -1651,6 +1656,7 @@ impl Instance {
             })
             .context("invalid agent declaration")??;
         parts.launch_declaration = self.launch_owner(declared);
+        parts.declared = Some(declared.clone());
         // Only a launch that can carry an id needs a record of the one it ran with.
         parts.unresolved_launch = (execution.is_none()
             && (declared.contribution().session_id.is_some()
@@ -1919,6 +1925,7 @@ impl Instance {
                 launch_id,
                 unresolved_launch: None,
                 launch_declaration: None,
+                declared: None,
             }
         } else {
             let mut result = self.build_host_command_in(
@@ -2236,6 +2243,7 @@ impl Instance {
                         sandbox_launch: None,
                         unresolved_launch: None,
                         launch_declaration: None,
+                        declared: None,
                     })
                 }
                 None => Ok(LaunchCommandParts {
@@ -2249,6 +2257,7 @@ impl Instance {
                     sandbox_launch: None,
                     unresolved_launch: None,
                     launch_declaration: None,
+                    declared: None,
                 }),
             }
         } else {
@@ -2345,6 +2354,7 @@ impl Instance {
                 sandbox_launch: None,
                 unresolved_launch: None,
                 launch_declaration: None,
+                declared: None,
             })
         }
     }

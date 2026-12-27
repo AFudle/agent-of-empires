@@ -186,19 +186,30 @@ struct UnwrittenMint {
 }
 
 impl UnwrittenMint {
-    /// Whether `next` provably runs where the id was minted: in the same resolved context, or for
-    /// the same plugin when neither launch resolved one.
-    fn allows(&self, next: &PreparedLaunch) -> bool {
-        match (&self.execution, &next.execution) {
-            (Some(minted), Some(next)) => {
-                Instance::execution_identity_matches(minted, &next.binding)
+    /// Whether an id `plugin` minted may start again through `declared`.
+    fn retries_through(
+        declared: &crate::plugin::agent_integration::DeclaredAgent,
+        plugin: &str,
+        sandboxed: bool,
+    ) -> bool {
+        declared.plugin_id() == plugin
+            && declared.confirms_ids()
+            && declared.preassigns_in(sandboxed)
+    }
+
+    /// Whether `next` provably runs where the id was minted: through a declaration that still
+    /// allows it, and in the same resolved context unless neither launch resolved one.
+    fn allows(&self, next: &PreparedLaunch, sandboxed: bool) -> bool {
+        next.declared
+            .as_ref()
+            .is_some_and(|declared| Self::retries_through(declared, &self.plugin, sandboxed))
+            && match (&self.execution, &next.execution) {
+                (Some(minted), Some(next)) => {
+                    Instance::execution_identity_matches(minted, &next.binding)
+                }
+                (None, None) => true,
+                _ => false,
             }
-            (Some(_), None) | (None, Some(_)) => false,
-            (None, None) => next
-                .unresolved_launch
-                .as_ref()
-                .is_some_and(|launch| launch.plugin == self.plugin),
-        }
     }
 }
 
@@ -1018,9 +1029,6 @@ impl Instance {
 
     /// The unconfirmed id the last launch minted, when the plugin that captured it can confirm it.
     fn unconfirmed_mint(&self) -> Option<UnwrittenMint> {
-        let declared = self
-            .declared_agent()
-            .filter(|agent| agent.confirms_ids() && agent.preassigns_in(self.is_sandboxed()))?;
         if !self.resume_intent.is_default() {
             return None;
         }
@@ -1029,16 +1037,15 @@ impl Instance {
             (None, Some(launch)) => (&launch.launch_id, launch.plugin.as_str()),
             (None, None) => return None,
         };
+        self.declared_agent().filter(|declared| {
+            UnwrittenMint::retries_through(declared, plugin, self.is_sandboxed())
+        })?;
         self.minted_launch
             .as_ref()
-            .filter(|minted| {
-                !minted.confirmed
-                    && minted.launch_id == *launch_id
-                    && plugin == declared.plugin_id()
-            })
+            .filter(|minted| !minted.confirmed && minted.launch_id == *launch_id)
             .map(|minted| UnwrittenMint {
                 session_id: minted.session_id.clone(),
-                plugin: declared.plugin_id().to_owned(),
+                plugin: plugin.to_owned(),
                 execution: self
                     .active_execution
                     .as_ref()
@@ -1064,7 +1071,8 @@ impl Instance {
             Ok(prepared)
                 if !prepared.is_existing
                     && self.agent_session_id.as_deref() == Some(sid)
-                    && mint.allows(&prepared) =>
+                    && expected.intent.is_default()
+                    && mint.allows(&prepared, self.is_sandboxed()) =>
             {
                 // From here the retry may leave a live pane that nothing can prove, and a marker
                 // would make the next restart abandon its conversation.

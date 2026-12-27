@@ -1702,6 +1702,7 @@ mod tests {
                 sandbox_launch: launched.clone(),
                 unresolved_launch: None,
                 launch_declaration: None,
+                declared: None,
                 require_conversation_publication: false,
             };
             inst.apply_prepared_launch_state(&mut prepared, None);
@@ -1758,6 +1759,7 @@ mod tests {
             sandbox_launch: None,
             unresolved_launch: None,
             launch_declaration: None,
+            declared: None,
             require_conversation_publication: false,
         };
         inst.apply_prepared_launch_state(&mut prepared, None);
@@ -2224,17 +2226,7 @@ mod tests {
             let tool = "capture-helper";
             let (_guards, id) = preassigned_row(tmp.path(), "acme.capture", tool, sandboxed);
             let (_, mut row) = publish_start(&id, true);
-            let path = crate::plugin::plugins_dir().unwrap().join("acme.capture");
-            let manifest = std::fs::read_to_string(path.join("aoe-plugin.toml")).unwrap();
-            crate::session::config::update_config(|config| {
-                config.plugins.remove("acme.capture");
-            })
-            .unwrap();
-            std::fs::remove_dir_all(path).unwrap();
-            crate::plugin::host_api::tests::install_plugin_manifest(
-                "acme.other",
-                &manifest.replace("acme.capture", "acme.other"),
-            );
+            replace_plugin("acme.capture", "acme.other");
             assert_eq!(row.declared_agent().unwrap().plugin_id(), "acme.other");
 
             super::super::execution::FAIL_NEXT_NATIVE_RESOLUTION.with(|fail| fail.set(!sandboxed));
@@ -2348,6 +2340,18 @@ mod tests {
             plugin,
             &manifest.replace(from, to),
         );
+    }
+
+    /// Uninstall `from` and install the same manifest as `to`.
+    fn replace_plugin(from: &str, to: &str) {
+        let path = crate::plugin::plugins_dir().unwrap().join(from);
+        let manifest = std::fs::read_to_string(path.join("aoe-plugin.toml")).unwrap();
+        crate::session::config::update_config(|config| {
+            config.plugins.remove(from);
+        })
+        .unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+        crate::plugin::host_api::tests::install_plugin_manifest(to, &manifest.replace(from, to));
     }
 
     /// Make the fake Apple Container runtime at `root` run the agent on the host.
@@ -2681,6 +2685,57 @@ mod tests {
                 ),
                 "{manifest:?} sandboxed={sandboxed}"
             );
+        }
+    }
+
+    /// The plugin can change while the resume is probed: the retry needs what allowed it from the
+    /// declaration it would run.
+    #[test]
+    #[serial_test::serial]
+    fn an_id_is_not_started_again_after_its_plugin_changed_during_the_probe() {
+        use super::test_support::{FinalizeObserver, FinalizePhase};
+        crate::tmux::test_helpers::require_tmux!();
+        let read_only = || rewrite_manifest("acme.capture", (", \"session.write\"", ""));
+        let captures =
+            || rewrite_manifest("acme.capture", ("preassign = true", "preassign = false"));
+        let replaced = || replace_plugin("acme.capture", "acme.other");
+        let cases: [(&str, fn()); 3] = [
+            ("read only", read_only),
+            ("no preassign", captures),
+            ("replaced", replaced),
+        ];
+        for ((case, change), sandboxed) in cases.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+            let observer = std::cell::RefCell::new(None);
+            let (outcome, [_, stored], launches) = try_relaunch_unwritten(
+                Relaunch {
+                    sandboxed,
+                    launches: 1,
+                    ..RELAUNCH
+                },
+                |row| {
+                    let mut once = Some(change);
+                    let change = move |_: &Instance, phase| {
+                        if matches!(phase, FinalizePhase::After) {
+                            if let Some(change) = once.take() {
+                                change();
+                            }
+                        }
+                    };
+                    *observer.borrow_mut() =
+                        Some(FinalizeObserver::install(row.id.clone(), change));
+                },
+            );
+            let sid = stored.agent_session_id.unwrap();
+            assert_eq!(
+                launches,
+                [format!("--resume {sid}")],
+                "{case} sandboxed={sandboxed}"
+            );
+            assert_eq!(
+                outcome.unwrap(),
+                StartOutcome::ResumeFailed { sid: sid.clone() }
+            );
+            assert_eq!(stored.resume_probe_failed_sid, Some(sid));
         }
     }
 
