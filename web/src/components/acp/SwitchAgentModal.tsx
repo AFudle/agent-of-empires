@@ -110,17 +110,19 @@ export function SwitchAgentModal({
 
   const currentEntry = entryFor(agents, currentAgent);
   const nameOf = (id: string) => ownName(id) ?? entryFor(agents, id)?.display_name ?? agentName(id);
-  // Aliases share a name, so their ids tell the choices apart.
-  const withId = (id: string, label: string, labelFor: (id: string) => string) => {
-    const entry = entryFor(agents, id);
-    return agents.some((a) => a !== entry && labelFor(a.name) === label) ? `${label} (${entry?.name ?? id})` : label;
-  };
-  const sharedLabelOf = (id: string) => withId(id, nameOf(id), nameOf);
-  // A declared name can spell another agent's suffixed label.
-  const labelOf = (id: string) => {
-    const label = sharedLabelOf(id);
-    return label === nameOf(id) ? withId(id, label, sharedLabelOf) : label;
-  };
+  // Aliases share a name, so their ids tell the choices apart. A declared name can spell a
+  // suffixed label, so repeat until none is shared; each label takes its id once.
+  const labels = new Map(agents.map((a) => [a.name, nameOf(a.name)]));
+  for (let changed = true; changed;) {
+    changed = false;
+    const all = [...labels.values()];
+    for (const [id, label] of labels) {
+      if (label === nameOf(id) && all.indexOf(label) !== all.lastIndexOf(label)) {
+        labels.set(id, `${label} (${id})`);
+        changed = true;
+      }
+    }
+  }
 
   const handleConfirm = async () => {
     if (!selected) return;
@@ -176,7 +178,7 @@ export function SwitchAgentModal({
           >
             {submitting
               ? "Switching..."
-              : `${rateLimited ? "Continue in" : "Switch to"} ${selected ? labelOf(selected) : ""}`}
+              : `${rateLimited ? "Continue in" : "Switch to"} ${selected ? labels.get(selected) : ""}`}
           </ConfirmButton>
         </>
       }
@@ -227,7 +229,7 @@ export function SwitchAgentModal({
                     />
                     <span className="flex-1">
                       <span className="block text-[15px] md:text-sm">
-                        {labelOf(a.name)}
+                        {labels.get(a.name)}
                         {isCurrent && (
                           <span className="ml-2 text-xs md:text-meta text-text-muted">
                             {rateLimited ? "current · limit reached" : "(current)"}

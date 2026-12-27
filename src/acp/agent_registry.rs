@@ -565,25 +565,21 @@ impl AgentRegistry {
             .iter()
             .map(|name| self.display_name(name, session))
             .collect();
-        let with_id = |shared: &[&str]| -> Vec<String> {
-            names
-                .iter()
-                .zip(&shown)
-                .zip(shared)
-                .map(|((name, label), current)| {
-                    if current == label
-                        && shared.iter().filter(|other| *other == current).count() > 1
-                    {
-                        format!("{label} ({name})")
-                    } else {
-                        current.to_string()
-                    }
-                })
-                .collect()
-        };
-        let once = with_id(&shown.iter().map(|label| &**label).collect::<Vec<_>>());
-        // A declared name can spell another agent's suffixed label.
-        with_id(&once.iter().map(String::as_str).collect::<Vec<_>>())
+        let mut labels: Vec<String> = shown.iter().map(|label| label.to_string()).collect();
+        // A declared name can spell a suffixed label, so repeat until none is shared. A label
+        // equal to its base takes its id, so each takes it once.
+        loop {
+            let shared: Vec<usize> = (0..labels.len())
+                .filter(|&i| labels[i] == shown[i])
+                .filter(|&i| labels.iter().filter(|other| **other == labels[i]).count() > 1)
+                .collect();
+            if shared.is_empty() {
+                return labels;
+            }
+            for i in shared {
+                labels[i] = format!("{} ({})", shown[i], names[i]);
+            }
+        }
     }
 
     /// Entries sorted by name.
@@ -1291,9 +1287,15 @@ mod tests {
         );
         let mut copy = registry.clone();
         copy.agents.get_mut("zeta-acp").unwrap().display_name = "Claude Code (claude)".into();
+        copy.agents.get_mut("codex").unwrap().display_name =
+            "Claude Code (claude) (zeta-acp)".into();
         assert_eq!(
-            copy.distinct_display_names(&["claude", "claude-code", "zeta-acp"], &bare)[2],
-            "Claude Code (claude) (zeta-acp)"
+            copy.distinct_display_names(&["claude", "claude-code", "zeta-acp", "codex"], &bare)
+                [2..],
+            [
+                "Claude Code (claude) (zeta-acp)",
+                "Claude Code (claude) (zeta-acp) (codex)"
+            ]
         );
         assert!(registry.resolve_spec("nope", &session).unwrap().is_none());
     }
