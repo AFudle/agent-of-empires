@@ -314,13 +314,14 @@ describe("StartupErrorBanner cause", () => {
   });
 
   it.each([null, "spawn failed: other"])("gives a refusal that is the error itself once", async (retriedError) => {
-    const refused = "Plugin `aoe.claude`'s files are not the ones you approved.";
+    const refused = "Plugin `aoe.login`'s files are not the ones you approved.";
     stubApi({ info: json(claude({ npm_installable: false, install_command: null, install_refused: refused })) });
     const message = `Failed to start structured view agent "claude": ${refused}`;
     const { findByTestId, container } = renderBanner({ message, retriedError });
     await findByTestId("startup-error-banner-refused");
     expect(container.textContent!.split(refused)).toHaveLength(2);
     expect(container.textContent).not.toContain("doctor --fix");
+    expect(container.textContent).not.toContain("signed in");
   });
 
   // A plugin adapter may share a bundled binary's name; only the qualified id selects it.

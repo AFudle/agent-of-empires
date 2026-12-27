@@ -279,9 +279,13 @@ export function StartupErrorBanner({
     ) : cause?.kind === "sandbox_config_unreadable" ? (
       unreadableConfigRemediation(cause.path, cause.repair)
     ) : null;
+  // The refusal can be the error itself. The steps below then give it in full, and a word in it,
+  // such as a plugin named "login", is no sign-in hint.
+  const refusalShown = Boolean(info?.install_refused && message.includes(info.install_refused));
   const specific = loginCase
     ? null
-    : (pinned ?? specificRemediation(message, profile, name, info ? info.sandboxed === true : undefined));
+    : (pinned ??
+      (refusalShown ? null : specificRemediation(message, profile, name, info ? info.sandboxed === true : undefined)));
   const notFound = ADAPTER_NOT_FOUND.test(message);
   const canInstall = !loginCase && !specific && info?.install_allowed === true && info.npm_installable;
   const busy = retryState === "retrying" || install.state === "installing";
@@ -322,8 +326,6 @@ export function StartupErrorBanner({
 
   const errorLine = startupErrorCause(message);
   const firstLine = errorLine.split("\n")[0]!.replace(CLIENT_ERROR_PREFIX, "");
-  // The refusal can be the error itself, which the steps below then give in full.
-  const refusalShown = Boolean(info?.install_refused && message.includes(info.install_refused));
   const changed =
     retriedError === null || unreadableConfig
       ? null
