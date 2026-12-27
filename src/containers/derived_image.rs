@@ -194,7 +194,7 @@ impl RuntimeBuilder<'_> {
     }
 
     /// Why no layers are built on this base image. `Err` only when the start has to end.
-    fn refusal(&self, base_id: &str) -> Result<Option<String>> {
+    fn refusal(&self, base_id: &str) -> Result<Option<(SandboxImageError, String)>> {
         let has_onbuild = self.is_podman().and_then(|podman| {
             if podman {
                 return self.saved_onbuild(base_id);
@@ -207,10 +207,14 @@ impl RuntimeBuilder<'_> {
         });
         Ok(match has_onbuild {
             Ok(false) => None,
-            Ok(true) => Some("the base image declares ONBUILD steps".to_owned()),
+            Ok(true) => Some((
+                SandboxImageError::BaseImageOnbuild,
+                "the base image declares ONBUILD steps".to_owned(),
+            )),
             Err(error @ DockerError::Cancelled(_)) => return Err(error),
-            Err(error) => Some(format!(
-                "could not tell whether the base image declares ONBUILD steps: {error}"
+            Err(error) => Some((
+                SandboxImageError::BuildFailed,
+                format!("could not tell whether the base image declares ONBUILD steps: {error}"),
             )),
         })
     }
@@ -312,11 +316,9 @@ impl RuntimeBuilder<'_> {
     }
 
     fn run_build(&self, tag: &str, base_id: &str, layers: &[AgentSandboxLayer]) -> Result<()> {
-        if let Some(reason) = self.refusal(base_id)? {
+        if let Some((error, reason)) = self.refusal(base_id)? {
             tracing::warn!(target: "containers.image", runtime = %self.runtime.base.name, %tag, base = %base_id, "sandbox image layers not built: {reason}");
-            return Err(DockerError::LayerBuildFailed(
-                SandboxImageError::BuildFailed,
-            ));
+            return Err(DockerError::LayerBuildFailed(error));
         }
         let pinned = pin_base(&self.runtime.base, base_id, self.cancel)?;
         let base = self.runtime.base;
@@ -574,7 +576,7 @@ impl ContainerRuntime {
         let tag = layered_tag(&base_id, layers);
         Ok(if builder.exists_locally(&tag)? {
             LayeredImageStatus::Built(tag)
-        } else if let Some(reason) = builder.refusal(&base_id)? {
+        } else if let Some((_, reason)) = builder.refusal(&base_id)? {
             LayeredImageStatus::Refused(reason)
         } else {
             LayeredImageStatus::Missing(tag)
@@ -726,7 +728,7 @@ esac
         let started = docker
             .ensure_layered_image("base", &layers(), &CancellationToken::new(), &|_| {})
             .unwrap();
-        assert_eq!(started.error, Some(SandboxImageError::BuildFailed));
+        assert_eq!(started.error, Some(SandboxImageError::BaseImageOnbuild));
         let log = std::fs::read_to_string(root.path().join("log")).unwrap();
         assert!(!log.contains("tag ") && !log.contains("build"), "{log}");
     }

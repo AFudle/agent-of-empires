@@ -40,6 +40,7 @@ pub use container::{
     forget_before_start_resolution, BeforeStartHook, BeforeStartHookError,
     DestinationContainerDeferred, Releasing,
 };
+pub use container::{sessions_building_sandbox_image, set_building_sandbox_image};
 mod execution;
 pub use capture_slot::{Held, Unserved};
 pub use execution::{
@@ -1021,6 +1022,9 @@ pub struct Instance {
     /// plugin's layers. Written by each container create.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_image_error: Option<aoe_daemon_client::SandboxImageError>,
+    /// The Daemon row's `sandbox_image_building`, held by Clients only.
+    #[serde(skip)]
+    pub sandbox_image_building: bool,
     /// Target of the last container this row built or adopted; absent on older rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_pin: Option<SandboxPin>,

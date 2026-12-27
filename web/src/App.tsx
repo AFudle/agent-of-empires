@@ -2964,6 +2964,7 @@ function AppContent({
                           serverReadOnly={caps.readOnly}
                           isSandboxed={session.is_sandboxed}
                           recreateContainer={recreateContainer(session)}
+                          sandboxImageBuilding={session.sandbox_image_building}
                           onSwitchToTerminal={
                             canSwitchToTerminal ? () => handleSwitchView(session.id, false) : undefined
                           }

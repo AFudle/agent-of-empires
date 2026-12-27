@@ -50,6 +50,7 @@ pub(crate) async fn project_sessions(
 ) -> Vec<SessionResponse> {
     let instances = state.instances.read().await;
     let probes = crate::json_probe::Memo::default();
+    let building_images = crate::session::sessions_building_sandbox_image();
     // Every positional overlay shares this filtered view.
     let scoped_instances: Vec<&Instance> = instances
         .iter()
@@ -103,6 +104,7 @@ pub(crate) async fn project_sessions(
                 active_monitor,
             );
             session.acp_worker_start = acp_worker_start;
+            session.sandbox_image_building = building_images.contains(&inst.id);
             session.access_request = state.access_requests.get(&inst.id).map(Box::new);
             session.plugin_prompts = state.plugin_prompts.for_session(&inst.id);
             // Archived and trashed rows render stopped; skip the resume check.
@@ -1565,6 +1567,7 @@ mod workspace_ordering_tests {
             plugin_prompts: Vec::new(),
             sandbox_container_name: None,
             sandbox_image_error: None,
+            sandbox_image_building: false,
             outside_repository: false,
             scratch: false,
             created_without_setup: false,

@@ -372,6 +372,11 @@ export const SessionRow = memo(function SessionRow(props: SessionRowProps) {
                   {phoneStatusLine}
                 </span>
               )}
+              {!compact && workspace.sessions.some((s) => s.sandbox_image_building) && (
+                <span className="mt-0.5 block text-[15px] text-text-secondary md:text-meta">
+                  Building the sandbox image
+                </span>
+              )}
               {!compact && imageError && (
                 // Touch has neither hover nor keyboard focus. The chip already says it to a screen reader.
                 <span

@@ -75,6 +75,7 @@ struct ProjectionInputs {
     /// Plugin report prompt identity for pane sessions, so a new approval
     /// republishes without waiting for the safety net.
     pane_prompts: HashMap<String, Option<String>>,
+    building_images: std::collections::BTreeSet<String>,
 }
 
 /// Whether a timer tick must project. Wake-driven ticks always do.
@@ -450,6 +451,7 @@ impl NativeRuntime {
             events: state.acp_event_store.revision(),
             workers: state.acp_supervisor.worker_states_snapshot().await,
             pane_prompts,
+            building_images: crate::session::sessions_building_sandbox_image(),
         }
     }
 
@@ -1455,6 +1457,7 @@ mod tests {
             events: 1,
             workers: HashMap::new(),
             pane_prompts: HashMap::new(),
+            building_images: Default::default(),
         };
         let last = Some((inputs.clone(), base));
         let at = |secs| base + Duration::from_secs(secs);

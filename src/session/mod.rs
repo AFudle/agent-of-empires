@@ -129,6 +129,7 @@ pub use instance::{
     sidecar_host_config_path_for, HostHookDisclosure,
 };
 pub use instance::{is_terminated, resolved_agent_for, UNBOUND_STORE_HINT};
+pub use instance::{sessions_building_sandbox_image, set_building_sandbox_image};
 pub use instance::{
     ConversationState, LaunchFinalizationPending, LaunchReservation, ManagedResumeRefused,
     PinnedLaunchExited, ResumeAttemptPolicy, ResumeLaunchOptions, ResumeProfileConfig,

@@ -23,6 +23,7 @@ export function SessionBanners({
   onSwitchToTerminal,
   dismissError,
   startingAgent,
+  buildingImage,
   canRestart,
   onRestarted,
   onRestartFailed,
@@ -33,6 +34,7 @@ export function SessionBanners({
   state: AcpState;
   /** Set while a new Session starts: the Agent, as copy names it. */
   startingAgent: string | null;
+  buildingImage?: boolean;
   /** False where the server refuses a restart: read-only and CityHall dashboards. */
   canRestart: boolean;
   onRestarted?: (epoch: number, retriedError?: string) => void;
@@ -83,6 +85,7 @@ export function SessionBanners({
       {state.workerRestarting && !state.startupError && !state.workerStopped && (
         <WorkerRestartingBanner agentUnresponsive={state.agentUnresponsive} agentOrphaned={state.agentOrphaned} />
       )}
+      {buildingImage && <PulseBanner>Building the sandbox image</PulseBanner>}
       {startingAgent ? (
         <StartupWaitLine
           sessionId={sessionId}

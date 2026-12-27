@@ -21,6 +21,18 @@ async fn assert_response_status(
 }
 
 #[tokio::test]
+async fn a_row_says_while_its_sandbox_image_is_built() {
+    let row = crate::session::Instance::new("layers", "/tmp/layers");
+    let id = row.id.clone();
+    let state = crate::server::test_support::build_test_app_state(vec![row]);
+    for building in [true, false] {
+        crate::session::set_building_sandbox_image(&id, building);
+        let rows = super::list::project_sessions(&state, &Default::default()).await;
+        assert_eq!(rows[0].sandbox_image_building, building);
+    }
+}
+
+#[tokio::test]
 #[serial_test::serial]
 async fn committed_purge_preserves_a_reused_rows_structured_projection() -> anyhow::Result<()> {
     use crate::session::deletion::{DeletionRequest, PurgeTransaction};

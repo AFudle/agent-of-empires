@@ -160,6 +160,7 @@ pub(super) fn session_response_from_instance_with_plan(
         plugin_prompts: Vec::new(),
         sandbox_container_name: inst.sandbox_info.as_ref().map(|s| s.container_name.clone()),
         sandbox_image_error: inst.sandbox_image_error,
+        sandbox_image_building: false,
         // Worktree and workspace creation refuse a path that is not a Repository.
         outside_repository: inst.worktree_info.is_none()
             && inst.workspace_info.is_none()

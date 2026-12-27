@@ -365,6 +365,29 @@ pub fn forget_before_start_resolution(session_id: &str) {
     }
 }
 
+/// Sessions with a launch in this process that is building a sandbox image. Kept here, at the
+/// one place a launch builds, so every caller is covered.
+static BUILDING_SANDBOX_IMAGE: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+pub fn set_building_sandbox_image(id: &str, building: bool) {
+    let mut ids = BUILDING_SANDBOX_IMAGE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if building {
+        ids.insert(id.to_owned());
+    } else {
+        ids.remove(id);
+    }
+}
+
+pub fn sessions_building_sandbox_image() -> std::collections::BTreeSet<String> {
+    BUILDING_SANDBOX_IMAGE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 impl Instance {
     /// Resolve the effective `environment` list for this session's profile,
     /// falling back to the global list when the profile has no override.
@@ -830,6 +853,7 @@ impl Instance {
             &profile_config.session,
         );
         let layered = runtime.ensure_layered_image(&used_image, &layers, cancel, &|building| {
+            set_building_sandbox_image(&self.id, building);
             if let Some(progress) = progress {
                 progress(HookProgress::BuildingImage(building));
             }

@@ -277,6 +277,8 @@ pub enum SandboxImageError {
     BuildFailed,
     BuildTimedOut,
     UnsupportedRuntime,
+    /// The base image declares ONBUILD steps, so no retry helps until the image changes.
+    BaseImageOnbuild,
     /// A reason a newer version recorded.
     #[serde(other)]
     Unknown,
@@ -290,6 +292,7 @@ impl SandboxImageError {
             Self::UnsupportedRuntime => {
                 "Apple Container can't add the plugin's tools, so this sandbox's agent may be missing. Use Docker or Podman for this agent."
             }
+            Self::BaseImageOnbuild => "The sandbox image declares ONBUILD steps, so AoE can't add the plugin's tools and this sandbox's agent may be missing. Use an image without ONBUILD steps: recreating the container helps only once the image has changed.",
             Self::Unknown => "Couldn't add the plugin's tools to this sandbox, so its agent may be missing. To try again, recreate the container from the web dashboard.",
         }
     }

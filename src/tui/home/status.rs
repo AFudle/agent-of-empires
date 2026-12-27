@@ -1062,6 +1062,8 @@ impl HomeView {
         }
         instance.last_error_evidence = row.last_error_evidence;
         instance.pane_dead_observed = row.pane_dead_observed;
+        changed |= instance.sandbox_image_building != row.sandbox_image_building;
+        instance.sandbox_image_building = row.sandbox_image_building;
         if row.view != crate::session::View::Structured
             || row.archived_at.is_some()
             || row.trashed_at.is_some()

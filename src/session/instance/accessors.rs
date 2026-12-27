@@ -118,6 +118,7 @@ impl Instance {
             workspace_info: None,
             sandbox_info: None,
             sandbox_image_error: None,
+            sandbox_image_building: false,
             sandbox_pin: None,
             sandbox_store_generation:
                 crate::session::config::container_config::CURRENT_SANDBOX_STORE_GENERATION,

@@ -49,6 +49,8 @@ const IMAGE_ERRORS: Record<NonNullable<SessionResponse["sandbox_image_error"]>, 
     "Adding the plugin's tools took longer than 10 minutes, so this sandbox started without them and its agent may be missing. To try again, recreate the container from the web dashboard.",
   unsupported_runtime:
     "Apple Container can't add the plugin's tools, so this sandbox's agent may be missing. Use Docker or Podman for this agent.",
+  base_image_onbuild:
+    "The sandbox image declares ONBUILD steps, so AoE can't add the plugin's tools and this sandbox's agent may be missing. Use an image without ONBUILD steps: recreating the container helps only once the image has changed.",
   unknown:
     "Couldn't add the plugin's tools to this sandbox, so its agent may be missing. To try again, recreate the container from the web dashboard.",
 };

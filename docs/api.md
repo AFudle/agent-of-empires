@@ -1069,8 +1069,11 @@ A failed creation is cached under its key, so resend with a new
 
 A sandboxed session whose [plugin image layers](plugin-api.md#sandbox-image-layers-api-75)
 could not be built runs on its base image, and its row carries
-`sandbox_image_error`: `build_failed`, `build_timed_out` or `unsupported_runtime`
-(Apple Container). The next container that is created with the layers clears it.
+`sandbox_image_error`: `build_failed`, `build_timed_out`, `unsupported_runtime`
+(Apple Container) or `base_image_onbuild` (the base image declares `ONBUILD` steps,
+so a retry fails until the image changes). The next container that is created with
+the layers clears it. While any launch of a Session builds that image, its row has
+`sandbox_image_building: true`; the field is absent otherwise.
 
 `POST /api/sessions/creation-trust` reviews `{path, profile?, scratch?}` without
 granting trust or provisioning a session. It returns merged and repository-only

@@ -125,6 +125,7 @@ interface Props {
   isSandboxed?: boolean;
   /** Whether the dashboard may recreate the container, and the title the dialog names. */
   recreateContainer: RecreateContainer;
+  sandboxImageBuilding?: boolean;
   onOpenAgentsPane?: (agentId?: string) => void;
   /** The server is read-only, so the session cannot be interrupted. */
   serverReadOnly?: boolean;
@@ -383,6 +384,7 @@ function AcpChrome({
           onSwitchToTerminal={view.onSwitchToTerminal}
           dismissError={ctx.dismissError}
           startingAgent={startingAgent}
+          buildingImage={view.sandboxImageBuilding}
           canRestart={!!view.canRestartAgent}
           onRestarted={ctx.markRestartStarted}
           onRestartFailed={ctx.markRestartFailed}
