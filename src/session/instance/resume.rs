@@ -186,15 +186,14 @@ struct UnwrittenMint {
 }
 
 impl UnwrittenMint {
-    /// Whether `next` runs where the id was minted, as far as the two can be compared: a mint
-    /// that resolved nothing has no context to refuse a resolved launch by.
+    /// Whether `next` provably runs where the id was minted: in the same resolved context, or for
+    /// the same plugin when neither launch resolved one.
     fn allows(&self, next: &PreparedLaunch) -> bool {
         match (&self.execution, &next.execution) {
             (Some(minted), Some(next)) => {
                 Instance::execution_identity_matches(minted, &next.binding)
             }
-            (Some(_), None) => false,
-            (None, Some(_)) => true,
+            (Some(_), None) | (None, Some(_)) => false,
             (None, None) => next
                 .unresolved_launch
                 .as_ref()

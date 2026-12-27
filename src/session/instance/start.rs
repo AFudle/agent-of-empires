@@ -2614,8 +2614,8 @@ mod tests {
         });
     }
 
-    /// The id is started again only where the launch that minted it ran, as far as the two
-    /// launches can be compared; one that resolved nothing has no context to refuse by.
+    /// The id is started again only where the launch that minted it provably ran; elsewhere the
+    /// failed resume and its marker stay.
     #[test]
     #[serial_test::serial]
     fn an_unwritten_id_is_not_started_again_in_another_context() {
@@ -2627,13 +2627,13 @@ mod tests {
             row.unresolved_launch.as_mut().unwrap().plugin = "acme.other".into();
         };
         type Edit<'a> = &'a dyn Fn(&mut Instance);
-        let cases: [(&str, bool, Edit, usize); 4] = [
-            ("moved", false, &moved, 1),
-            ("resolved to unresolved", true, &resolve_last_launch, 1),
-            ("another plugin", true, &other_plugin, 1),
-            ("unresolved to resolved", false, &unresolve_last_launch, 2),
+        let cases: [(&str, bool, Edit); 4] = [
+            ("moved", false, &moved),
+            ("resolved to unresolved", true, &resolve_last_launch),
+            ("another plugin", true, &other_plugin),
+            ("unresolved to resolved", false, &unresolve_last_launch),
         ];
-        for (case, sandboxed, edit, count) in cases {
+        for (case, sandboxed, edit) in cases {
             let (outcome, [_, stored], launches) = relaunch_unwritten(
                 Relaunch {
                     sandboxed,
@@ -2641,13 +2641,14 @@ mod tests {
                 },
                 edit,
             );
-            assert_eq!(launches.len(), count, "{case}: {launches:?}");
-            let failed = (count == 1).then(|| stored.agent_session_id.clone().unwrap());
-            assert_eq!(stored.resume_probe_failed_sid, failed, "{case}");
-            let expected = failed.map_or(StartOutcome::Fresh, |sid| StartOutcome::ResumeFailed {
-                sid,
-            });
-            assert_eq!(outcome, expected, "{case}");
+            assert_eq!(launches.len(), 1, "{case}: {launches:?}");
+            let sid = stored.agent_session_id.unwrap();
+            assert_eq!(
+                stored.resume_probe_failed_sid.as_ref(),
+                Some(&sid),
+                "{case}"
+            );
+            assert_eq!(outcome, StartOutcome::ResumeFailed { sid }, "{case}");
         }
     }
 
