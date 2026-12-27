@@ -207,7 +207,7 @@ struct PluginLock {
 
 impl NpmInstall {
     /// `Ok(None)` when npm can't install `binary`. A plugin's adapter is refused when its lock
-    /// isn't the approved one or can't work without install scripts.
+    /// isn't the approved one or can't work without install scripts, in words for a person.
     fn of(binary: &str, owner: Option<&AdapterRef>) -> Result<Option<Self>, String> {
         let Some(AdapterRef::Plugin(adapter)) = owner else {
             return Ok(
@@ -219,11 +219,15 @@ impl NpmInstall {
             );
         };
         let Some(digest) = &adapter.granted_digest else {
-            return Err(owner.and_then(AdapterRef::unapproved).unwrap_or_default());
+            let id = &adapter.plugin_id;
+            return Err(format!(
+                "Plugin `{id}`'s connector files are missing or can't be read. Run `aoe plugin update {id}` where the Daemon runs. If that doesn't help, ask the plugin's author for a fixed version."
+            ));
         };
-        let (inputs, bin) = adapter
-            .sandbox_inputs(digest)
-            .map_err(|error| error.to_string())?;
+        let (inputs, bin) = adapter.sandbox_inputs(digest).map_err(|error| {
+            tracing::warn!(target: "acp.adapters", plugin = %adapter.plugin_id, agent = %adapter.agent_id, %error, "sandbox adapter install refused");
+            adapter.sandbox_refusal(&error)
+        })?;
         // JSON has no newline inside a string, so the manifest fits on the first line.
         let mut stdin = inputs.package_json;
         stdin.retain(|byte| *byte != b'\n');
@@ -447,7 +451,8 @@ pub struct AgentInstallInfo {
     pub display_name: String,
     pub install_command: Option<String>,
     pub npm_installable: bool,
-    /// Why aoe refuses to install a sandboxed plugin adapter, such as an unapproved lock.
+    /// Why aoe refuses to install or run a plugin's adapter, such as an unapproved lock, and
+    /// what to do about it.
     pub install_refused: Option<String>,
     /// Whether `install-agent` accepts requests for this Session.
     pub install_allowed: bool,
@@ -473,9 +478,10 @@ pub async fn agent_install_info(
     };
     let (agent, resolved) = session_adapter(&state, &instance).await;
     // A host Session runs only aoe's own copy of a pinned adapter, never a global one.
-    let (binary, owner) = match resolved {
-        Ok((binary, owner)) => (Some(binary), owner),
-        Err(_) => (None, None),
+    let (binary, owner, unavailable) = match resolved {
+        Ok((binary, owner)) => (Some(binary), owner, None),
+        Err(SupervisorError::AgentUnavailable(reason)) => (None, None, Some(reason)),
+        Err(_) => (None, None, None),
     };
     // core's hint would install core's copy over a plugin's adapter.
     let hint = binary
@@ -492,7 +498,7 @@ pub async fn agent_install_info(
         .filter(|_| owner.is_none() || instance.is_sandboxed())
         .map_or(Ok(None), |binary| NpmInstall::of(binary, owner.as_ref()));
     let (install, install_refused) = match install {
-        Ok(install) => (install, None),
+        Ok(install) => (install, unavailable),
         Err(reason) => (None, Some(reason)),
     };
     let pinned = owner.filter(|_| !instance.is_sandboxed());
@@ -648,6 +654,9 @@ pub async fn install_agent(
     let (agent, resolved) = session_adapter(&state, &instance).await;
     let (binary, owner) = match resolved {
         Ok(resolved) => resolved,
+        Err(SupervisorError::AgentUnavailable(reason)) => {
+            return api_error(StatusCode::BAD_REQUEST, "adapter_refused", reason);
+        }
         Err(e) => {
             return api_error(
                 StatusCode::BAD_REQUEST,
@@ -661,13 +670,7 @@ pub async fn install_agent(
     }
     let install = match NpmInstall::of(&binary, owner.as_ref()) {
         Ok(install) => install,
-        Err(error) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                "adapter_refused",
-                format!("The connector was not installed: {error}"),
-            );
-        }
+        Err(reason) => return api_error(StatusCode::BAD_REQUEST, "adapter_refused", reason),
     };
     let Some(install) = install else {
         let hint =
@@ -927,7 +930,7 @@ package_dir = "adapter"
         assert_eq!(body["npm_installable"], false, "unapproved lock: {body}");
         assert_eq!(body["container_install_command"], serde_json::json!(null));
         let refused = body["install_refused"].as_str().unwrap();
-        assert!(refused.contains("lock"), "{refused}");
+        assert!(refused.contains("aoe plugin update acme.zeta"), "{refused}");
         // A custom command launches instead of the plugin's row, so nothing here is the plugin's.
         crate::session::config::update_config(|c| {
             c.session
@@ -1067,6 +1070,78 @@ package_dir = "adapter"
             .unwrap();
         let refused: serde_json::Value = serde_json::from_slice(&refused).unwrap();
         assert_eq!(refused["error"], "container_not_running");
+    }
+
+    /// A takeover that refuses to run, here for a changed lock, gives its reason in place of any
+    /// install command: the dashboard fell back to a saved command for core's own package.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn install_info_gives_the_reason_a_takeover_refuses() {
+        let _registry = crate::plugin::ReloadRegistryOnDrop;
+        let _guard = crate::session::test_support::isolate_app_dir();
+        let dir = crate::plugin::plugins_dir().unwrap().join("aoe.claude");
+        for sub in ["bin", "adapter"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("bin/proxy"), "").unwrap();
+        for file in ["package.json", "package-lock.json"] {
+            std::fs::write(dir.join("adapter").join(file), "{}").unwrap();
+        }
+        crate::session::test_support::install_agent_plugin(
+            "aoe.claude",
+            r#"
+id = "aoe.claude"
+name = "Claude"
+version = "1.0.0"
+api_version = 37
+capabilities = ["acp.agent.provide"]
+[[agent_integrations]]
+tool = "claude"
+[agent_integrations.acp]
+id = "claude"
+display_name = "Claude"
+failure_policy = "refuse"
+[agent_integrations.acp.proxy]
+command = "bin/proxy"
+protocol_version = 2
+primitive_schema_version = 4
+[agent_integrations.acp.adapter]
+upstream_package = "@acme/claude-agent-acp"
+upstream_pin = "9.8.7"
+package_dir = "adapter"
+"#,
+        );
+        std::fs::write(dir.join("adapter/package-lock.json"), "{ }").unwrap();
+        crate::plugin::reload_registry();
+        let mut session = crate::session::Instance::new("s", "/tmp/aoe-install-refused");
+        session.id = "s".into();
+        session.tool = "claude".into();
+        let state = crate::server::test_support::build_test_app_state(vec![session]);
+        let info = || async {
+            let resp = agent_install_info(State(state.clone()), Path("s".to_string()))
+                .await
+                .into_response();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let body = info().await;
+        let refused = body["install_refused"].as_str().expect("a reason");
+        assert!(
+            refused.contains("aoe plugin update aoe.claude"),
+            "{refused}"
+        );
+        assert_eq!(body["npm_installable"], false);
+        assert_eq!(body["install_command"], serde_json::json!(null));
+
+        crate::session::config::update_config(|c| {
+            c.session
+                .agent_acp_cmd
+                .insert("claude".into(), "mine".into());
+        })
+        .unwrap();
+        assert_eq!(info().await["install_refused"], serde_json::json!(null));
     }
 
     /// The install lands where PATH finds it first, in the layouts sandbox images use.

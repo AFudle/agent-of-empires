@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { useRespawnSession } from "../../hooks/useRespawnSession";
-import { fetchAgentInstallInfo, type AgentInstallInfo } from "../../lib/api";
+import { fetchAgentInstallInfo, runsPluginConnector, type AgentInstallInfo } from "../../lib/api";
 import type { AgentProfile } from "../../lib/agentProfile";
 import { useAgentProfile } from "../../lib/agentProfileContext";
 import { writeClipboard } from "../../lib/clipboard";
@@ -322,14 +322,18 @@ export function StartupErrorBanner({
 
   const errorLine = startupErrorCause(message);
   const firstLine = errorLine.split("\n")[0]!.replace(CLIENT_ERROR_PREFIX, "");
+  // The refusal can be the error itself, which the steps below then give in full.
+  const refusalShown = Boolean(info?.install_refused && message.includes(info.install_refused));
   const changed =
     retriedError === null || unreadableConfig
       ? null
       : errorLine === startupErrorCause(retriedError)
         ? "Same error as before."
-        : `It failed differently this time: ${firstLine}`;
+        : refusalShown
+          ? "It failed differently this time."
+          : `It failed differently this time: ${firstLine}`;
   // The changed line already shows a new error.
-  const showsError = Boolean(firstLine) && !changed?.endsWith(`: ${firstLine}`);
+  const showsError = Boolean(firstLine) && !refusalShown && !changed?.endsWith(`: ${firstLine}`);
   const copy = async () => {
     if (await writeClipboard(message)) setCopied(message);
   };
@@ -443,7 +447,7 @@ function InstallSteps({ info, notFound }: { info: AgentInstallInfo | null; notFo
         className="mt-2 text-meta text-text-secondary [overflow-wrap:anywhere]"
         data-testid="startup-error-banner-refused"
       >
-        AoE can't install this connector in the sandbox: {info.install_refused}. Fix that, then Retry.
+        {info.install_refused} Then Retry.
       </p>
     );
   }
@@ -465,9 +469,9 @@ function InstallSteps({ info, notFound }: { info: AgentInstallInfo | null; notFo
         </p>
         <CommandBlock {...hint} testId="startup-error-banner-command" />
         <p className="mt-2">
-          This updates the running container only. To keep new Sessions from hitting this, refresh the Sandbox image.
-          When a newer image is published and update checks are on, the dashboard's "Sandbox image update available"
-          banner offers Update now to pull it, or shows the command to run.
+          This updates the running container only.
+          {!runsPluginConnector(info) &&
+            ' To keep new Sessions from hitting this, refresh the Sandbox image. When a newer image is published and update checks are on, the dashboard\'s "Sandbox image update available" banner offers Update now to pull it, or shows the command to run.'}
         </p>
       </div>
     );

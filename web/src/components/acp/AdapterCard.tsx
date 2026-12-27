@@ -5,6 +5,7 @@ import type { IncompatibleAgentDetail } from "../../lib/acpTypes";
 import {
   fetchAgentInstallInfo,
   fetchUpdateStatus,
+  runsPluginConnector,
   type AgentInstallInfo,
   type InstallAgentResponse,
 } from "../../lib/api";
@@ -194,10 +195,12 @@ export function AdapterCard({
   // Read separately from install_blocked, which a Read Only or CityHall dashboard fills instead.
   const managedBy = info?.managed_by ?? null;
   const managed = managedBy !== null;
-  const hostCommand = managed ? null : (("install_command" in detail ? detail.install_command : null) ?? null);
+  // Nor does one for a connector AoE refuses, which would install core's package instead of the plugin's.
+  const hostCommand =
+    managed || refused ? null : (("install_command" in detail ? detail.install_command : null) ?? null);
   const manualCommand = sandboxed ? (info?.container_install_command ?? null) : hostCommand;
   // A sandboxed adapter npm can't install has no Daemon-built command; its hint runs in the container.
-  const containerHint = sandboxed && !manualCommand && !refused ? hostCommand : null;
+  const containerHint = sandboxed && !manualCommand ? hostCommand : null;
   // Read-only and CityHall dashboards can neither install nor respawn.
   const observer = info?.install_blocked === "read_only" || info?.install_blocked === "cityhall";
   // A plugin's adapter reports auto_install false, but installs in a container from the plugin's lock.
@@ -521,7 +524,7 @@ export function AdapterCard({
                         <>
                           <Step n={1} title="Fix why AoE can't install this connector">
                             <span className="[overflow-wrap:anywhere]" data-testid="startup-error-refused">
-                              {refused}.
+                              {refused}
                             </span>
                           </Step>
                           {!observer && <Step n={2} title="Click Check again" />}
@@ -660,13 +663,12 @@ export function AdapterCard({
                     </pre>
                   )}
                   <p>{rationaleFor(detail)}</p>
-                  {sandboxed && (
+                  {sandboxed && (canRecreate || !runsPluginConnector(info)) && (
                     <p>
-                      Refreshing the Sandbox image fixes new Sessions only: this Session's container keeps the image it
-                      started with. When a newer image is published and update checks are on, the dashboard's "Sandbox
-                      image update available" banner offers Update now to pull it, or shows the command to run.
+                      {!runsPluginConnector(info) &&
+                        "Refreshing the Sandbox image fixes new Sessions only: this Session's container keeps the image it started with. When a newer image is published and update checks are on, the dashboard's \"Sandbox image update available\" banner offers Update now to pull it, or shows the command to run. "}
                       {canRecreate &&
-                        " Recreate container restarts this Session on the current image; files outside the Working directory and mounted folders are lost."}
+                        "Recreate container restarts this Session on the current image; files outside the Working directory and mounted folders are lost."}
                     </p>
                   )}
                   {adapterNewer ? (

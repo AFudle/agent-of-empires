@@ -2733,6 +2733,7 @@ export interface AgentInstallInfo {
   install_command: string | null;
   npm_installable: boolean;
   /** Why AoE refuses to install a sandboxed plugin's connector; null when it doesn't. */
+  /** Full sentences: why, and what to do. */
   install_refused: string | null;
   /** Whether `install-agent` would accept a request now. */
   install_allowed: boolean;
@@ -2753,6 +2754,13 @@ export interface AgentInstallInfo {
   managed_by: "managed" | "auto_install_off" | "prebuilt" | null;
   /** How to install AoE's copy of a pinned adapter while automatic installs are off. */
   doctor_command: string | null;
+}
+
+/** Whether a sandboxed Session runs a plugin's own connector, which no Sandbox image has. The Daemon sends core's
+ *  `install_command` for every connector the image does have. */
+export function runsPluginConnector(info: AgentInstallInfo | null): boolean {
+  if (!info?.sandboxed) return false;
+  return info.install_refused !== null || (info.container_install_command !== null && info.install_command === null);
 }
 
 export function fetchAgentInstallInfo(sessionId: string): Promise<AgentInstallInfo | null> {

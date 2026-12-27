@@ -461,10 +461,18 @@ describe("AdapterCard", () => {
           install_command: null,
           npm_installable: false,
           container_install_command: null,
-          install_refused: "plugin `acme.zeta` must be approved again",
+          install_refused:
+            "Plugin `acme.zeta`'s files are not the ones you approved. Run `aoe plugin update acme.zeta` where the Daemon runs.",
         }),
         title,
         ["Check again", "Recreate container"],
+      ],
+      [
+        "refused on the host, with a saved command",
+        incompatible(),
+        info({ ...allowed, install_command: null, npm_installable: false, install_refused: "Plugin refused." }),
+        title,
+        ["Check again"],
       ],
       [
         "manual only",
@@ -504,13 +512,15 @@ describe("AdapterCard", () => {
   });
 
   it("a refused plugin lock outranks the protocol steps", async () => {
-    const refused = "plugin `acme.zeta` must be approved again";
+    const refused =
+      "Plugin `acme.zeta`'s files are not the ones you approved. Run `aoe plugin update acme.zeta` where the Daemon runs.";
     const { getByTestId, queryByTestId } = await renderScreen(
       ADAPTER_OLDER,
       info({ ...sandbox, npm_installable: false, container_install_command: null, install_refused: refused }),
     );
     expect(getByTestId("startup-error-refused").textContent).toContain(refused);
     expect(queryByTestId("startup-error-install-command")).toBeNull();
+    expect(getByTestId("startup-error-details-body").textContent).not.toContain("Refreshing the Sandbox image");
   });
 
   it("Recreate container opens the Session menu's confirmation, and Cancel sends nothing", async () => {

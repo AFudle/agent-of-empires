@@ -33,8 +33,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             registry.resolve_spec(&agent, &cfg.session)
         })
         .await
-        .unwrap_or(Ok(None))
-        .map_err(SupervisorError::InvalidAgentCommand)?
+        .unwrap_or(Ok(None))?
         .ok_or_else(|| missing_agent(name))?;
         if !launch.from_registry {
             return Err(SupervisorError::InvalidAgentCommand(
@@ -317,8 +316,7 @@ pub(super) fn resolve_agent_spec(
         return Err(SupervisorError::AgentNotAllowed(name.into()));
     }
     registry
-        .resolve_spec(name, config)
-        .map_err(SupervisorError::InvalidAgentCommand)?
+        .resolve_spec(name, config)?
         .ok_or_else(|| missing_agent(name))
 }
 

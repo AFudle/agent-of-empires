@@ -139,6 +139,9 @@ pub enum AdapterError {
     },
     #[error("adapter lock refused: {0}")]
     LockMismatch(String),
+    /// The files are not the ones the plugin's grant approved, or can't be read.
+    #[error("adapter lock refused: {0}")]
+    NotApproved(String),
     #[error("`{0}` needs an install script, which aoe does not run for a plugin adapter")]
     NeedsInstallScript(String),
     #[error("io error: {0}")]
@@ -150,7 +153,7 @@ impl From<AdapterLockError> for AdapterError {
         match error {
             AdapterLockError::Mismatch(reason) => Self::LockMismatch(reason),
             AdapterLockError::Unreadable(reason) => {
-                Self::LockMismatch(format!("inputs unreadable: {reason}"))
+                Self::NotApproved(format!("inputs unreadable: {reason}"))
             }
         }
     }
@@ -382,17 +385,18 @@ impl PluginAdapter {
     /// The files in the plugin tree, when they are the ones `expected_digest` approved.
     fn approved_inputs(&self, expected_digest: &str) -> Result<AdapterInputs, AdapterError> {
         let inputs = adapter_lock::read_inputs(&self.plugin_dir, &self.package_dir)?;
+        // Before the validation, so a changed file never reads as the author's mistake.
+        if adapter_lock::inputs_digest(&inputs) != expected_digest {
+            return Err(AdapterError::NotApproved(
+                "the lock differs from the one approved".into(),
+            ));
+        }
         adapter_lock::validate(
             &inputs,
             &self.upstream_package,
             &self.upstream_pin,
             &self.binary,
         )?;
-        if adapter_lock::inputs_digest(&inputs) != expected_digest {
-            return Err(AdapterError::LockMismatch(
-                "the lock differs from the one approved".into(),
-            ));
-        }
         Ok(inputs)
     }
 
@@ -410,6 +414,17 @@ impl PluginAdapter {
             ));
         }
         Ok(grant)
+    }
+
+    /// What to tell a person when AoE refuses to install this adapter in a container.
+    pub fn sandbox_refusal(&self, error: &AdapterError) -> String {
+        let id = &self.plugin_id;
+        match error {
+            AdapterError::NotApproved(_) => files_not_approved(id),
+            _ => format!(
+                "AoE can't install the connector that plugin `{id}` pins. Ask the plugin's author for a fixed version."
+            ),
+        }
     }
 
     /// The approved files for an install in a Linux container, and the path of the pinned
@@ -473,6 +488,13 @@ impl PluginAdapter {
             Err(missing())
         }
     }
+}
+
+/// How a person fixes a plugin whose files changed since they approved it.
+pub(crate) fn files_not_approved(plugin_id: &str) -> String {
+    format!(
+        "Plugin `{plugin_id}`'s files are not the ones you approved. Run `aoe plugin update {plugin_id}` where the Daemon runs, or approve them in the TUI's plugin manager."
+    )
 }
 
 /// `--ignore-scripts` would leave a package that needs its install script broken.
@@ -1591,6 +1613,11 @@ mod tests {
                 false,
             ),
             ("unapproved lock", lock(good, false), true),
+            (
+                "unapproved lock that is not valid either",
+                lock("https://evil.test/up-1.0.0.tgz", false),
+                true,
+            ),
             ("install script", lock(good, true), false),
         ];
         for (label, lock, unapproved) in cases {
@@ -1611,10 +1638,19 @@ mod tests {
             });
             let refused = match label {
                 "install script" => matches!(result, Err(AdapterError::NeedsInstallScript(_))),
-                _ => matches!(result, Err(AdapterError::LockMismatch(_))),
+                "foreign tarball" => matches!(result, Err(AdapterError::LockMismatch(_))),
+                _ => matches!(result, Err(AdapterError::NotApproved(_))),
             };
             assert!(refused, "{label}: {result:?}");
-            assert!(adapter.sandbox_inputs(&digest).is_err(), "{label}");
+            let error = adapter.sandbox_inputs(&digest).err().expect(label);
+            // Only a changed file is the user's to approve; the rest is the author's to fix.
+            let text = adapter.sandbox_refusal(&error);
+            assert_eq!(
+                text.contains("aoe plugin update acme"),
+                unapproved,
+                "{text}"
+            );
+            assert_eq!(text.contains("plugin's author"), !unapproved, "{text}");
         }
         assert!(!app.exists());
     }

@@ -123,17 +123,14 @@ impl ResolvedAcpAgent {
     pub(super) fn refusing(
         mut bundled: ResolvedAcpAgent,
         plugin_id: &str,
-        error: &str,
+        reason: String,
     ) -> ResolvedAcpAgent {
         bundled.source = AcpAgentSource::Plugin {
             plugin_id: plugin_id.to_string(),
         };
         bundled.provenance = Provenance::Unverified;
         bundled.failure_policy = ProxyFailurePolicy::Refuse;
-        bundled.unavailable = Some(format!(
-            "plugin `{plugin_id}` takes over `{}` and cannot launch ({error})",
-            bundled.id
-        ));
+        bundled.unavailable = Some(reason);
         bundled
     }
 

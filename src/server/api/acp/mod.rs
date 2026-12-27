@@ -206,7 +206,9 @@ fn supervisor_error_response(context: &str, err: &SupervisorError) -> Response {
             return crate::server::api::sandbox_required_response(required)
         }
         SupervisorError::SessionGone(_) => return session_not_found(),
-        SupervisorError::Acp(_) | SupervisorError::InvalidAgentCommand(_) => (
+        SupervisorError::Acp(_)
+        | SupervisorError::InvalidAgentCommand(_)
+        | SupervisorError::AgentUnavailable(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("{context}: {err}"),
         ),

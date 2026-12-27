@@ -563,8 +563,8 @@ pub(crate) fn recover_stale_staging() -> Result<()> {
         Err(error) => return Err(error).context("inspecting plugin staging evidence"),
         Ok(_) => {}
     }
-    let _operation = crate::session::try_acquire_storage_flock(&root, OPERATION_LOCK)?
-        .context("another plugin operation owns staging recovery")?;
+    let _operation =
+        try_lock_operation(&root)?.context("another plugin operation owns staging recovery")?;
     recover_staging(&root)
 }
 
@@ -638,16 +638,29 @@ pub fn recover_stale_publication() -> Result<()> {
     if !publication::exists(&app)? {
         return Ok(());
     }
-    let _operation = crate::session::try_acquire_storage_flock(&app, OPERATION_LOCK)?
-        .context("another plugin operation owns publication recovery")?;
+    let _operation =
+        try_lock_operation(&app)?.context("another plugin operation owns publication recovery")?;
     publication::recover(&app)
+}
+
+/// The operation lock, or `None` while an operation runs. The connector sweep holds it for
+/// moments at a time, so a short retry keeps the sweep from reading as an operation.
+fn try_lock_operation(root: &Path) -> Result<Option<StorageFlock>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    loop {
+        let lock = crate::session::try_acquire_storage_flock(root, OPERATION_LOCK)?;
+        if lock.is_some() || std::time::Instant::now() >= deadline {
+            return Ok(lock);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 pub fn begin_operation() -> Result<Arc<StorageFlock>> {
     let root = crate::session::get_app_dir()?;
     #[cfg(any(test, debug_assertions))]
     fetch::test_gate::reach(&root, "operation-admission");
-    let lock = crate::session::try_acquire_storage_flock(&root, OPERATION_LOCK)
+    let lock = try_lock_operation(&root)
         .context("acquiring plugin operation lock")?
         .map(Arc::new);
     // An operation that ended in recovery keeps the lock, so it must not read as a running one.

@@ -185,6 +185,9 @@ pub enum SupervisorError {
     AgentNotAllowed(String),
     #[error("{0}")]
     InvalidAgentCommand(String),
+    /// The plugin that owns the agent refuses it; the text says why and what to do.
+    #[error("{0}")]
+    AgentUnavailable(String),
     #[error("session {0:?} already has a running structured view worker")]
     AlreadyRunning(String),
     #[error("session {0:?} has a restart in progress")]
@@ -217,6 +220,16 @@ pub enum SupervisorError {
     /// The event log could not say whether a turn is open; the caller retries.
     #[error("session {0:?} event log is unavailable")]
     EventStoreUnavailable(String),
+}
+
+impl From<crate::acp::agent_registry::SpecError> for SupervisorError {
+    fn from(error: crate::acp::agent_registry::SpecError) -> Self {
+        use crate::acp::agent_registry::SpecError;
+        match error {
+            SpecError::InvalidCommand(reason) => Self::InvalidAgentCommand(reason),
+            SpecError::Unavailable(reason) => Self::AgentUnavailable(reason),
+        }
+    }
 }
 
 /// What the caller does with prompt text after it was published.

@@ -938,8 +938,11 @@ own (`aoe-connector-<hash>`), so the image's copy stays in place. When the
 plugin's proxy failed and the bundled agent that AoE fell back to failed too,
 the install is the bundled agent's instead.
 
-When the plugin's lock is refused, `npm_installable` is false, `install_refused`
-says why, and `install-agent` returns `400` with `error: "adapter_refused"`. A
+When AoE refuses the plugin's connector, `npm_installable` is false,
+`install_refused` says why and what to do, and `install-agent` returns `400` with
+`error: "adapter_refused"` and the same text. That covers files that are not the
+ones approved, a lock that is not valid or needs an install script, and, also for
+a host Session, a plugin that takes over a bundled Agent and can't run it. A
 `409` with `error: "adapter_changed"` means the plugin's approval changed during
 the install or could not be confirmed: the container keeps the connector it had,
 so send the request again. The command by hand reads the plugin's files when it

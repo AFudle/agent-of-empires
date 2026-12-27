@@ -94,6 +94,17 @@ pub struct AgentRegistry {
     pub agents: HashMap<String, ResolvedAcpAgent>,
 }
 
+/// Why [`AgentRegistry::resolve_spec`] has a row and no command to launch.
+#[derive(Debug, thiserror::Error)]
+pub enum SpecError {
+    /// `session.agent_acp_cmd` does not parse.
+    #[error("{0}")]
+    InvalidCommand(String),
+    /// The plugin that owns the agent refuses it, for this reason.
+    #[error("{0}")]
+    Unavailable(String),
+}
+
 impl AgentRegistry {
     /// One entry per tool with a published ACP server, plus the built-in agent, plus the
     /// approved plugins' ACP agents from one snapshot of the plugin registry.
@@ -316,11 +327,8 @@ impl AgentRegistry {
             };
             if !plugin.active() {
                 if collision(&acp.id, &acp.aliases, &replaced).is_none() {
-                    let error = format!(
-                        "a file it runs changed since it was approved; `aoe plugin update {}` reinstalls it",
-                        plugin.id()
-                    );
-                    self.refuse_takeover(plugin, tool, acp, &error);
+                    let reason = crate::acp::adapters::files_not_approved(plugin.id());
+                    self.refuse_takeover(plugin, tool, acp, reason);
                 }
                 continue;
             }
@@ -349,7 +357,11 @@ impl AgentRegistry {
                         tracing::warn!(target: "plugin.agents", plugin = plugin.id(), %tool, agent = %acp.id, %error,
                             "plugin ACP agent cannot be resolved; ignoring it");
                     }
-                    self.refuse_takeover(plugin, tool, acp, &error);
+                    let reason = format!(
+                        "Plugin `{}` can't run `{tool}`. Ask the plugin's author for a fixed version.",
+                        plugin.id()
+                    );
+                    self.refuse_takeover(plugin, tool, acp, reason);
                     continue;
                 }
             };
@@ -397,7 +409,7 @@ impl AgentRegistry {
         plugin: &crate::plugin::LoadedPlugin,
         tool: &str,
         acp: &aoe_plugin_api::agent_integration::AcpDeclaration,
-        error: &str,
+        reason: String,
     ) {
         use aoe_plugin_api::agent_integration::AcpFailurePolicy;
         if acp.failure_policy != AcpFailurePolicy::Refuse
@@ -408,7 +420,7 @@ impl AgentRegistry {
         let Some(bundled) = self.builtin_row(tool).cloned() else {
             return;
         };
-        let mut row = ResolvedAcpAgent::refusing(bundled, plugin.id(), error);
+        let mut row = ResolvedAcpAgent::refusing(bundled, plugin.id(), reason);
         // A custom agent can inherit the takeover by alias.
         row.aliases = acp.aliases.clone();
         row.provenance = Provenance::of_plugin(plugin.validation);
@@ -485,7 +497,7 @@ impl AgentRegistry {
         &self,
         name: &str,
         session: &crate::session::config::SessionConfig,
-    ) -> Result<Option<SpawnSpec>, String> {
+    ) -> Result<Option<SpawnSpec>, SpecError> {
         let from_registry = |spec: &AgentSpec, proxy: Option<&ProxySpec>| SpawnSpec {
             spec: spec.clone(),
             from_registry: true,
@@ -495,19 +507,20 @@ impl AgentRegistry {
             return Ok(Some(from_registry(&agent.spec, None)));
         }
         if let Some(cmd) = session.agent_acp_cmd.get(name) {
-            return AgentSpec::from_acp_cmd(name, cmd).map(|spec| {
-                Some(SpawnSpec {
-                    spec,
-                    from_registry: false,
-                    proxy: None,
+            return AgentSpec::from_acp_cmd(name, cmd)
+                .map(|spec| {
+                    Some(SpawnSpec {
+                        spec,
+                        from_registry: false,
+                        proxy: None,
+                    })
                 })
-            });
+                .map_err(SpecError::InvalidCommand);
         }
-        match self.launched_row(name, session) {
-            Some(agent) if agent.unavailable.is_some() => {
-                Err(agent.unavailable.clone().unwrap_or_default())
-            }
-            row => Ok(row.map(|agent| from_registry(&agent.spec, agent.proxy.as_ref()))),
+        let row = self.launched_row(name, session);
+        match row.and_then(|agent| agent.unavailable.clone()) {
+            Some(reason) => Err(SpecError::Unavailable(reason)),
+            None => Ok(row.map(|agent| from_registry(&agent.spec, agent.proxy.as_ref()))),
         }
     }
 
@@ -972,7 +985,11 @@ mod tests {
                 let got = registry.resolve_spec(name, &session);
                 assert_eq!(got.is_err(), refused, "{name} {policy:?}");
                 if refused {
-                    assert!(got.unwrap_err().contains("cannot launch"), "{name}");
+                    let error = got.unwrap_err();
+                    assert!(
+                        matches!(error, SpecError::Unavailable(_)),
+                        "{name}: {error}"
+                    );
                 }
             }
         }
@@ -1042,7 +1059,9 @@ mod tests {
                 }
                 crate::plugin::reload_registry();
                 for name in ["claude", "claude-code"].iter().chain(aliases) {
-                    let refused = resolve(name).is_err_and(|error| error.contains("changed since"));
+                    let refused = resolve(name).is_err_and(|error| {
+                        error.to_string().contains("not the ones you approved")
+                    });
                     assert_eq!(
                         refused, approved,
                         "{name} {featured} {aliases:?} {lock_only}"

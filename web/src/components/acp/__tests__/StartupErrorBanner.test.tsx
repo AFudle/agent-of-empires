@@ -195,7 +195,7 @@ describe("StartupErrorBanner layout", () => {
       headline: "Claude couldn't start in Structured view",
       command: IN_CONTAINER,
       texts: ["Run this where the Daemon runs, then Retry"],
-      absent: ["inside the container, then"],
+      absent: ["inside the container, then", "refresh the Sandbox image"],
       actions: ["Retry", "Use Terminal view"],
     },
     {
@@ -205,11 +205,14 @@ describe("StartupErrorBanner layout", () => {
         install_allowed: true,
         npm_installable: false,
         install_command: null,
-        install_refused: "plugin `acme.zeta` must be approved again",
+        install_refused:
+          "Plugin `acme.zeta`'s files are not the ones you approved. Run `aoe plugin update acme.zeta` where the Daemon runs.",
       }),
       headline: "Claude couldn't start in Structured view",
       command: null,
-      texts: ["in the sandbox: plugin `acme.zeta` must be approved again. Fix that, then Retry."],
+      texts: [
+        "Plugin `acme.zeta`'s files are not the ones you approved. Run `aoe plugin update acme.zeta` where the Daemon runs. Then Retry.",
+      ],
       absent: ["doctor --fix"],
       actions: ["Retry", "Use Terminal view"],
     },
@@ -308,6 +311,16 @@ describe("StartupErrorBanner cause", () => {
     await findByTestId("startup-error-banner-command");
     expect(queryByTestId("startup-error-banner-cause")?.textContent ?? null).toBe(shown);
     expect(container.textContent!.split("runner closed before Hello")).toHaveLength(2);
+  });
+
+  it.each([null, "spawn failed: other"])("gives a refusal that is the error itself once", async (retriedError) => {
+    const refused = "Plugin `aoe.claude`'s files are not the ones you approved.";
+    stubApi({ info: json(claude({ npm_installable: false, install_command: null, install_refused: refused })) });
+    const message = `Failed to start structured view agent "claude": ${refused}`;
+    const { findByTestId, container } = renderBanner({ message, retriedError });
+    await findByTestId("startup-error-banner-refused");
+    expect(container.textContent!.split(refused)).toHaveLength(2);
+    expect(container.textContent).not.toContain("doctor --fix");
   });
 
   // A plugin adapter may share a bundled binary's name; only the qualified id selects it.
