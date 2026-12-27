@@ -5079,6 +5079,23 @@ fn a_workspace_fork_reads_config_where_it_launches() {
         create::fork_config_path(&parent, "/elsewhere"),
         std::path::Path::new("/elsewhere")
     );
+    // Both fork routes find that parent; a plain create reads the path it names.
+    parent.acp_session_id = Some("recorded".into());
+    let rows = [parent];
+    for (field, source, want) in [
+        ("fork_from", "recorded", "/ws/one"),
+        ("fork_session_id", rows[0].id.as_str(), "/ws/one"),
+        ("title", "plain", dir.as_str()),
+    ] {
+        let body = create_body_from_json(serde_json::json!({
+            "path": dir, "tool": "claude", field: source,
+        }));
+        assert_eq!(
+            create::launch_config_path(&rows, &body),
+            std::path::Path::new(want),
+            "{field}"
+        );
+    }
 }
 
 /// Both fork routes hold a custom parent to its own agent and profile: two

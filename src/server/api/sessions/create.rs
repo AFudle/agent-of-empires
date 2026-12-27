@@ -304,15 +304,9 @@ pub(super) async fn resolve_canonical_fork_seed(
         .profile
         .clone()
         .unwrap_or_else(|| state.served_profile().clone());
-    let parent = state
-        .instances
-        .read()
-        .await
-        .iter()
-        .find(|row| row.id == source_id)
-        .cloned();
+    let config_path = launch_config_path(&state.instances.read().await, body);
     let structured_fork_capable = body.view == Some(crate::session::View::Structured)
-        && request_structured_fork_capable(&profile, body, parent.as_ref()).await;
+        && request_structured_fork_capable(&profile, body, config_path).await;
     let instances = state.instances.read().await;
     let source = instances
         .iter()
@@ -406,6 +400,23 @@ pub(super) fn fork_config_path<'a>(
     } else {
         std::path::Path::new(path)
     }
+}
+
+/// Where the checks of a create read repository config: where the child of a fork will
+/// launch, else the requested path.
+pub(super) fn launch_config_path(
+    rows: &[crate::session::Instance],
+    body: &CreateSessionBody,
+) -> std::path::PathBuf {
+    let id = |id: &Option<String>| id.as_deref().map(str::trim).map(str::to_owned);
+    let parent = id(&body.fork_session_id)
+        .and_then(|source| rows.iter().find(|row| row.id == source))
+        .or_else(|| fork_parent(&id(&body.fork_from)?, true, rows));
+    parent
+        .map_or(std::path::Path::new(&body.path), |parent| {
+            fork_config_path(parent, &body.path)
+        })
+        .to_path_buf()
 }
 
 /// The `agent_name` a structured fork of `parent_id` runs, held to the agent of
@@ -535,8 +546,13 @@ pub(crate) async fn resolve_omitted_view(
 
 /// Why a Structured-view create cannot start: its adapter resolves nowhere. Judged in the
 /// create's own context, with the hooks and launch directory it will launch with.
-async fn missing_structured_adapter(body: &CreateSessionBody, profile: &str) -> Option<String> {
+async fn missing_structured_adapter(
+    body: &CreateSessionBody,
+    profile: &str,
+    config_path: &std::path::Path,
+) -> Option<String> {
     let profile = profile.to_string();
+    let config_path = config_path.to_path_buf();
     let project_path = std::path::PathBuf::from(&body.path);
     // These launch in a directory provisioned later, not `body.path`.
     let launch_dir_known =
@@ -552,7 +568,7 @@ async fn missing_structured_adapter(body: &CreateSessionBody, profile: &str) -> 
         };
         let config = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
             &profile,
-            &project_path,
+            &config_path,
         );
         let choice = StructuredChoice {
             tool: &tool,
@@ -620,14 +636,9 @@ pub(crate) fn agent_is_acp_capable(
 async fn request_structured_fork_capable(
     profile: &str,
     body: &CreateSessionBody,
-    parent: Option<&crate::session::Instance>,
+    project_path: std::path::PathBuf,
 ) -> bool {
     let profile = profile.to_string();
-    let project_path = parent
-        .map_or(std::path::Path::new(&body.path), |parent| {
-            fork_config_path(parent, &body.path)
-        })
-        .to_path_buf();
     let tool = body.tool.clone();
     let agent_name = body.agent_name.clone();
     tokio::task::spawn_blocking(move || {
@@ -2149,6 +2160,8 @@ pub(crate) async fn create_session_with(
         }
     }
 
+    let config_path = launch_config_path(&state.instances.read().await, &body);
+
     // An import is always structured, and its listing below would launch the adapter.
     let importing = body
         .import_acp_session_id
@@ -2158,7 +2171,8 @@ pub(crate) async fn create_session_with(
     // opens terminal. Judged here, before the policy refusal below, because the policy only
     // governs Sessions that actually run ACP.
     if implicit_view && !importing && body.view == Some(crate::session::View::Structured) {
-        if let Some(msg) = missing_structured_adapter(&body, validation_profile).await {
+        if let Some(msg) = missing_structured_adapter(&body, validation_profile, &config_path).await
+        {
             resolution_warnings.push(format!("{msg}; using terminal view"));
             body.view = Some(crate::session::View::Terminal);
             // The pool order places structured sessions only.
@@ -2180,7 +2194,7 @@ pub(crate) async fn create_session_with(
     if body.view == Some(crate::session::View::Structured) {
         let agent_key = acp_agent_key(&body.tool, body.agent_name.as_deref());
         let profile = validation_profile.to_string();
-        let project_path = std::path::PathBuf::from(&body.path);
+        let project_path = config_path.clone();
         let tool = body.tool.clone();
         let agent_name = body.agent_name.clone();
         let acp_capable = tokio::task::spawn_blocking(move || {
@@ -2201,7 +2215,7 @@ pub(crate) async fn create_session_with(
     // A structured session whose adapter resolves nowhere could only fail to
     // start, so refuse it before anything is provisioned.
     if (body.view == Some(crate::session::View::Structured) && !implicit_view) || importing {
-        let missing = missing_structured_adapter(&body, validation_profile).await;
+        let missing = missing_structured_adapter(&body, validation_profile, &config_path).await;
         if let Some(msg) = missing {
             return api_error(StatusCode::BAD_REQUEST, "acp_adapter_missing", msg);
         }
@@ -2334,10 +2348,9 @@ pub(crate) async fn create_session_with(
             // A structured fork needs a live ACP connection. Reject it here, or
             // the post-build capability check silently downgrades it to a
             // non-forked terminal session, dropping the fork.
-            let parent = fork_parent(parent_id, true, &state.instances.read().await).cloned();
+            let config_path = launch_config_path(&state.instances.read().await, &body);
             if structured
-                && !request_structured_fork_capable(validation_profile, &body, parent.as_ref())
-                    .await
+                && !request_structured_fork_capable(validation_profile, &body, config_path).await
             {
                 return api_error(
                     StatusCode::BAD_REQUEST,
