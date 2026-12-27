@@ -436,7 +436,8 @@ export function StartupErrorBanner({
 
 /** What to run where, for an adapter the dashboard can't install itself. */
 function InstallSteps({ info, notFound }: { info: AgentInstallInfo | null; notFound: boolean }) {
-  if (!info?.install_command) {
+  const command = info?.container_install_command ?? info?.install_command;
+  if (!info || !command) {
     return (
       <p className="mt-2 text-meta text-text-secondary">
         {notFound ? "Run" : "If the connector is missing or out of date, run"} <Code>aoe acp doctor --fix</Code> where
@@ -444,12 +445,14 @@ function InstallSteps({ info, notFound }: { info: AgentInstallInfo | null; notFo
       </p>
     );
   }
-  const hint = splitInstallHint(info.install_command);
+  const hint = splitInstallHint(command);
   if (info.sandboxed) {
     return (
       <div className="mt-2 text-meta text-text-secondary" data-testid="startup-error-banner-sandbox-note">
         <p>The connector lives inside the sandbox container, so installing it on the host won't reach it.</p>
-        <p className="mt-2">Run this inside the container, then Retry:</p>
+        <p className="mt-2">
+          Run this {info.container_install_command ? "where the Daemon runs" : "inside the container"}, then Retry:
+        </p>
         <CommandBlock {...hint} testId="startup-error-banner-command" />
         <p className="mt-2">
           This updates the running container only. To keep new Sessions from hitting this, refresh the Sandbox image.

@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::acp::adapters::AdapterRef;
+use crate::acp::adapters::{AdapterError, AdapterRef};
 use crate::server::api::{api_error, find_instance};
 
 use super::*;
@@ -52,10 +52,32 @@ fn install_timed_out(message: &str) -> Response {
 /// Run a bounded install command; `kill_on_drop` reaps it on timeout.
 async fn run_install(
     mut command: tokio::process::Command,
+    stdin: Option<&[u8]>,
     start_error: (&str, String),
     timeout_message: &str,
 ) -> Result<std::process::Output, Response> {
-    match tokio::time::timeout(INSTALL_TIMEOUT, command.kill_on_drop(true).output()).await {
+    use tokio::io::AsyncWriteExt;
+    let run = async {
+        let Some(input) = stdin else {
+            return command.kill_on_drop(true).output().await;
+        };
+        let mut child = command
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let mut pipe = child.stdin.take();
+        let feed = async move {
+            if let Some(pipe) = pipe.as_mut() {
+                // A command that exits early closes the pipe; its status and stderr say why.
+                let _ = pipe.write_all(input).await;
+                let _ = pipe.shutdown().await;
+            }
+        };
+        tokio::join!(feed, child.wait_with_output()).1
+    };
+    match tokio::time::timeout(INSTALL_TIMEOUT, run).await {
         Ok(Ok(o)) => Ok(o),
         Ok(Err(e)) => Err(api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -78,6 +100,7 @@ async fn install_on_host(package: &str) -> Result<std::process::Output, Response
     command.arg("install").arg("-g").arg(package);
     run_install(
         command,
+        None,
         (
             "npm_start_failed",
             "npm install failed to start".to_string(),
@@ -99,71 +122,132 @@ pub(super) async fn container_running(session_id: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// Installs the package where PATH finds it first. npm's own prefix `p` stands unless the copy
-/// of `$1` shadows it (the sandbox image links its adapters in /usr/local/bin) or it is off PATH
-/// (the dev image's nvm): then the `bin` dir of that copy, else of `npm`, takes the install.
-/// `--force` lets npm replace a link it did not make, and `--globalconfig` keeps the image's
-/// registry and proxy settings, which npm looks up under the prefix.
+/// Sets `p` to the prefix whose `bin` PATH finds first for `$1`. npm's own prefix stands unless
+/// the copy of `$1` shadows it (the sandbox image links its adapters in /usr/local/bin) or it is
+/// off PATH (the dev image's nvm): then the `bin` dir of that copy, else of `npm`, takes the install.
+macro_rules! container_prefix {
+    () => {
+        concat!(
+            r#"b=$(command -v "$1"); d=${b%/*}; p=$(npm prefix -g); s=":$PATH:"; "#,
+            r#"case "${s%%":$d:"*}:$d:" in *":$p/bin:"*) ;; "#,
+            r#"*) [ "$b" ] || { b=$(command -v npm); d=${b%/*}; }; "#,
+            r#"case $d in ?*/bin) p=${d%/bin};; esac;; esac; "#,
+        )
+    };
+}
+
+/// `sh -c <this> sh <binary> <package>`. `--force` lets npm replace a link it did not make, and
+/// `--globalconfig` keeps the image's registry and proxy settings, which npm looks up under the
+/// prefix.
 const CONTAINER_INSTALL_SCRIPT: &str = concat!(
-    r#"b=$(command -v "$1"); d=${b%/*}; p=$(npm prefix -g); s=":$PATH:"; "#,
-    r#"case "${s%%":$d:"*}:$d:" in *":$p/bin:"*) ;; "#,
-    r#"*) [ "$b" ] || { b=$(command -v npm); d=${b%/*}; }; "#,
-    r#"case $d in ?*/bin) p=${d%/bin};; esac;; esac; "#,
-    r#"shift; exec npm install -g --force --globalconfig "$(npm config get globalconfig)" "#,
-    r#"--prefix "$p" "$@""#,
+    container_prefix!(),
+    r#"exec npm install -g --force --globalconfig "$(npm config get globalconfig)" "#,
+    r#"--prefix "$p" "$2""#,
 );
 
-/// The npm install of a sandboxed session's adapter.
+/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path>`, with `package.json` on the first line
+/// of stdin and `package-lock.json` after it. The previous install stays until npm succeeds.
+const CONTAINER_LOCK_INSTALL_SCRIPT: &str = concat!(
+    container_prefix!(),
+    r#"t="$p/lib/aoe-plugin-adapters/$2"; set -e; rm -rf "$t.new"; mkdir -p "$t.new" "$p/bin"; "#,
+    r#"cd "$t.new"; IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
+    r#"npm ci --ignore-scripts --no-audit --no-fund; chmod +x "$3"; "#,
+    r#"cd /; rm -rf "$t"; mv "$t.new" "$t"; ln -sfn "$t/$3" "$p/bin/$1"; "#,
+    r#"command -v "$1" >/dev/null || { echo "$p/bin is not on PATH" >&2; exit 1; }"#,
+);
+
+/// The npm install of a session's adapter.
 #[derive(Debug)]
 struct NpmInstall {
     binary: String,
     package: String,
-    /// A plugin's package never runs install scripts, as on the host.
-    ignore_scripts: bool,
+    /// A plugin's adapter, which installs in a container from its approved lock.
+    plugin: Option<PluginLock>,
+}
+
+#[derive(Debug)]
+struct PluginLock {
+    /// `<plugin>/<agent>`, so two agents never share an install.
+    key: String,
+    /// The package's bin beneath the install.
+    bin: String,
+    /// Where the Daemon reads the two files, for the command to run by hand.
+    dir: std::path::PathBuf,
+    stdin: Vec<u8>,
 }
 
 impl NpmInstall {
-    /// `None` when npm can't install `binary`. A plugin's adapter comes at the plugin's pin.
-    fn of(binary: &str, owner: Option<&AdapterRef>) -> Option<Self> {
-        let (package, ignore_scripts) = match owner {
-            Some(AdapterRef::Plugin(adapter)) => (
-                format!(
-                    "{}@{}",
-                    adapter.upstream_package.trim(),
-                    adapter.upstream_pin
-                ),
-                true,
-            ),
-            _ => (crate::acp::install_hints::npm_package_for(binary)?, false),
+    /// `Ok(None)` when npm can't install `binary`. A plugin's adapter is refused when its lock
+    /// isn't the approved one or can't work without install scripts.
+    fn of(binary: &str, owner: Option<&AdapterRef>) -> Result<Option<Self>, AdapterError> {
+        let Some(AdapterRef::Plugin(adapter)) = owner else {
+            return Ok(
+                crate::acp::install_hints::npm_package_for(binary).map(|package| Self {
+                    binary: binary.to_string(),
+                    package,
+                    plugin: None,
+                }),
+            );
         };
-        Some(Self {
+        let (inputs, bin) = adapter.sandbox_inputs()?;
+        // JSON has no newline inside a string, so the manifest fits on the first line.
+        let mut stdin = inputs.package_json;
+        stdin.retain(|byte| *byte != b'\n');
+        stdin.push(b'\n');
+        stdin.extend(inputs.package_lock);
+        Ok(Some(Self {
             binary: binary.to_string(),
-            package,
-            ignore_scripts,
-        })
+            package: format!("{}@{}", adapter.upstream_package, adapter.upstream_pin),
+            plugin: Some(PluginLock {
+                key: format!("{}/{}", adapter.plugin_id, adapter.agent_id),
+                bin,
+                dir: adapter.plugin_dir.join(&adapter.package_dir),
+                stdin,
+            }),
+        }))
     }
 
     /// The command to run inside the container.
     fn argv(&self) -> Vec<String> {
-        ["sh", "-c", CONTAINER_INSTALL_SCRIPT, "sh", &self.binary]
+        let (script, rest) = match &self.plugin {
+            Some(lock) => (
+                CONTAINER_LOCK_INSTALL_SCRIPT,
+                vec![lock.key.as_str(), lock.bin.as_str()],
+            ),
+            None => (CONTAINER_INSTALL_SCRIPT, vec![self.package.as_str()]),
+        };
+        ["sh", "-c", script, "sh", &self.binary]
             .into_iter()
-            .chain(self.ignore_scripts.then_some("--ignore-scripts"))
-            .chain([self.package.as_str()])
+            .chain(rest)
             .map(str::to_string)
             .collect()
     }
 
-    /// The command `install-agent` runs for a sandboxed session, which
-    /// `install-info` also shows for running by hand.
+    /// The command `install-agent` runs for a sandboxed session.
     fn exec_argv(&self, session_id: &str) -> Vec<String> {
-        [
-            crate::containers::runtime_binary().to_string(),
-            "exec".to_string(),
-            crate::containers::DockerContainer::generate_name(session_id),
-        ]
-        .into_iter()
-        .chain(self.argv())
-        .collect()
+        [crate::containers::runtime_binary(), "exec"]
+            .into_iter()
+            .chain(self.plugin.is_some().then_some("-i"))
+            .map(str::to_string)
+            .chain([crate::containers::DockerContainer::generate_name(
+                session_id,
+            )])
+            .chain(self.argv())
+            .collect()
+    }
+
+    /// The same install as a shell command to run by hand where the Daemon runs.
+    fn by_hand(&self, session_id: &str) -> String {
+        let exec = shell_words::join(self.exec_argv(session_id));
+        let Some(lock) = &self.plugin else {
+            return exec;
+        };
+        let file = |name| shell_words::quote(&lock.dir.join(name).to_string_lossy()).into_owned();
+        format!(
+            r"{{ tr -d '\n' < {}; echo; cat {}; }} | {exec}",
+            file("package.json"),
+            file("package-lock.json"),
+        )
     }
 }
 
@@ -182,11 +266,12 @@ async fn install_in_container(
     command.args(&argv[1..]);
     run_install(
         command,
+        install.plugin.as_ref().map(|lock| lock.stdin.as_slice()),
         (
             "exec_start_failed",
             format!("`{runtime_bin} exec` failed to start"),
         ),
-        "`npm install -g` in the sandbox did not finish within 180s.",
+        "npm did not finish the install in the sandbox within 180s.",
     )
     .await
 }
@@ -225,7 +310,7 @@ pub struct AgentInstallInfo {
     /// Why it doesn't, when it doesn't.
     pub install_blocked: Option<InstallBlock>,
     pub sandboxed: bool,
-    /// The in-container install for a sandboxed session's npm adapter.
+    /// The in-container install for a sandboxed session's npm adapter, run where the Daemon runs.
     pub container_install_command: Option<String>,
     /// How aoe supplies this Session's pinned adapter (`managed`, `auto_install_off` or
     /// `prebuilt`), whatever this dashboard may do; `None` for any other adapter.
@@ -248,14 +333,23 @@ pub async fn agent_install_info(
         Ok((binary, owner)) => (Some(binary), owner),
         Err(_) => (None, None),
     };
+    // core's hint would install core's copy over a plugin's adapter.
+    let hint = binary
+        .as_deref()
+        .filter(|_| match &owner {
+            None => true,
+            Some(AdapterRef::Core(_)) => instance.is_sandboxed(),
+            Some(AdapterRef::Plugin(_)) => false,
+        })
+        .and_then(crate::acp::install_hints::install_hint_for)
+        .map(str::to_string);
     let install = binary
         .as_deref()
-        .and_then(|binary| NpmInstall::of(binary, owner.as_ref()));
+        .filter(|_| owner.is_none() || instance.is_sandboxed())
+        .and_then(|binary| NpmInstall::of(binary, owner.as_ref()).ok().flatten());
     let pinned = owner.filter(|_| !instance.is_sandboxed());
     let managed = pinned.is_some();
     let managed_by = pinned.as_ref().map(managed_block);
-    let binary = binary.filter(|_| !managed);
-    let install = install.filter(|_| !managed);
     // A stopped container outranks the install setting: the screen offers to
     // start it even when installs are off. Only dashboards that can't respawn come first.
     let install_blocked = match install_block(&state) {
@@ -270,20 +364,14 @@ pub async fn agent_install_info(
         display_name: crate::acp::display_name_for(&agent)
             .unwrap_or(&agent)
             .to_string(),
-        install_command: match &install {
-            Some(install) if instance.is_sandboxed() => Some(shell_words::join(install.argv())),
-            _ => binary
-                .as_deref()
-                .and_then(crate::acp::install_hints::install_hint_for)
-                .map(str::to_string),
-        },
+        install_command: hint,
         npm_installable: install.is_some(),
         install_allowed: install_blocked.is_none(),
         install_blocked,
         sandboxed: instance.is_sandboxed(),
         container_install_command: install
             .filter(|_| instance.is_sandboxed())
-            .map(|install| shell_words::join(install.exec_argv(&id))),
+            .map(|install| install.by_hand(&id)),
         doctor_command: pinned
             .filter(|_| managed_by == Some(InstallBlock::AutoInstallOff))
             .map(|adapter| adapter.install_command()),
@@ -389,8 +477,8 @@ fn refusal(block: InstallBlock, adapter: Option<&AdapterRef>) -> Response {
 
 /// `POST /api/sessions/{id}/acp/install-agent`: install the session's adapter
 /// where it runs (host, or inside a sandboxed session's container). Opt-in via
-/// `acp.allow_agent_install`; the package comes from a static server-side table or an approved
-/// plugin's pin, never from client input.
+/// `acp.allow_agent_install`; the package comes from a static server-side table or a plugin's
+/// approved lock, never from client input.
 pub async fn install_agent(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -416,7 +504,17 @@ pub async fn install_agent(
     if let Some(owner) = owner.as_ref().filter(|_| !instance.is_sandboxed()) {
         return refusal(managed_block(owner), Some(owner));
     }
-    let Some(install) = NpmInstall::of(&binary, owner.as_ref()) else {
+    let install = match NpmInstall::of(&binary, owner.as_ref()) {
+        Ok(install) => install,
+        Err(error) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "adapter_refused",
+                format!("The connector was not installed: {error}"),
+            );
+        }
+    };
+    let Some(install) = install else {
         let hint =
             crate::acp::install_hints::install_hint_for(&binary).unwrap_or("(see project docs)");
         return (
@@ -482,14 +580,30 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn install_info_describes_the_sessions_adapter() {
+        let _registry = crate::plugin::ReloadRegistryOnDrop;
         let _guard = crate::session::test_support::isolate_app_dir();
-        let plugin_dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(plugin_dir.path().join("bin")).unwrap();
-        std::fs::write(plugin_dir.path().join("bin/proxy"), "").unwrap();
-        let _registry =
-            crate::plugin::install_test_registry(vec![crate::plugin::registry::LoadedPlugin {
-                manifest: aoe_plugin_api::PluginManifest::from_toml_str(
-                    r#"
+        let plugin_dir = crate::plugin::plugins_dir().unwrap().join("acme.zeta");
+        for dir in ["bin", "adapter"] {
+            std::fs::create_dir_all(plugin_dir.join(dir)).unwrap();
+        }
+        std::fs::write(plugin_dir.join("bin/proxy"), "").unwrap();
+        let package_json = "{\n\"dependencies\": {\"@acme/claude-agent-acp\": \"9.8.7\"}}";
+        std::fs::write(plugin_dir.join("adapter/package.json"), package_json).unwrap();
+        let lock = serde_json::json!({"lockfileVersion": 3, "packages": {
+            "": {"dependencies": {"@acme/claude-agent-acp": "9.8.7"}},
+            "node_modules/@acme/claude-agent-acp": {
+                "version": "9.8.7",
+                "resolved": "https://registry.npmjs.org/@acme/claude-agent-acp/-/claude-agent-acp-9.8.7.tgz",
+                "integrity": "sha512-a",
+                "bin": {"claude-agent-acp": "dist/cli.js"},
+            },
+        }})
+        .to_string();
+        let lock_path = plugin_dir.join("adapter/package-lock.json");
+        std::fs::write(&lock_path, &lock).unwrap();
+        crate::session::test_support::install_agent_plugin(
+            "acme.zeta",
+            r#"
 id = "acme.zeta"
 name = "Zeta"
 version = "1.0.0"
@@ -510,16 +624,7 @@ upstream_package = "@acme/claude-agent-acp"
 upstream_pin = "9.8.7"
 package_dir = "adapter"
 "#,
-                )
-                .unwrap(),
-                enabled: true,
-                trust: aoe_plugin_api::TrustLevel::Community,
-                validation: crate::plugin::registry::ValidationState::Local,
-                source: None,
-                dir: Some(plugin_dir.path().to_path_buf()),
-                manifest_hash: String::new(),
-                granted: true,
-            }]);
+        );
         let session = |id: &str, tool: &str, agent: Option<&str>, sandboxed: bool| {
             let mut inst = crate::session::Instance::new(id, "/tmp/aoe-install-info");
             inst.id = id.to_string();
@@ -564,12 +669,11 @@ package_dir = "adapter"
             c.sandbox.container_runtime = crate::session::config::ContainerRuntimeName::Podman
         })
         .unwrap();
-        let claude_npm = format!(
-            "sh -c {} sh claude-agent-acp {}",
+        let in_container = format!(
+            "podman exec aoe-sandbox-sandboxe sh -c {} sh claude-agent-acp {}",
             shell_words::quote(CONTAINER_INSTALL_SCRIPT),
             crate::acp::adapters::pinned_npm_spec("claude-agent-acp").unwrap()
         );
-        let in_container = format!("podman exec aoe-sandbox-sandboxe {claude_npm}");
         // Installs are off; the sandboxed session's container never ran, which wins, and aoe
         // installs its own copy of a pinned adapter for a host Session.
         for (id, agent, name, command, npm, sandboxed, container) in [
@@ -597,7 +701,7 @@ package_dir = "adapter"
                 "sandboxed",
                 "claude",
                 "Claude Code",
-                Some(claude_npm.as_str()),
+                crate::acp::install_hints::install_hint_for("claude-agent-acp"),
                 true,
                 true,
                 Some(in_container.as_str()),
@@ -627,18 +731,23 @@ package_dir = "adapter"
             );
         }
 
-        // A plugin's adapter comes at the plugin's pin, not core's copy of the same binary.
+        // A plugin's adapter comes from its approved lock, and core's hint for a binary of the
+        // same name never shows.
         let (_, body) = get("plugin").await;
         assert_eq!(body["npm_installable"], true, "{body}");
-        for command in ["install_command", "container_install_command"] {
-            let command = body[command].as_str().unwrap();
-            assert!(
-                command.ends_with(
-                    " sh claude-agent-acp --ignore-scripts @acme/claude-agent-acp@9.8.7"
-                ),
-                "{command}"
-            );
+        assert_eq!(body["install_command"], serde_json::json!(null));
+        let command = body["container_install_command"].as_str().unwrap();
+        for part in [
+            format!("cat {}; }} | podman exec -i ", lock_path.display()),
+            " sh claude-agent-acp acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js"
+                .to_string(),
+        ] {
+            assert!(command.contains(&part), "{part}: {command}");
         }
+        std::fs::write(&lock_path, lock.replace("sha512-a", "sha512-b")).unwrap();
+        let (_, body) = get("plugin").await;
+        assert_eq!(body["npm_installable"], false, "unapproved lock: {body}");
+        assert_eq!(body["container_install_command"], serde_json::json!(null));
 
         // Where aoe can't install its copy itself, the screen names the manual step.
         crate::session::config::update_config(|c| c.acp.auto_install_adapters = false).unwrap();
@@ -775,12 +884,22 @@ package_dir = "adapter"
     #[test]
     fn container_install_lands_where_path_finds_it() {
         use std::os::unix::fs::PermissionsExt;
-        let install = NpmInstall {
+        let package_json = r#"{"dependencies":{"pkg":"1.0.0"}}"#;
+        let core = NpmInstall {
             binary: "zeta".to_string(),
             package: "pkg@1.0.0".to_string(),
-            ignore_scripts: true,
+            plugin: None,
         };
-        let argv = install.argv();
+        let plugin = NpmInstall {
+            binary: "zeta".to_string(),
+            package: "pkg@1.0.0".to_string(),
+            plugin: Some(PluginLock {
+                key: "acme.zeta/zeta".to_string(),
+                bin: "node_modules/pkg/cli.js".to_string(),
+                dir: Default::default(),
+                stdin: format!("{package_json}\nthe lock\n").into_bytes(),
+            }),
+        };
         // (layout, npm's prefix, npm, the adapter's copy, PATH, where the install goes)
         for (layout, npm_prefix, npm, copy, path, want) in [
             (
@@ -827,7 +946,9 @@ package_dir = "adapter"
             let root = tempfile::tempdir().unwrap();
             let at = |rel: &str| root.path().join(rel);
             let npm_script = format!(
-                "#!/bin/sh\ncase $1 in prefix) echo '{}';; config) echo npmrc;; *) echo \"$*\";; esac\n",
+                "#!/bin/sh\ncase $1 in prefix) echo '{}';; config) echo npmrc;; \
+                 ci) mkdir -p node_modules/pkg; printf '#!/bin/sh\\necho ran' > node_modules/pkg/cli.js;; \
+                 *) echo \"$*\";; esac\n",
                 at(npm_prefix).display()
             );
             for (rel, script) in [(npm, npm_script.as_str()), (copy, "#!/bin/sh\n")] {
@@ -838,22 +959,61 @@ package_dir = "adapter"
                     std::fs::set_permissions(at(rel), mode).unwrap();
                 }
             }
-            let output = std::process::Command::new("/bin/sh")
-                .args(&argv[1..])
-                .env(
-                    "PATH",
-                    std::env::join_paths(path.iter().map(|dir| at(dir))).unwrap(),
-                )
-                .output()
-                .unwrap();
+            let path = std::env::join_paths(
+                path.iter()
+                    .map(|dir| at(dir))
+                    .chain(["/usr/bin".into(), "/bin".into()]),
+            )
+            .unwrap();
+            // The shim's own bin dir is off PATH, so a plain link there can't be found.
+            let found = layout != "npm shim";
+            let run = |args: &[String], stdin: &[u8], ok: bool| {
+                use std::io::{Seek, Write};
+                let mut input = tempfile::tempfile().unwrap();
+                input.write_all(stdin).unwrap();
+                input.rewind().unwrap();
+                let output = std::process::Command::new("/bin/sh")
+                    .args(args)
+                    .env("PATH", &path)
+                    .stdin(input)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.success(), ok, "{layout}: {output:?}");
+                String::from_utf8(output.stdout).unwrap()
+            };
             assert_eq!(
-                String::from_utf8(output.stdout).unwrap(),
+                run(&core.argv()[1..], b"", true),
                 format!(
-                    "install -g --force --globalconfig npmrc --prefix {} --ignore-scripts pkg@1.0.0\n",
+                    "install -g --force --globalconfig npmrc --prefix {} pkg@1.0.0\n",
                     at(want).display()
                 ),
                 "{layout}"
             );
+            // Twice, so the second install replaces the first.
+            for _ in 0..2 {
+                run(
+                    &plugin.argv()[1..],
+                    &plugin.plugin.as_ref().unwrap().stdin,
+                    found,
+                );
+            }
+            if !found {
+                continue;
+            }
+            let find = ["-c", "command -v zeta; zeta"].map(str::to_string);
+            assert_eq!(
+                run(&find, b"", true),
+                format!("{}\nran\n", at(want).join("bin/zeta").display()),
+                "{layout}"
+            );
+            let dir = at(want).join("lib/aoe-plugin-adapters/acme.zeta/zeta");
+            let file = |name| std::fs::read_to_string(dir.join(name)).unwrap();
+            assert_eq!(
+                file("package.json"),
+                format!("{package_json}\n"),
+                "{layout}"
+            );
+            assert_eq!(file("package-lock.json"), "the lock\n", "{layout}");
         }
     }
 }

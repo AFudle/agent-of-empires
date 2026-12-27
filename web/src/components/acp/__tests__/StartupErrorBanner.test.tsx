@@ -21,6 +21,8 @@ const SPAWN_MSG =
   'Failed to start structured view agent "claude": acp client error: agent spawn failed: runner closed before Hello';
 const CLAUDE_NPM = "npm install -g @agentclientprotocol/claude-agent-acp@latest";
 
+const IN_CONTAINER = "podman exec -i aoe-sandbox-s1 sh -c install";
+
 const claude = (over: Partial<AgentInstallInfo> = {}): AgentInstallInfo => ({
   agent: "claude",
   display_name: "Claude",
@@ -185,6 +187,15 @@ describe("StartupErrorBanner layout", () => {
       texts: [],
       absent: ["where the Daemon runs"],
       actions: ["Install in sandbox and retry", "Retry", "Use Terminal view"],
+    },
+    {
+      label: "sandboxed plugin adapter with install off: the Daemon's command, not an in-container one",
+      info: claude({ sandboxed: true, install_command: null, container_install_command: IN_CONTAINER }),
+      headline: "Claude couldn't start in Structured view",
+      command: IN_CONTAINER,
+      texts: ["Run this where the Daemon runs, then Retry"],
+      absent: ["inside the container, then"],
+      actions: ["Retry", "Use Terminal view"],
     },
     {
       label: "sandboxed with install off: no host command, the image refresh hint",

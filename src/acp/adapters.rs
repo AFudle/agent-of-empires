@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
-use crate::acp::adapter_lock::{self, AdapterLockError};
+use crate::acp::adapter_lock::{self, AdapterInputs, AdapterLockError};
 use crate::acp::node::{NodeSource, ResolvedNode};
 use crate::session::StorageFlock;
 
@@ -353,6 +353,51 @@ impl PluginAdapter {
         self.package_bin(&dir).ok()
     }
 
+    /// The files in the plugin tree, when they are the ones `expected_digest` approved.
+    fn approved_inputs(&self, expected_digest: &str) -> Result<AdapterInputs, AdapterError> {
+        let inputs = adapter_lock::read_inputs(&self.plugin_dir, &self.package_dir)?;
+        adapter_lock::validate(
+            &inputs,
+            &self.upstream_package,
+            &self.upstream_pin,
+            &self.binary,
+        )?;
+        if adapter_lock::inputs_digest(&inputs) != expected_digest {
+            return Err(AdapterError::LockMismatch(
+                "the lock differs from the one approved".into(),
+            ));
+        }
+        Ok(inputs)
+    }
+
+    /// The approved files for an install in a Linux container, and the path of the pinned
+    /// package's bin beneath the install. Optional packages stay in: nothing points a
+    /// sandboxed adapter at a CLI outside its package.
+    pub fn sandbox_inputs(&self) -> Result<(AdapterInputs, String), AdapterError> {
+        let digest = self.granted_digest.as_deref().ok_or_else(|| {
+            AdapterError::LockMismatch(format!(
+                "approve plugin `{}` again before aoe installs its connector",
+                self.plugin_id
+            ))
+        })?;
+        let inputs = self.approved_inputs(digest)?;
+        refuse_install_scripts(&inputs.package_lock, false, "linux", None)?;
+        let package = format!("node_modules/{}", self.upstream_package);
+        let lock: serde_json::Value =
+            serde_json::from_slice(&inputs.package_lock).unwrap_or_default();
+        let bin = &lock["packages"][&package]["bin"];
+        let bin = bin
+            .as_str()
+            .or_else(|| bin[&self.binary].as_str())
+            .map(Path::new)
+            .filter(|bin| {
+                bin.components()
+                    .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            })
+            .ok_or_else(|| AdapterError::BinaryMissing(self.binary.clone()))?;
+        Ok((inputs, format!("{package}/{}", bin.display())))
+    }
+
     /// The pinned package's own `bin` for `binary`, beneath the package: a dependency can
     /// put a same-named binary in `node_modules/.bin`.
     fn package_bin(&self, prefix: &Path) -> Result<PathBuf, AdapterError> {
@@ -392,8 +437,13 @@ impl PluginAdapter {
 }
 
 /// `--ignore-scripts` would leave a package that needs its install script broken.
-/// Optional entries are skipped when the install omits them or npm skips them on this host.
-fn refuse_install_scripts(lock: &[u8], omit_optional: bool) -> Result<(), AdapterError> {
+/// Optional entries are skipped when the install omits them or npm skips them on `os`.
+fn refuse_install_scripts(
+    lock: &[u8],
+    omit_optional: bool,
+    os: &str,
+    libc: Option<&str>,
+) -> Result<(), AdapterError> {
     let lock: serde_json::Value = serde_json::from_slice(lock).unwrap_or_default();
     match lock["packages"]
         .as_object()
@@ -401,30 +451,36 @@ fn refuse_install_scripts(lock: &[u8], omit_optional: bool) -> Result<(), Adapte
         .flatten()
         .find(|(_, entry)| {
             entry["hasInstallScript"] == true
-                && !(entry["optional"] == true && (omit_optional || excluded_on_host(entry)))
+                && !(entry["optional"] == true && (omit_optional || excluded_on(entry, os, libc)))
         }) {
         Some((key, _)) => Err(AdapterError::NeedsInstallScript(key.clone())),
         None => Ok(()),
     }
 }
 
-/// Whether the lock entry's `os`, `cpu` or `libc` fields rule out this host.
-fn excluded_on_host(entry: &serde_json::Value) -> bool {
+/// This host's npm `os` and `libc` names.
+fn host_platform() -> (&'static str, Option<&'static str>) {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
-        other => other,
-    };
-    let cpu = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        "x86" => "ia32",
         other => other,
     };
     let libc = if cfg!(target_env = "musl") {
         "musl"
     } else {
         "glibc"
+    };
+    (os, (os == "linux").then_some(libc))
+}
+
+/// Whether the lock entry's `os`, `cpu` or `libc` fields rule out `os` on this host's CPU.
+/// An unknown `libc` rules out nothing.
+fn excluded_on(entry: &serde_json::Value, os: &str, libc: Option<&str>) -> bool {
+    let cpu = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        other => other,
     };
     let excludes = |field: &str, host: &str| {
         let names: Vec<&str> = entry[field]
@@ -439,7 +495,7 @@ fn excluded_on_host(entry: &serde_json::Value) -> bool {
             .any(|name| name.strip_prefix('!') == Some(host))
             || (allowed.clone().count() > 0 && !allowed.into_iter().any(|name| *name == host))
     };
-    excludes("os", os) || excludes("cpu", cpu) || (os == "linux" && excludes("libc", libc))
+    excludes("os", os) || excludes("cpu", cpu) || libc.is_some_and(|libc| excludes("libc", libc))
 }
 
 /// `$AOE_DATA_DIR/acp-worker/adapter-versions`, the parent of every adapter's
@@ -626,20 +682,10 @@ pub fn install_plugin(
     approved_now: impl Fn() -> Option<String>,
 ) -> Result<(), AdapterError> {
     sweep_orphaned_plugin_adapters(app_dir);
-    let inputs = adapter_lock::read_inputs(&adapter.plugin_dir, &adapter.package_dir)?;
-    adapter_lock::validate(
-        &inputs,
-        &adapter.upstream_package,
-        &adapter.upstream_pin,
-        &adapter.binary,
-    )?;
-    if adapter_lock::inputs_digest(&inputs) != expected_digest {
-        return Err(AdapterError::LockMismatch(
-            "the lock differs from the one approved".into(),
-        ));
-    }
+    let inputs = adapter.approved_inputs(expected_digest)?;
     let omit_optional = adapter.agent_cli.is_some();
-    refuse_install_scripts(&inputs.package_lock, omit_optional)?;
+    let (os, libc) = host_platform();
+    refuse_install_scripts(&inputs.package_lock, omit_optional, os, libc)?;
     let build = VersionBuild {
         binary: &adapter.binary,
         parent: adapter
@@ -1218,7 +1264,7 @@ fn clean_locked_binary_dir(parent: &Path, lock: &std::fs::File) -> bool {
 }
 
 /// Remove the adapter installs no plugin declares any more, which an update or an uninstall left.
-fn sweep_orphaned_plugin_adapters(app_dir: &Path) {
+pub fn sweep_orphaned_plugin_adapters(app_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(app_dir.join("acp-worker").join("plugin-adapters")) else {
         return;
     };
@@ -1484,6 +1530,11 @@ mod tests {
                 _ => matches!(result, Err(AdapterError::LockMismatch(_))),
             };
             assert!(refused, "{label}: {result:?}");
+            let sandboxed = PluginAdapter {
+                granted_digest: Some(digest),
+                ..adapter.clone()
+            };
+            assert!(sandboxed.sandbox_inputs().is_err(), "{label}");
         }
         assert!(!app.exists());
     }
@@ -1494,11 +1545,7 @@ mod tests {
             serde_json::json!({"packages": {"node_modules/cli": {"hasInstallScript": true, "optional": optional, "os": os}}})
                 .to_string()
         };
-        let host = match std::env::consts::OS {
-            "macos" => "darwin",
-            "windows" => "win32",
-            other => other,
-        };
+        let (host, libc) = host_platform();
         let (excluding, matching) = (
             serde_json::json!([format!("!{host}")]),
             serde_json::json!([host]),
@@ -1533,7 +1580,7 @@ mod tests {
             ),
         ];
         for (label, lock, omit_optional, accepted) in cases {
-            let result = refuse_install_scripts(lock.as_bytes(), omit_optional);
+            let result = refuse_install_scripts(lock.as_bytes(), omit_optional, host, libc);
             assert_eq!(result.is_ok(), accepted, "{label}: {result:?}");
         }
     }

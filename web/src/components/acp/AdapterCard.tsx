@@ -199,7 +199,10 @@ export function AdapterCard({
   const containerHint = sandboxed && !manualCommand ? hostCommand : null;
   // Read-only and CityHall dashboards can neither install nor respawn.
   const observer = info?.install_blocked === "read_only" || info?.install_blocked === "cityhall";
-  const webInstall = !observer && !managed && "auto_install" in detail && detail.auto_install;
+  // A plugin's adapter reports auto_install false, but installs in a container from the plugin's lock.
+  const installable =
+    "auto_install" in detail && (detail.auto_install || (info?.sandboxed === true && info.npm_installable));
+  const webInstall = !observer && !managed && installable;
   const allowed = info?.install_allowed === true;
   // Only the Update steps wait on the container; manual and protocol steps keep their own.
   const containerDown =
@@ -263,7 +266,7 @@ export function AdapterCard({
   };
   const primary = containerDown ? startContainer : webInstall ? update : checkAgain;
   // AoE can't install this adapter itself, as opposed to a dashboard that may not.
-  const notInstallable = !observer && !managed && "auto_install" in detail && !detail.auto_install;
+  const notInstallable = !observer && !managed && "auto_install" in detail && !installable;
   const allowStep = (
     <Step n={1} title="Allow installs from the Web dashboard">
       Turn on {SETTING_PATH}. The install runs <Code>npm install</Code> as the Daemon's user.

@@ -445,6 +445,13 @@ describe("AdapterCard", () => {
         ["Start the container", "Copy update command", "Recreate container"],
       ],
       [
+        "plugin adapter",
+        incompatible(false, "(see the plugin's documentation)"),
+        info({ ...sandbox, install_command: null }),
+        title,
+        ["Update & restart", "Copy update command", "Check again", "Recreate container"],
+      ],
+      [
         "manual only",
         incompatible(false, OPENCODE),
         { ...opencode, ...sandbox, container_install_command: null },

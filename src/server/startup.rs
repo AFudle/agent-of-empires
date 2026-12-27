@@ -1533,6 +1533,18 @@ pub(crate) async fn start_server(
                 super::sandbox_login::sweep_stale_login_helpers(scopes).await;
             });
     }
+    state
+        .runtime
+        .work
+        .spawn("server.plugin_adapter_sweep", async {
+            let _ = tokio::task::spawn_blocking(|| match crate::session::get_app_dir() {
+                Ok(app_dir) => crate::acp::adapters::sweep_orphaned_plugin_adapters(&app_dir),
+                Err(error) => {
+                    tracing::warn!(target: "acp.adapters", %error, "plugin adapter sweep skipped")
+                }
+            })
+            .await;
+        });
     callback::spawn_consumer(state.clone()).await;
     super::sound_cues::spawn_host_player(state.clone());
 

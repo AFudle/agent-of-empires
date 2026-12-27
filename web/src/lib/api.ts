@@ -2745,7 +2745,7 @@ export interface AgentInstallInfo {
     | "prebuilt"
     | null;
   sandboxed: boolean;
-  /** The command `install-agent` runs in the container, for a sandboxed npm adapter. */
+  /** Runs the `install-agent` install of a sandboxed npm adapter by hand, where the Daemon runs. */
   container_install_command: string | null;
   /** How AoE supplies this Session's pinned adapter, whatever this dashboard may do; null for others. */
   managed_by: "managed" | "auto_install_off" | "prebuilt" | null;
