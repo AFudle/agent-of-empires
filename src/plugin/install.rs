@@ -905,6 +905,9 @@ pub struct UpdateConsent {
     /// Tools whose ACP env is the bundled adapter's, kept because the takeover declares none.
     #[serde(default)]
     pub inherited_env_tools: Vec<String>,
+    /// Declaration lines the web dashboard shows as sent, by tool.
+    #[serde(default)]
+    pub agent_notes: BTreeMap<String, Vec<String>>,
     /// Where a sandboxed provider's reports are read, as the container sees it.
     pub sandbox_report_dir: String,
     pub runtime_change: Option<String>,
@@ -998,6 +1001,9 @@ pub struct InstallConsent {
     /// Tools whose ACP env is the bundled adapter's, kept because the takeover declares none.
     #[serde(default)]
     pub inherited_env_tools: Vec<String>,
+    /// Declaration lines the web dashboard shows as sent, by tool.
+    #[serde(default)]
+    pub agent_notes: BTreeMap<String, Vec<String>>,
     /// Where a sandboxed provider's reports are read, as the container sees it.
     pub sandbox_report_dir: String,
     pub fingerprint: String,
@@ -1421,6 +1427,7 @@ pub async fn preview_install(input: &str, dev: bool) -> Result<InstallConsent> {
             .collect(),
         agent_integrations: disclosure_integrations(&p.id, &p.fetched.manifest.agent_integrations),
         inherited_env_tools: inherited_env_tools(&p.id, &p.fetched.manifest.agent_integrations),
+        agent_notes: agent_notes(&p.id, &p.fetched.manifest.agent_integrations),
         sandbox_report_dir: crate::hooks::HOOK_STATUS_BASE_IN_CONTAINER.to_string(),
         fingerprint: p.fingerprint,
     };
@@ -1510,6 +1517,20 @@ struct Prepared {
     needs_consent: bool,
     installed_matches_source: bool,
     stays_active_if_declined: bool,
+}
+
+fn agent_notes(
+    plugin_id: &str,
+    integrations: &[AgentIntegrationContribution],
+) -> BTreeMap<String, Vec<String>> {
+    integrations
+        .iter()
+        .map(|entry| {
+            let notes = super::agent_integration::web_consent_notes(plugin_id, entry);
+            (entry.tool.clone(), notes)
+        })
+        .filter(|(_, notes)| !notes.is_empty())
+        .collect()
 }
 
 fn inherited_env_tools(
@@ -2098,6 +2119,7 @@ fn consent_of(p: &Prepared, changelog: UpdateChangelog) -> UpdateConsent {
             .collect(),
         agent_integrations: disclosure_integrations(&p.id, &p.fetched.manifest.agent_integrations),
         inherited_env_tools: inherited_env_tools(&p.id, &p.fetched.manifest.agent_integrations),
+        agent_notes: agent_notes(&p.id, &p.fetched.manifest.agent_integrations),
         sandbox_report_dir: crate::hooks::HOOK_STATUS_BASE_IN_CONTAINER.to_string(),
         runtime_change: p.runtime_change.clone(),
         trust_downgrade: p.trust_downgrade,
@@ -2216,8 +2238,9 @@ pub struct ReapproveConsent {
     pub ui: Vec<UiView>,
     pub agent_integrations: Vec<AgentIntegrationContribution>,
     /// Tools whose ACP env is the bundled adapter's, kept because the takeover declares none.
-    #[serde(default)]
     pub inherited_env_tools: Vec<String>,
+    /// Declaration lines the web dashboard shows as sent, by tool.
+    pub agent_notes: BTreeMap<String, Vec<String>>,
     pub fingerprint: String,
     /// The adapter input digests this approval grants.
     pub adapter_digests: BTreeMap<String, String>,
@@ -2284,6 +2307,7 @@ fn reapproval(id: &str) -> Result<(ReapproveConsent, CapabilityGrant)> {
         ui: ui_views(&plugin.manifest.ui),
         agent_integrations: disclosure_integrations(id, &plugin.manifest.agent_integrations),
         inherited_env_tools: inherited_env_tools(id, &plugin.manifest.agent_integrations),
+        agent_notes: agent_notes(id, &plugin.manifest.agent_integrations),
         fingerprint: format!("{policy}|{files}"),
         adapter_digests: grant.adapter_digests.clone(),
         changed_files,
@@ -5456,6 +5480,10 @@ primitive_schema_version = 3
                 .iter()
                 .any(|line| line.contains("(kept from the bundled adapter)"));
             assert_eq!(kept, labelled, "{lines:?}");
+            assert_eq!(
+                agent_notes("aoe.x", entries)["claude"],
+                ["Replaces bundled Claude Code support"]
+            );
         }
     }
 

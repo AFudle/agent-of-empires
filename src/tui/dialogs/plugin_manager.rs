@@ -2481,6 +2481,7 @@ mod mouse_tests {
                         ui: vec![],
                         build_steps: vec![],
                         inherited_env_tools: Vec::new(),
+                        agent_notes: Default::default(),
                         agent_integrations: vec![],
                         sandbox_report_dir: crate::hooks::HOOK_STATUS_BASE_IN_CONTAINER.into(),
                         runtime_change: None,
@@ -2534,6 +2535,7 @@ mod mouse_tests {
                 ui: Vec::new(),
                 build_steps: Vec::new(),
                 inherited_env_tools: Vec::new(),
+                agent_notes: Default::default(),
                 agent_integrations: vec![
                     aoe_plugin_api::agent_integration::AgentIntegrationContribution {
                         tool: "session-helper".into(),
@@ -2562,6 +2564,7 @@ mod mouse_tests {
             capabilities: Vec::new(),
             ui: Vec::new(),
             inherited_env_tools: Vec::new(),
+            agent_notes: Default::default(),
             agent_integrations: vec![
                 aoe_plugin_api::agent_integration::AgentIntegrationContribution {
                     tool: "session-helper".into(),

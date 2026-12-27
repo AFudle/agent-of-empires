@@ -33,6 +33,7 @@ const install: PluginInstallConsent = {
   ui: [{ slot: "page", id: "board", terminal: "bin/board --all" }],
   agent_integrations: [integration],
   inherited_env_tools: [integration.tool],
+  agent_notes: { [integration.tool]: ["Replaces bundled Acme support"] },
   build_steps: [],
   sandbox_report_dir: "/tmp/aoe-hooks",
   fingerprint: "abc",
@@ -48,6 +49,7 @@ const update: PluginUpdateConsent = {
   ui: [{ slot: "page", id: "board", terminal: "bin/board --all" }],
   agent_integrations: [integration],
   inherited_env_tools: [integration.tool],
+  agent_notes: { [integration.tool]: ["Replaces bundled Acme support"] },
   build_steps: [],
   sandbox_report_dir: "/tmp/aoe-hooks",
   runtime_change: null,
@@ -83,6 +85,7 @@ describe("plugin agent consent", () => {
     expect(text).toContain("acme\\u{202e}helper: agent --run");
     expect(text).toContain("sandbox environment: ACME_HOME=/state\\u{1b}[2J");
     expect(text).toContain("detection: native_only");
+    expect(text).toContain("Replaces bundled Acme support");
     expect(text).toContain("ACP env forwarded (kept from the bundled adapter): ACME_KEY");
     expect(text).toContain("profile: todos");
     expect(text).toContain("profile mcp prefixes: mcp__acme__");

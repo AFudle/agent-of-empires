@@ -5193,7 +5193,17 @@ async fn list_sessions_judges_custom_agent_capability_by_the_agent_name() {
     let _home = crate::session::test_support::isolate_app_dir_at(tmp_home.path());
     // A plugin agent sharing the name of one of the user's wrappers.
     crate::session::test_support::install_acp_agent_plugin("aoe.zzacct", "zzacct");
+    crate::session::test_support::install_acp_agent_plugin("aoe.zzwrap", "zzwrap");
     crate::session::config::update_config(|c| {
+        c.session
+            .agent_detect_as
+            .insert("zzwrap".into(), "claude".into());
+        c.session
+            .agent_execution_as
+            .insert("zzwrap".into(), "claude".into());
+        c.session
+            .agent_config_dir
+            .insert("zzwrap".into(), "~/.claude-zz".into());
         c.session
             .agent_acp_cmd
             .insert("zzacct".into(), "/state/zz-acp.sh".into());
@@ -5245,6 +5255,12 @@ async fn list_sessions_judges_custom_agent_capability_by_the_agent_name() {
         boxed_wrapper,
         boxed_builtin,
         mk("plugin-named-wrapper", Some("zzacct")),
+        {
+            let mut wrapper = mk("plugin-named-terminal", None);
+            wrapper.tool = "zzwrap".into();
+            wrapper.view = crate::session::View::Terminal;
+            wrapper
+        },
     ]);
 
     let response = list_sessions(
@@ -5274,8 +5290,11 @@ async fn list_sessions_judges_custom_agent_capability_by_the_agent_name() {
             ("claude-wrapper-sandboxed", true, false),
             ("claude-builtin-sandboxed", true, false),
             ("plugin-named-wrapper", true, true),
+            ("plugin-named-terminal", true, false),
         ]
     );
+    // Its view switch keeps the conversation, as the TUI says.
+    assert!(envelope.sessions.last().unwrap().keeps_context);
 }
 
 #[tokio::test]

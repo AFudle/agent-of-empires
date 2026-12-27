@@ -285,28 +285,21 @@ fn confirm(question: &str) -> Result<bool> {
     Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
 
+/// The declarations as the TUI prompt lists them.
 fn agent_lines(
     id: &str,
-    integration: &aoe_plugin_api::agent_integration::AgentIntegrationContribution,
+    integrations: &[aoe_plugin_api::agent_integration::AgentIntegrationContribution],
     inherited_env_tools: &[String],
 ) -> Vec<String> {
-    use crate::plugin::agent_integration::{
-        disclosed_acp_consent_lines, host_terminal_consent_line, launch_env_line,
-    };
-    let mut lines = vec![format!(
-        "  agent command (runs as your user, unsandboxed): {}: {}",
-        integration.tool,
-        integration
-            .command
-            .as_deref()
-            .unwrap_or("No launch command declared"),
-    )];
-    lines.extend(host_terminal_consent_line(id, integration));
-    lines.extend(integration.launch.as_ref().and_then(launch_env_line));
-    lines.extend(disclosed_acp_consent_lines(
-        integration,
-        inherited_env_tools,
-    ));
+    use crate::plugin::agent_integration::disclosed_consent_lines;
+    let mut lines = Vec::new();
+    if !integrations.is_empty() {
+        lines.push("  agent declarations (commands run as your user, unsandboxed):".to_owned());
+    }
+    for integration in integrations {
+        let declared = disclosed_consent_lines(id, integration, inherited_env_tools);
+        lines.extend(declared.into_iter().map(|line| format!("    {line}")));
+    }
     lines
 }
 
@@ -334,10 +327,8 @@ fn disclose(
     for command in build_steps {
         println!("  build (runs now as your user, unsandboxed): {command}");
     }
-    for integration in integrations {
-        for line in agent_lines(id, integration, inherited_env_tools) {
-            println!("{line}");
-        }
+    for line in agent_lines(id, integrations, inherited_env_tools) {
+        println!("{line}");
     }
     println!("Only install plugins you trust. Workers and build steps are not contained by capability checks or OS sandboxing.");
 }
@@ -608,8 +599,12 @@ mod tests {
             },
         }))
         .unwrap();
-        let shown = agent_lines("aoe.x", &integration, &["claude".into()]).join("\n");
+        let shown = agent_lines("aoe.x", &[integration], &["claude".into()]).join("\n");
         assert!(shown.contains("Provides ACP agent claude"), "{shown}");
+        assert!(
+            shown.contains("Replaces bundled Claude Code support"),
+            "{shown}"
+        );
         assert!(
             shown.contains(
                 "ACP env forwarded (kept from the bundled adapter): KEY_ONLY_THE_DAEMON_KNOWS"

@@ -105,6 +105,7 @@ export function agentIntegrationDetails(
   agent: PluginAgentIntegration,
   sandboxReportDir: string,
   envInherited = false,
+  notes: string[] = [],
 ): string[] {
   const details: string[] = [];
   const launch = agent.launch;
@@ -262,5 +263,5 @@ export function agentIntegrationDetails(
       `ACP failure policy: ${acp.failure_policy === "refuse" ? "refuse the session" : "start on the neutral boot"}`,
     );
   }
-  return details.map(displayAgentText);
+  return [...details, ...notes].map(displayAgentText);
 }

@@ -206,10 +206,10 @@ pub(crate) async fn project_sessions(
             .unwrap_or(&inst.tool);
         let needs_identity = inst.tool != "claude"
             && matches!(resp.acp_agent.as_deref(), Some("claude" | "claude-code"));
-        // A plugin row of the same name makes a custom agent capable, but its fork
-        // still follows the user's own config.
-        let may_fork_custom = inst.is_structured() && !inst.is_sandboxed() && !resp.acp_can_fork;
-        if !resp.acp_capable || needs_identity || may_fork_custom {
+        // A plugin row can make a custom agent capable, but its fork and context still
+        // follow the user's own config.
+        let follows_config = crate::session::fork::fork_follows_config(agent_key);
+        if !resp.acp_capable || needs_identity || follows_config {
             let cfg = session_cfg_cache.resolve(
                 &inst.source_profile,
                 &inst.repo_config_path().to_string_lossy(),
@@ -217,8 +217,11 @@ pub(crate) async fn project_sessions(
             if !resp.acp_capable {
                 resp.acp_capable = custom_agent_acp_capable(&acp_registry, cfg, agent_key);
             }
-            resp.acp_can_fork |= may_fork_custom
-                && crate::session::fork::custom_structured_fork_capable(agent_key, None, cfg);
+            if follows_config {
+                resp.acp_can_fork = inst.is_structured()
+                    && !inst.is_sandboxed()
+                    && crate::session::fork::structured_fork_capable_with(agent_key, None, cfg);
+            }
             resp.keeps_context =
                 inst.acp_transcript_cli_resumable_with(&inst.effective_acp_agent_with(|| cfg), cfg);
         }

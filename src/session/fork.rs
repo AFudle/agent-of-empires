@@ -185,7 +185,7 @@ pub(crate) fn builtin_acp_registry() -> &'static crate::acp::AgentRegistry {
 
 /// True when `tool`/`agent_name` can run the structured ACP `session/fork` handshake: it maps to a
 /// built-in ACP adapter AND that adapter is verified to implement ACP `session/fork`. A custom
-/// agent needs its config, so [`custom_structured_fork_capable`] answers for it.
+/// agent needs its config, so [`structured_fork_capable_with`] answers for it.
 ///
 /// The strategy is read from the native identity, not the listing, so a plugin
 /// taking the agent over does not hide the retained native adapter's fork.
@@ -208,22 +208,35 @@ pub fn structured_fork_capable(tool: &str, agent_name: Option<&str>) -> bool {
             })
 }
 
-/// True when a custom agent's own `agent_acp_cmd` can run `session/fork`: the
-/// wrapper declares the `agent_execution_as` and `agent_config_dir` contract for
-/// a native agent whose adapter forks. `agent_detect_as` proves nothing about
-/// what the command runs, and a built-in name never launches its
-/// `agent_acp_cmd`, so neither qualifies.
-pub fn custom_structured_fork_capable(
+/// True when the launch of `agent` follows the user's config rather than a built-in adapter:
+/// it has none, or a plugin took it over, which lets the user's `agent_acp_cmd` run instead.
+pub fn fork_follows_config(agent: &str) -> bool {
+    match builtin_acp_registry().resolved(agent) {
+        Some(row) => row
+            .paired_tool
+            .as_deref()
+            .is_some_and(crate::plugin::agent_integration::acp_taken_over),
+        None => true,
+    }
+}
+
+/// [`structured_fork_capable`] under `session`. The user's own `agent_acp_cmd` forks only when
+/// it declares the `agent_execution_as` and `agent_config_dir` contract for a native agent
+/// whose adapter forks. `agent_detect_as` proves nothing about what the command runs.
+pub fn structured_fork_capable_with(
     tool: &str,
     agent_name: Option<&str>,
     session: &crate::session::config::SessionConfig,
 ) -> bool {
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
-    builtin_acp_registry().get(resolved).is_none()
-        && session
-            .agent_acp_cmd
-            .get(resolved)
-            .is_some_and(|cmd| crate::acp::AgentSpec::from_acp_cmd(resolved, cmd).is_ok())
+    let builtin = builtin_acp_registry().get(resolved).is_some();
+    if builtin && !(fork_follows_config(resolved) && session.agent_acp_cmd.contains_key(resolved)) {
+        return structured_fork_capable(tool, agent_name);
+    }
+    session
+        .agent_acp_cmd
+        .get(resolved)
+        .is_some_and(|cmd| crate::acp::AgentSpec::from_acp_cmd(resolved, cmd).is_ok())
         && session
             .agent_config_dir
             .get(resolved)
@@ -245,29 +258,41 @@ pub fn structured_fork_profile_compatible(
     parent_profile: &str,
     profile: &str,
 ) -> bool {
-    structured_fork_capable(tool, agent_name)
+    let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
+    let own_command = || {
+        [parent_profile, profile].iter().any(|profile| {
+            crate::session::config::profile_config::resolve_config_or_warn(profile)
+                .session
+                .agent_acp_cmd
+                .contains_key(resolved)
+        })
+    };
+    (structured_fork_capable(tool, agent_name) && !(fork_follows_config(resolved) && own_command()))
         || crate::session::config::effective_profile(parent_profile)
             == crate::session::config::effective_profile(profile)
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
-/// `project_path`, reading config only when the agent is not a built-in.
+/// `project_path`, reading config only when the launch can follow it.
 pub fn structured_fork_capable_in(
     profile: &str,
     project_path: &std::path::Path,
     tool: &str,
     agent_name: Option<&str>,
 ) -> bool {
-    structured_fork_capable(tool, agent_name)
-        || custom_structured_fork_capable(
-            tool,
-            agent_name,
-            &crate::session::config::repo_config::resolve_config_with_repo_or_warn(
-                profile,
-                project_path,
-            )
-            .session,
+    let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
+    if !fork_follows_config(resolved) {
+        return structured_fork_capable(tool, agent_name);
+    }
+    structured_fork_capable_with(
+        tool,
+        agent_name,
+        &crate::session::config::repo_config::resolve_config_with_repo_or_warn(
+            profile,
+            project_path,
         )
+        .session,
+    )
 }
 
 /// Whether a canonical native agent supports terminal forking. An agent that
@@ -604,6 +629,25 @@ mod tests {
         .unwrap();
         let path = std::path::Path::new("/nonexistent");
         assert!(structured_fork_capable_in("default", path, "zzacct", None));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_takeover_offers_no_fork_for_the_users_undeclared_command() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
+        let path = std::path::Path::new("/nonexistent");
+        let forks = || structured_fork_capable_in("default", path, "claude", None);
+        assert!(forks());
+        crate::session::config::update_config(|config| {
+            config
+                .session
+                .agent_acp_cmd
+                .insert("claude".into(), "my-claude --acp".into());
+        })
+        .unwrap();
+        assert!(!forks());
     }
 
     /// An OMP fork reads the parent's transcript on the host, so a sandboxed

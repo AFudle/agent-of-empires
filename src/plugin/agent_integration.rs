@@ -1043,6 +1043,20 @@ pub(super) fn display_arg(arg: &str) -> String {
 }
 
 /// Whether `integration` of `plugin_id` replaces the bundled support for its tool.
+/// Whether a plugin's ACP row has replaced the built-in one of `tool`.
+pub(crate) fn acp_taken_over(tool: &str) -> bool {
+    let registry = super::registry();
+    let taken = registry.active().chain(registry.edited()).any(|plugin| {
+        plugin.manifest.agent_integrations.iter().any(|entry| {
+            entry.tool == tool
+                && entry.acp.is_some()
+                && takes_over(plugin.id(), entry)
+                && acp_declaration_applies(plugin, entry)
+        })
+    });
+    taken
+}
+
 pub(crate) fn takes_over(plugin_id: &str, integration: &AgentIntegrationContribution) -> bool {
     (claims_bundled(integration) || claims_bundled_acp(integration))
         && aoe_plugin_api::PluginId::new(plugin_id).is_ok_and(|id| id.is_reserved_namespace())
@@ -1355,6 +1369,149 @@ pub fn host_terminal_consent_line(
     })
 }
 
+fn takeover_lines(plugin_id: &str, integration: &AgentIntegrationContribution) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.extend(host_terminal_consent_line(plugin_id, integration));
+    if let Some(bundled) = super::bundled_agents::definition(&integration.tool)
+        .filter(|_| takes_over(plugin_id, integration))
+    {
+        lines.push(format!(
+            "  Replaces bundled {} support",
+            display_command(bundled.display_name)
+        ));
+    }
+    lines
+}
+
+fn marker_lines(launch: &aoe_plugin_api::agent_integration::AgentLaunchDeclaration) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !launch.ready_markers.is_empty() {
+        lines.push(format!(
+            "  ready markers: {}",
+            launch
+                .ready_markers
+                .iter()
+                .map(|value| display_command(value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !launch.blocked_markers.is_empty() {
+        lines.push(format!(
+            "  blocked markers: {}",
+            launch
+                .blocked_markers
+                .iter()
+                .map(|value| display_command(value))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    lines
+}
+
+/// The files a declaration makes AoE write in the user's home.
+fn write_lines(integration: &AgentIntegrationContribution) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(hooks) = &integration.hooks {
+        let relocated = hooks.config_dir_env_var.as_ref().and_then(|var| {
+            let file = std::path::Path::new(&hooks.settings_rel_path).file_name()?;
+            Some(format!(
+                " or ${}/{}",
+                display_command(var),
+                display_command(&file.to_string_lossy())
+            ))
+        });
+        lines.push(format!(
+            "  hooks: writes AoE agent hooks into ~/{}{}",
+            display_command(&hooks.settings_rel_path),
+            relocated.unwrap_or_default()
+        ));
+        for event in &hooks.events {
+            let mut parts = Vec::new();
+            if let Some(matcher) = &event.matcher {
+                parts.push(format!("matcher {}", display_command(matcher)));
+            }
+            if let Some(status) = event.status {
+                parts.push(format!("writes {status:?}"));
+            }
+            if let Some(field) = event.identity_field {
+                parts.push(format!("publishes {field:?}"));
+            }
+            if !event.waiting_tools.is_empty() {
+                parts.push(format!(
+                    "waiting on {}",
+                    event
+                        .waiting_tools
+                        .iter()
+                        .map(|tool| display_command(tool))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            lines.push(format!(
+                "    {}: {}",
+                display_command(&event.event),
+                parts.join("; ")
+            ));
+        }
+    }
+    if let Some(trust) = &integration.trust {
+        let relocated = trust
+            .config_dir_env_var
+            .as_ref()
+            .map(|var| {
+                format!(
+                    " or ${}/{}",
+                    display_command(var),
+                    display_command(&trust.file)
+                )
+            })
+            .unwrap_or_default();
+        let write = match aoe_plugin_api::agent_integration::parse_trust_pointer(&trust.pointer) {
+            Some(aoe_plugin_api::agent_integration::TrustPointer::Append(list)) => format!(
+                "appends the project path to /{} in",
+                display_command(&list.join("/"))
+            ),
+            _ => format!(
+                "writes {} = {} into",
+                display_command(&trust.pointer),
+                match &trust.value {
+                    AgentTrustValue::Bool(value) => value.to_string(),
+                    AgentTrustValue::String(value) => format!("{:?}", display_command(value)),
+                }
+            ),
+        };
+        lines.push(format!(
+            "  trust: {write} ~/{}{} (sandbox: {:?}); kept on uninstall",
+            display_command(&trust.file),
+            relocated,
+            trust.sandbox
+        ));
+    }
+    lines
+}
+
+/// The [`consent_lines`] the web dashboard does not format itself. The daemon sends them, since
+/// some depend on what it bundles.
+pub fn web_consent_notes(
+    plugin_id: &str,
+    integration: &AgentIntegrationContribution,
+) -> Vec<String> {
+    let mut lines: Vec<String> = integration
+        .display_name
+        .iter()
+        .map(|name| format!("  display name: {}", display_command(name)))
+        .collect();
+    lines.extend(takeover_lines(plugin_id, integration));
+    lines.extend(integration.launch.iter().flat_map(marker_lines));
+    lines.extend(write_lines(integration));
+    lines
+        .into_iter()
+        .map(|line| line.trim().to_owned())
+        .collect()
+}
+
 /// Display every declaration without interpreting its contents as terminal control sequences.
 pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution) -> Vec<String> {
     integration_consent_lines(plugin_id, integration, None)
@@ -1379,15 +1536,7 @@ fn integration_consent_lines(
         lines.push(format!("  display name: {}", display_command(name)));
     }
     let takes_over = takes_over(plugin_id, integration);
-    lines.extend(host_terminal_consent_line(plugin_id, integration));
-    if let Some(bundled) =
-        super::bundled_agents::definition(&integration.tool).filter(|_| takes_over)
-    {
-        lines.push(format!(
-            "  Replaces bundled {} support",
-            display_command(bundled.display_name)
-        ));
-    }
+    lines.extend(takeover_lines(plugin_id, integration));
     if let Some(launch) = &integration.launch {
         let mut flags = Vec::new();
         for (name, flag) in [
@@ -1420,28 +1569,7 @@ fn integration_consent_lines(
         if let Some(delay) = launch.send_keys_enter_delay_ms {
             lines.push(format!("  enter delay: {delay} ms"));
         }
-        if !launch.ready_markers.is_empty() {
-            lines.push(format!(
-                "  ready markers: {}",
-                launch
-                    .ready_markers
-                    .iter()
-                    .map(|value| display_command(value))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        if !launch.blocked_markers.is_empty() {
-            lines.push(format!(
-                "  blocked markers: {}",
-                launch
-                    .blocked_markers
-                    .iter()
-                    .map(|value| display_command(value))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
+        lines.extend(marker_lines(launch));
         if !launch.aliases.is_empty() {
             lines.push(format!(
                 "  aliases: {}",
@@ -1589,82 +1717,7 @@ fn integration_consent_lines(
     if let Some(profile) = &integration.profile {
         lines.extend(profile_consent_lines(profile));
     }
-    if let Some(hooks) = &integration.hooks {
-        let relocated = hooks.config_dir_env_var.as_ref().and_then(|var| {
-            let file = std::path::Path::new(&hooks.settings_rel_path).file_name()?;
-            Some(format!(
-                " or ${}/{}",
-                display_command(var),
-                display_command(&file.to_string_lossy())
-            ))
-        });
-        lines.push(format!(
-            "  hooks: writes AoE agent hooks into ~/{}{}",
-            display_command(&hooks.settings_rel_path),
-            relocated.unwrap_or_default()
-        ));
-        for event in &hooks.events {
-            let mut parts = Vec::new();
-            if let Some(matcher) = &event.matcher {
-                parts.push(format!("matcher {}", display_command(matcher)));
-            }
-            if let Some(status) = event.status {
-                parts.push(format!("writes {status:?}"));
-            }
-            if let Some(field) = event.identity_field {
-                parts.push(format!("publishes {field:?}"));
-            }
-            if !event.waiting_tools.is_empty() {
-                parts.push(format!(
-                    "waiting on {}",
-                    event
-                        .waiting_tools
-                        .iter()
-                        .map(|tool| display_command(tool))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
-            lines.push(format!(
-                "    {}: {}",
-                display_command(&event.event),
-                parts.join("; ")
-            ));
-        }
-    }
-    if let Some(trust) = &integration.trust {
-        let relocated = trust
-            .config_dir_env_var
-            .as_ref()
-            .map(|var| {
-                format!(
-                    " or ${}/{}",
-                    display_command(var),
-                    display_command(&trust.file)
-                )
-            })
-            .unwrap_or_default();
-        let write = match aoe_plugin_api::agent_integration::parse_trust_pointer(&trust.pointer) {
-            Some(aoe_plugin_api::agent_integration::TrustPointer::Append(list)) => format!(
-                "appends the project path to /{} in",
-                display_command(&list.join("/"))
-            ),
-            _ => format!(
-                "writes {} = {} into",
-                display_command(&trust.pointer),
-                match &trust.value {
-                    AgentTrustValue::Bool(value) => value.to_string(),
-                    AgentTrustValue::String(value) => format!("{:?}", display_command(value)),
-                }
-            ),
-        };
-        lines.push(format!(
-            "  trust: {write} ~/{}{} (sandbox: {:?}); kept on uninstall",
-            display_command(&trust.file),
-            relocated,
-            trust.sandbox
-        ));
-    }
+    lines.extend(write_lines(integration));
     let applied_mounts = if applies_sandbox_mounts(plugin_id, integration) {
         &integration.sandbox_mounts[..]
     } else {
@@ -1738,19 +1791,6 @@ pub fn disclosed_consent_lines(
     let mut declared = integration.clone();
     let sent = take_inherited_env(&mut declared, inherited_tools);
     integration_consent_lines(plugin_id, &declared, sent)
-}
-
-/// The ACP part of [`disclosed_consent_lines`], for the CLI prompt.
-pub fn disclosed_acp_consent_lines(
-    integration: &AgentIntegrationContribution,
-    inherited_tools: &[String],
-) -> Vec<String> {
-    let mut declared = integration.clone();
-    let sent = take_inherited_env(&mut declared, inherited_tools);
-    declared
-        .acp
-        .map(|acp| acp_consent_lines(&acp, sent))
-        .unwrap_or_default()
 }
 
 /// Moves an inherited entry's env out, leaving the undeclared one [`acp_consent_lines`] labels.
