@@ -223,6 +223,23 @@ fn bundled_name<'a>(registry: &'a crate::acp::AgentRegistry, name: &'a str) -> &
         .unwrap_or(name)
 }
 
+/// The name whose config entries a spawn of this session reads: a tool redirected to another
+/// name of its own row launches under that name.
+fn spawn_name(
+    registry: &crate::acp::AgentRegistry,
+    session: &crate::session::config::SessionConfig,
+    tool: &str,
+    agent_name: Option<&str>,
+) -> String {
+    if let Some(name) = agent_name.filter(|s| !s.is_empty()) {
+        return name.to_string();
+    }
+    let row = |name: &str| registry.resolved(name).map(|row| &row.id);
+    crate::acp::agent_registry::pick_own_acp_agent_name(registry, session, tool, None)
+        .filter(|picked| row(picked) == row(tool))
+        .unwrap_or_else(|| tool.to_string())
+}
+
 /// [`structured_fork_capable`] under `session`, launched from the merged `registry`. A built-in
 /// name with no built-in row there was taken over, so it follows the config. A taken-over agent without an `agent_acp_cmd`
 /// answers for its `agent_detect_as` base. The user's own `agent_acp_cmd` forks only when
@@ -234,7 +251,8 @@ pub fn structured_fork_capable_with(
     agent_name: Option<&str>,
     session: &crate::session::config::SessionConfig,
 ) -> bool {
-    let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
+    let name = spawn_name(registry, session, tool, agent_name);
+    let resolved = name.as_str();
     let native = bundled_name(registry, resolved);
     let own_cmd = session.agent_acp_cmd.contains_key(resolved);
     // A name that only a takeover declares still runs the user's own command when there is one.
@@ -291,7 +309,10 @@ pub fn structured_fork_profile_compatible(
     let launches_row = |profile: &&str| {
         let session =
             crate::session::config::profile_config::resolve_config_or_warn(profile).session;
-        registry.launched_row(resolved, &session).map(|row| &row.id) == row
+        registry
+            .launched_row(&spawn_name(&registry, &session, tool, agent_name), &session)
+            .map(|row| &row.id)
+            == row
     };
     structured_fork_capable(bundled_name(&registry, resolved), None)
         && (registry.builtin_row(resolved).is_some()
@@ -332,13 +353,14 @@ pub fn own_command_fork_hint(
     tool: &str,
     agent_name: Option<&str>,
 ) -> Option<String> {
-    let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
     let session = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
         profile,
         project_path,
     )
     .session;
     let registry = crate::acp::AgentRegistry::with_defaults();
+    let name = spawn_name(&registry, &session, tool, agent_name);
+    let resolved = name.as_str();
     let cmd = session
         .agent_acp_cmd
         .get(resolved)
@@ -739,6 +761,9 @@ mod tests {
             "default", path, "claude", alias
         ));
         assert!(own_command_fork_hint("default", path, "claude", alias).is_some());
+        // The canonical session redirected to the alias spawns with the alias's entries.
+        assert!(!forks() && !forks_elsewhere());
+        assert!(own_command_fork_hint("default", path, "claude", None).is_some());
         crate::session::config::update_config(|config| {
             config.session.agent_acp_cmd.clear();
             config
