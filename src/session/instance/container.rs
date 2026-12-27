@@ -863,11 +863,20 @@ impl Instance {
         if let Some((id, force)) = replaced {
             checkpoint()?;
             // The hook ran without the launch locks.
-            anyhow::ensure!(
-                container.id()? == id,
-                "another launch replaced the sandbox container; try again"
-            );
-            container.remove(force)?;
+            let removed = (|| -> Result<()> {
+                anyhow::ensure!(
+                    container.id()? == id,
+                    "This Session's sandbox changed while it was starting, so the start was stopped. Start the Session again."
+                );
+                Ok(container.remove(force)?)
+            })();
+            // A container that is already gone needs no removal. Asked with `exists`, because
+            // Apple Container's `inspect` can succeed for a missing one.
+            if let Err(error) = removed {
+                if container.exists()? {
+                    return Err(error);
+                }
+            }
         }
         // No earlier container is left to mount a trust record this launch cannot clear.
         container_config::discard_staged_declared_trust(
@@ -3242,6 +3251,46 @@ esac
             let removed = calls.lines().any(|call| call.starts_with("rm "));
             assert!(!removed, "{labels}: {calls}");
         }
+    }
+
+    /// The container to replace was removed by hand meanwhile: the start creates a new one.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_replaced_container_already_gone_is_not_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::session::test_support::isolate_app_dir_at(temp.path());
+        let bin = temp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        // Built for another tool, and gone once its ID has been read.
+        let script = r#"#!/bin/sh
+cd "${0%/*}"
+echo "$*" >> calls
+case "$*" in
+    "image "*) ;;
+    "container inspect "*) [ ! -e gone ] || { echo "Error: No such container" >&2; exit 1; }
+        case "$*" in
+            *.Id*) : > gone; echo old ;;
+            *agent-tool*) echo claude ;;
+            *State.Running*) echo false ;;
+        esac ;;
+    *) exit 1 ;;
+esac
+"#;
+        let docker = bin.join("docker");
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = crate::session::test_support::path_prepended(&bin);
+        let mut instance = sandboxed_instance("opencode");
+        instance.project_path = temp.path().to_string_lossy().into_owned();
+        super::test_helpers::admit_sandbox_fixture(&instance);
+
+        let error = instance.get_container_for_instance().err().unwrap();
+        let calls = std::fs::read_to_string(bin.join("calls")).unwrap();
+        let created = calls.lines().any(|call| call.starts_with("run "));
+        assert!(created, "{error:#}\n{calls}");
     }
 
     /// #4205: an archive or trash that completes while the `before_start` hook runs stops the
