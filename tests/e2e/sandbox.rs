@@ -652,7 +652,49 @@ fn declared_image_layers_build_on_each_runtime() {
         };
         run(&["rm", &container]);
         let untagged = run(&["image", "inspect", "--format", "{{.Id}}", &committed]);
-        for base in [base, untagged] {
+        // One with an ONBUILD step, and one built from it, where that step already ran.
+        let unique = uuid::Uuid::new_v4();
+        let [onbuild, inherited] = ["onbuild", "inherited"].map(|kind| ImageCleanup {
+            binary,
+            image: format!("localhost/aoe-e2e-{kind}:{unique}"),
+        });
+        // Only Docker's format keeps the step, and only Podman has another.
+        let format: &[&str] = match name {
+            ContainerRuntimeName::Podman => &["--format", "docker"],
+            _ => &[],
+        };
+        let container = run(&["create", &base, "true"]);
+        let step = [
+            "--change",
+            "ONBUILD ENV STEP=ran",
+            &container,
+            &onbuild.image,
+        ];
+        run(&[&["commit"], format, &step].concat());
+        run(&["rm", &container]);
+        let context = tempfile::tempdir().unwrap();
+        let from = format!("FROM {}\n", onbuild.image);
+        std::fs::write(context.path().join("Dockerfile"), from).unwrap();
+        {
+            let _builder = (binary == "docker")
+                .then(|| EnvOverride::set("BUILDX_BUILDER", run(&["context", "show"])));
+            let context = context.path().to_str().unwrap();
+            run(&["build", "-t", &inherited.image, context]);
+        }
+        let layers = [AgentSandboxLayer {
+            run: vec![vec!["true".into()]],
+            env: Default::default(),
+        }];
+        let refused = runtime
+            .ensure_layered_image(&onbuild.image, &layers, &cancel, &|_| {})
+            .unwrap();
+        assert_eq!(refused.image, onbuild.image, "{binary}");
+        assert_eq!(
+            refused.error,
+            Some(aoe_daemon_client::SandboxImageError::BuildFailed),
+            "{binary}"
+        );
+        for base in [base, untagged, inherited.image.clone()] {
             let base_id = run(&["image", "inspect", "--format", "{{.Id}}", &base]);
             let hex = base_id.trim_start_matches("sha256:");
             let pin = ImageCleanup {
