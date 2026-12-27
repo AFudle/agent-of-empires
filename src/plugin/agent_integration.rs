@@ -3518,7 +3518,7 @@ provider_versions = [">=1.0.0"]
                 } else {
                     wins
                 };
-                assert_eq!(status == Status::Running, expected, "{tool}: {case}");
+                assert_eq!(status == Some(Status::Running), expected, "{tool}: {case}");
                 let undispatched = crate::tmux::detect_status_from_content_in("", screen, tool);
                 let expected_undispatched = if tool == "omp" {
                     enabled && pane_rules

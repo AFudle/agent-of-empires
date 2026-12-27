@@ -91,17 +91,18 @@ impl HookObservation {
 /// prove a plugin launched the pane, so a declaration never outranks core here; see
 /// [`detect_status_from_content_for`].
 pub fn detect_status_from_content_in(profile: &str, content: &str, tool: &str) -> Status {
-    detect_status_owned(profile, content, tool, None)
+    detect_status_owned(profile, content, tool, None).unwrap_or(Status::Idle)
 }
 
 /// As [`detect_status_from_content_in`] for `instance`'s pane: the pane rules of the plugin
-/// that launched it outrank core's detector while that declaration stands (ADR 0008).
+/// that launched it outrank core's detector while that declaration stands (ADR 0008). `None`
+/// when a rule keeps the last status.
 pub fn detect_status_from_content_for(
     instance: &Instance,
     profile: &str,
     content: &str,
     tool: &str,
-) -> Status {
+) -> Option<Status> {
     detect_status_owned(profile, content, tool, declared_owner(instance, tool))
 }
 
@@ -116,34 +117,35 @@ fn declared_owner<'i>(instance: &'i Instance, agent: &str) -> Option<&'i str> {
         .map(|owner| owner.plugin.as_str())
 }
 
-fn detect_status_owned(profile: &str, content: &str, tool: &str, owner: Option<&str>) -> Status {
+fn detect_status_owned(
+    profile: &str,
+    content: &str,
+    tool: &str,
+    owner: Option<&str>,
+) -> Option<Status> {
     // capture-pane runs with -e, so colors would split plain substring matches.
     let clean = strip_ansi(content);
     if let Some(status) = super::status_rules::detect(profile, tool, &clean) {
-        return status;
+        return Some(status);
     }
     if let Some(plugin) = owner {
         if let Some(detection) = super::detect::declared_detection(tool, Some(plugin), &clean) {
-            return detection.status.unwrap_or(Status::Idle);
+            return detection.status;
         }
     }
     let native =
         crate::agents::get_agent(tool).or_else(|| crate::plugin::bundled_agents::definition(tool));
     if let Some(agent) = native.filter(|agent| has_builtin_pane_detector(agent)) {
-        return (agent.detect_status)(&clean);
+        return Some((agent.detect_status)(&clean));
     }
     // A plugin-declared agent, or a native-only tool whose rules a plugin supplies,
     // reads through its declared rules while no custom command of that name replaces
     // the program they describe.
     if detector_applies(profile, tool) {
         return super::detect::declared_detection(tool, None, &clean)
-            .and_then(|detection| detection.status)
-            .unwrap_or(Status::Idle);
+            .map_or(Some(Status::Idle), |detection| detection.status);
     }
-    if let Some(agent) = native {
-        return (agent.detect_status)(&clean);
-    }
-    Status::Idle
+    Some(native.map_or(Status::Idle, |agent| (agent.detect_status)(&clean)))
 }
 
 /// Whether `detect_status_from_content_in` has a detector for `tool`, rather than
@@ -4136,7 +4138,7 @@ esc to cancel                    Gemini 3.1 Pro \u{b7} low";
         ] {
             assert_eq!(
                 detect_status_from_content_for(&instance, "", pane, "antigravity"),
-                expected,
+                Some(expected),
                 "{pane}"
             );
             assert_eq!(

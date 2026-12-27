@@ -836,6 +836,7 @@ impl Instance {
                 &pane_content,
                 &pane_tool,
             )
+            .unwrap_or(self.status)
         };
         tracing::trace!(target: "session.store",
             "status '{}': detected={:?}, cmd_override={}, custom_cmd={}",
