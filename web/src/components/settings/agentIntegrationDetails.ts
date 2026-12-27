@@ -47,7 +47,10 @@ function paneConditions(node: PluginAgentPaneMatcher & Pick<PluginAgentPaneRule,
     }
   }
   if (node.hook) {
-    const age = node.hook.max_age_secs === undefined ? "" : `, at most ${node.hook.max_age_secs}s old`;
+    // A `running` write never counts past 900 seconds.
+    const { status, max_age_secs } = node.hook;
+    const maxAge = status === "running" ? Math.min(max_age_secs ?? 900, 900) : max_age_secs;
+    const age = maxAge === undefined ? "" : `, at most ${maxAge}s old`;
     lines.push(`hook says ${node.hook.status}${age}`);
   }
   return lines;

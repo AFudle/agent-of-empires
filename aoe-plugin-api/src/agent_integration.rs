@@ -1178,7 +1178,7 @@ impl AgentPaneRuleDeclaration {
 #[serde(deny_unknown_fields)]
 pub struct AgentPaneHook {
     pub status: AgentIntegrationStatus,
-    /// Past this age the write no longer counts.
+    /// Past this age the rule no longer matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_age_secs: Option<u64>,
 }

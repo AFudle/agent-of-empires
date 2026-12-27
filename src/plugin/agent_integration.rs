@@ -20,7 +20,9 @@ use aoe_plugin_api::agent_integration::{
 };
 
 use super::RwLockSafe;
-use crate::{hooks::dir_guard, session::Instance};
+use crate::{
+    hooks::dir_guard, session::Instance, tmux::status_detection::LEGACY_RUNNING_HOOK_MAX_AGE,
+};
 
 const MAX_REPORT_BYTES: usize = 64 * 1024;
 const REPORT_MAX_AGE: Duration = Duration::from_secs(15);
@@ -1395,9 +1397,14 @@ fn pane_condition_lines(node: &AgentPaneRuleDeclaration) -> Vec<String> {
     }
     if let Some(hook) = &node.hook {
         let status = format!("{:?}", hook.status).to_lowercase();
-        let age = hook
-            .max_age_secs
-            .map_or_else(String::new, |secs| format!(", at most {secs}s old"));
+        // The clamp of `RawRule::declared`.
+        let max_age = if hook.status == AgentIntegrationStatus::Running {
+            let bound = LEGACY_RUNNING_HOOK_MAX_AGE.as_secs();
+            Some(hook.max_age_secs.map_or(bound, |secs| secs.min(bound)))
+        } else {
+            hook.max_age_secs
+        };
+        let age = max_age.map_or_else(String::new, |secs| format!(", at most {secs}s old"));
         lines.push(format!("hook says {status}{age}"));
     }
     lines

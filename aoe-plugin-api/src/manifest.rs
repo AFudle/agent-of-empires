@@ -2562,6 +2562,7 @@ fn validate_agent_pane_rules(
     // (where, pattern, whether it is a regex)
     let mut patterns: Vec<(String, &str, bool)> = Vec::new();
     let mut clauses = 0;
+    let mut ids = std::collections::HashSet::new();
     for (j, rule) in pane.iter().enumerate() {
         let at = format!("{at}.pane[{j}]");
         check(
@@ -2577,6 +2578,13 @@ fn validate_agent_pane_rules(
                 pane_name_ok(id) && !AGENT_PANE_RESERVED_IDS.contains(&id)
             }),
             format!("{at}.id must be lowercase letters, digits and underscores, and not an id the host uses"),
+        );
+        // The host names an unnamed rule `declared_<index>`.
+        check(
+            rule.id
+                .as_deref()
+                .is_none_or(|id| !id.starts_with("declared_") && ids.insert(id)),
+            format!("{at}.id must be unique and must not start with declared_"),
         );
         check(
             rule.hook
@@ -2690,7 +2698,10 @@ fn validate_agent_pane_rules(
                         .size_limit(regex_size)
                         .build()
                         .is_ok(),
-                format!("{at} must be a regex of at most {AGENT_PANE_RULE_TEXT_MAX} bytes"),
+                format!(
+                    "{at} must be a regex of at most {AGENT_PANE_RULE_TEXT_MAX} bytes that compiles within {} MiB",
+                    regex_size >> 20
+                ),
             );
         } else {
             check(
@@ -4229,6 +4240,7 @@ mod tests {
             ("status = \"idle\"\nkeep_status = true\ncontains = \"a\"", "exactly one of status or keep_status"),
             ("status = \"idle\"\ncontains = \"a\"\nid = \"ready_prompt\"", "id must be"),
             ("status = \"idle\"\ncontains = \"a\"\nid = \"hook\"", "id must be"),
+            ("status = \"idle\"\ncontains = \"a\"\nid = \"x\"\n[[agent_integrations.detection.pane]]\nstatus = \"idle\"\ncontains = \"b\"\nid = \"x\"", "must be unique"),
             ("status = \"idle\"\ncontains = \"a\"\n[agent_integrations.detection.input_box]\nprompt = '(?x)> # c'", "input_box.prompt must be"),
             ("status = \"idle\"\ncontains = \"a\"\nextends = \"spinner\"", "unknown field"),
             ("status = \"idle\"\ncontains = \"a\"\nregion = \"hook\"", "region is unknown"),
