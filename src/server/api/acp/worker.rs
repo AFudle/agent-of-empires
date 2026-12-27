@@ -1264,7 +1264,7 @@ pub async fn list_acp_agents(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(query): axum::extract::Query<AcpAgentsQuery>,
 ) -> Response {
-    let mut launched = None;
+    let mut running = None;
     let session = match query.session_id {
         Some(id) => {
             if let Some(response) = cityhall_block_non_structured(&state, &id).await {
@@ -1273,7 +1273,10 @@ pub async fn list_acp_agents(
             let Some(instance) = find_instance(&state, &id).await else {
                 return session_not_found();
             };
-            launched = running_launch(&state, &id).await;
+            if let Some(launched) = running_launch(&state, &id).await {
+                let agent = pick_agent(&state, &instance, instance.agent_name.as_deref()).await;
+                running = Some((launched, agent));
+            }
             blocking_on_instance_session(&instance, |session| session).await
         }
         None => {
@@ -1291,7 +1294,7 @@ pub async fn list_acp_agents(
         &registry,
         &policy,
         &session,
-        launched.as_ref(),
+        running.as_ref(),
     ))
     .into_response()
 }
@@ -1300,7 +1303,7 @@ fn acp_agent_entries(
     registry: &crate::acp::AgentRegistry,
     policy: &crate::acp::agent_policy::AgentPolicy,
     session: &crate::session::config::SessionConfig,
-    launched: Option<&Launched>,
+    running: Option<&(Launched, String)>,
 ) -> Vec<AcpAgentInfo> {
     let mut entries: Vec<AcpAgentInfo> = registry
         .list()
@@ -1310,7 +1313,10 @@ fn acp_agent_entries(
             name: name.clone(),
             display_name: registry.display_name(name, session).to_string(),
             aliases: session_aliases(registry, session, name),
-            current: launched.map(|launched| matches!(launched, Launched::Row(id) if id == name)),
+            current: running.map(|(launched, agent)| {
+                let launches = Launched::of(registry, session, name);
+                already_runs(launched, agent, name, &launches)
+            }),
             description: spec.description.clone(),
             command: spec.command.clone(),
             lifecycle: crate::agents::registry_lifecycle(name),
@@ -1358,52 +1364,116 @@ async fn running_launch(state: &AppState, id: &str) -> Option<Launched> {
     state.acp_supervisor.pinned(id).await?.execution.launched
 }
 
-/// What a switch of `instance` to `target` launches, and the label and command of an adapter
-/// it would not find. Never stricter than the launch: a sandboxed Session's adapter is the
+/// Whether a worker launched as `running` for the Session's `agent` already runs what a
+/// switch to `name` launches.
+fn already_runs(running: &Launched, agent: &str, name: &str, launches: &Launched) -> bool {
+    running == launches && (name == agent || matches!(running, Launched::Row(id) if id == name))
+}
+
+/// Why a switch target is certain not to start.
+enum CannotStart {
+    /// Its definition or command override fails the launch.
+    Unusable(String),
+    /// The adapter `command` is not there, with why aoe can't provide it.
+    NoAdapter {
+        command: String,
+        reason: Option<String>,
+    },
+}
+
+/// What a switch of `instance` to `target` launches, and the label and refusal of a target
+/// that can't start. Never stricter than the launch: a sandboxed Session's adapter is the
 /// container's. Reads configuration, so call it off the runtime.
 fn switch_launch(
     registry: &crate::acp::AgentRegistry,
     instance: &crate::session::Instance,
     target: &str,
-) -> (Launched, Option<(String, String)>) {
+) -> (Launched, Option<(String, CannotStart)>) {
     let config = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
         &instance.source_profile,
         instance.repo_config_path(),
     );
     let launches = Launched::of(registry, &config.session, target);
-    // A spec that doesn't resolve is left for the launch to report.
-    let Ok(Some(resolved)) = registry.resolve_spec(target, &config.session) else {
-        return (launches, None);
+    let refusal = |why| {
+        let label = registry.display_name(target, &config.session).into_owned();
+        Some((label, why))
     };
-    if instance.is_sandboxed() {
-        return (launches, None);
-    }
+    let resolved = match registry.resolve_spec(target, &config.session) {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => {
+            let cause = "no agent definition resolves".to_string();
+            return (launches, refusal(CannotStart::Unusable(cause)));
+        }
+        Err(cause) => return (launches, refusal(CannotStart::Unusable(cause))),
+    };
     let mut spec = resolved.spec;
     if let Some(command) =
         crate::acp::supervisor::command_override_for_spawn(&instance.tool, &instance.command)
     {
-        if crate::acp::supervisor::apply_agent_command_override(
+        if let Err(error) = crate::acp::supervisor::apply_agent_command_override(
             target,
             resolved.from_registry,
             &command,
             &mut spec,
-        )
-        .is_err()
-        {
-            return (launches, None);
+        ) {
+            let cause = error.to_string();
+            return (launches, refusal(CannotStart::Unusable(cause)));
         }
     }
-    // A plugin takeover whose proxy fails can still boot the bundled adapter.
-    let bundled = resolved.proxy.and_then(|proxy| proxy.bundled);
-    let project = std::path::Path::new(&instance.project_path);
-    let reachable = std::iter::once(&spec).chain(&bundled).any(|spec| {
-        crate::session::builder::structured::adapter_reachable(spec, Some(project), &config)
-    });
-    let missing = (!reachable).then(|| {
-        let label = registry.display_name(target, &config.session).into_owned();
-        (label, spec.command.clone())
-    });
-    (launches, missing)
+    if instance.is_sandboxed() {
+        return (launches, None);
+    }
+    // A neutral boot can't rescue a missing adapter: it either runs the same command, or the
+    // failure is not the proxy's.
+    let project = Some(std::path::Path::new(&instance.project_path));
+    if crate::session::builder::structured::adapter_reachable(&spec, project, &config) {
+        return (launches, None);
+    }
+    let reason = crate::session::builder::structured::adapter_block_reason(&spec, project, &config);
+    let why = CannotStart::NoAdapter {
+        command: spec.command,
+        reason,
+    };
+    (launches, refusal(why))
+}
+
+fn switch_refusal(session: &str, target: &str, label: &str, why: CannotStart) -> Response {
+    let refused = format!("{label} can't start for this Session, so the Session was not switched.");
+    match why {
+        CannotStart::Unusable(cause) => {
+            tracing::warn!(
+                target: "acp.switch",
+                session = %session,
+                to = %target,
+                %cause,
+                "refusing agent switch: the target can't be launched"
+            );
+            crate::server::api::api_error_with_code_header(
+                crate::daemon::ApiErrorCode::AgentUnavailable,
+                format!(
+                    "{refused} Its command or plugin can't be used as it is. Check the setup \
+                     steps for {label} and try again, or pick another Agent."
+                ),
+            )
+        }
+        CannotStart::NoAdapter { command, reason } => {
+            tracing::warn!(
+                target: "acp.switch",
+                session = %session,
+                to = %target,
+                %command,
+                "refusing agent switch: no adapter to launch"
+            );
+            let message = match reason {
+                Some(reason) => format!("{refused} {}.", reason.trim_end_matches('.')),
+                None => format!(
+                    "{refused} The command that starts it was not found. Check the setup steps \
+                     for {label} and try again, or pick another Agent."
+                ),
+            };
+            super::super::api_error(StatusCode::BAD_REQUEST, "acp_adapter_missing", message)
+        }
+    }
 }
 
 /// Validate a switch target before the current worker is torn down, returning
@@ -1437,14 +1507,10 @@ async fn check_switch_target(
     }
     let from_agent = pick_agent(state, instance, instance.agent_name.as_deref()).await;
     // A live worker may run something other than what its stored name launches now.
-    let running = if from_agent == target {
-        running_launch(state, &instance.id).await
-    } else {
-        None
-    };
+    let running = running_launch(state, &instance.id).await;
     let registry = state.acp_supervisor.registry_snapshot().await;
     let (probe, name) = (instance.clone(), target.to_string());
-    let (launches, missing) =
+    let (launches, cannot_start) =
         tokio::task::spawn_blocking(move || switch_launch(&registry, &probe, &name))
             .await
             .map_err(|error| {
@@ -1454,29 +1520,18 @@ async fn check_switch_target(
                 )
                     .into_response()
             })?;
-    if from_agent == target && running.is_none_or(|running| running == launches) {
+    let already = running.map_or(from_agent == target, |running| {
+        already_runs(&running, &from_agent, target, &launches)
+    });
+    if already {
         return Err((
             StatusCode::BAD_REQUEST,
             format!("session is already using {target}"),
         )
             .into_response());
     }
-    if let Some((label, command)) = missing {
-        tracing::warn!(
-            target: "acp.switch",
-            session = %instance.id,
-            to = %target,
-            %command,
-            "refusing agent switch: no adapter to launch"
-        );
-        return Err(super::super::api_error(
-            StatusCode::BAD_REQUEST,
-            "acp_adapter_missing",
-            format!(
-                "{label} can't start for this Session, so the Session was not switched. \
-                 Check that {label} is installed, then try again, or pick another Agent."
-            ),
-        ));
+    if let Some((label, why)) = cannot_start {
+        return Err(switch_refusal(&instance.id, target, &label, why));
     }
     Ok(from_agent)
 }
@@ -2056,6 +2111,21 @@ mod tests {
         for name in ["zeta", "zeta-acp"] {
             session.agent_acp_cmd = [(name.to_string(), "my-zeta acp".to_string())].into();
             assert!(entry(&session, "zeta-acp").aliases.is_empty(), "{name}");
+        }
+
+        // `session` now gives `zeta-acp` the user's own command.
+        let row = Launched::Row("zeta-acp".into());
+        let plain = crate::session::config::SessionConfig::default();
+        for (session, launched, agent, current) in [
+            (&plain, row.clone(), "zeta", true),
+            (&session, row, "zeta-acp", false),
+            (&session, Launched::OwnCommand, "zeta-acp", true),
+            (&session, Launched::OwnCommand, "claude", false),
+        ] {
+            let running = (launched, agent.to_string());
+            let entries = acp_agent_entries(&registry, &policy, session, Some(&running));
+            let zeta = entries.iter().find(|e| e.name == "zeta-acp").unwrap();
+            assert_eq!(zeta.current, Some(current), "{running:?}");
         }
     }
 
@@ -3308,38 +3378,56 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn switch_rejects_a_missing_adapter_without_stopping_the_worker() {
+    async fn switch_rejects_a_target_that_cannot_start_without_stopping_the_worker() {
         let _home = crate::session::test_support::isolate_app_dir();
         crate::session::config::update_config(|config| {
             let command = "/nonexistent/ghost-acp".to_string();
             config.session.agent_acp_cmd.insert("ghost".into(), command);
         })
         .unwrap();
-        let mut instance = crate::session::Instance::new("switch-missing", "/tmp/aoe-missing");
-        instance.view = crate::session::View::Structured;
-        instance.source_profile = "default".into();
-        let id = instance.id.clone();
-        crate::server::test_support::seed_instances_on_disk_for_test(
-            "default",
-            vec![instance.clone()],
-        );
-        let state = crate::server::test_support::build_test_app_state(vec![instance]);
-        state.acp_supervisor.test_insert_worker(&id).await;
-        let request = SwitchAgentRequest {
-            target: "ghost".into(),
-            model: None,
-            reason: None,
-        };
-        let response = switch_acp_agent(State(state.clone()), Path(id.clone()), Ok(Json(request)))
-            .await
-            .into_response();
-        assert!(state.acp_supervisor.is_running(&id).await);
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["error"], "acp_adapter_missing");
+        for (target, command, code, message) in [
+            ("ghost", "", "acp_adapter_missing", "was not found"),
+            (
+                "opencode",
+                "opencode \"unterminated",
+                "agent_unavailable",
+                "can't be used",
+            ),
+        ] {
+            let mut instance = crate::session::Instance::new(target, "/tmp/aoe-missing");
+            instance.tool = "opencode".into();
+            instance.command = command.into();
+            instance.agent_name = Some("claude".into());
+            instance.view = crate::session::View::Structured;
+            instance.source_profile = "default".into();
+            let id = instance.id.clone();
+            crate::server::test_support::seed_instances_on_disk_for_test(
+                "default",
+                vec![instance.clone()],
+            );
+            let state = crate::server::test_support::build_test_app_state(vec![instance]);
+            state.acp_supervisor.test_insert_worker(&id).await;
+            let request = SwitchAgentRequest {
+                target: target.into(),
+                model: None,
+                reason: None,
+            };
+            let response =
+                switch_acp_agent(State(state.clone()), Path(id.clone()), Ok(Json(request)))
+                    .await
+                    .into_response();
+            assert!(state.acp_supervisor.is_running(&id).await, "{target}");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{target}");
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"], code, "{target}");
+            assert!(
+                body["message"].as_str().unwrap().contains(message),
+                "{body}"
+            );
+        }
     }
 
     #[tokio::test]
