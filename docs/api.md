@@ -932,8 +932,9 @@ For a sandboxed Session, `install-agent` runs npm inside the container, and
 `container_install_command` is the command that does the same by hand, run where
 the Daemon runs. It installs to npm's own prefix, or over the copy that shadows
 that prefix on the container's `PATH`. A plugin's adapter installs from the
-plugin's approved lock. When that lock is refused, `npm_installable` is false and
-`install-agent` returns `400` with `error: "adapter_refused"`.
+plugin's approved lock. When that lock is refused, `npm_installable` is false,
+`install_refused` says why, and `install-agent` returns `400` with
+`error: "adapter_refused"`.
 
 ## POST /api/sessions
 

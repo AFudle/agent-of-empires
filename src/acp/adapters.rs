@@ -373,14 +373,11 @@ impl PluginAdapter {
     /// The approved files for an install in a Linux container, and the path of the pinned
     /// package's bin beneath the install. Optional packages stay in: nothing points a
     /// sandboxed adapter at a CLI outside its package.
-    pub fn sandbox_inputs(&self) -> Result<(AdapterInputs, String), AdapterError> {
-        let digest = self.granted_digest.as_deref().ok_or_else(|| {
-            AdapterError::LockMismatch(format!(
-                "approve plugin `{}` again before aoe installs its connector",
-                self.plugin_id
-            ))
-        })?;
-        let inputs = self.approved_inputs(digest)?;
+    pub fn sandbox_inputs(
+        &self,
+        expected_digest: &str,
+    ) -> Result<(AdapterInputs, String), AdapterError> {
+        let inputs = self.approved_inputs(expected_digest)?;
         refuse_install_scripts(&inputs.package_lock, false, "linux", None)?;
         let package = format!("node_modules/{}", self.upstream_package);
         let lock: serde_json::Value =
@@ -1530,11 +1527,7 @@ mod tests {
                 _ => matches!(result, Err(AdapterError::LockMismatch(_))),
             };
             assert!(refused, "{label}: {result:?}");
-            let sandboxed = PluginAdapter {
-                granted_digest: Some(digest),
-                ..adapter.clone()
-            };
-            assert!(sandboxed.sandbox_inputs().is_err(), "{label}");
+            assert!(adapter.sandbox_inputs(&digest).is_err(), "{label}");
         }
         assert!(!app.exists());
     }

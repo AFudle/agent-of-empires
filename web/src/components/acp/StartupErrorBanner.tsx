@@ -437,6 +437,13 @@ export function StartupErrorBanner({
 /** What to run where, for an adapter the dashboard can't install itself. */
 function InstallSteps({ info, notFound }: { info: AgentInstallInfo | null; notFound: boolean }) {
   const command = info?.container_install_command ?? info?.install_command;
+  if (info?.install_refused) {
+    return (
+      <p className="mt-2 text-meta text-text-secondary" data-testid="startup-error-banner-refused">
+        AoE can't install this connector in the sandbox: {info.install_refused}. Fix that, then Retry.
+      </p>
+    );
+  }
   if (!info || !command) {
     return (
       <p className="mt-2 text-meta text-text-secondary">

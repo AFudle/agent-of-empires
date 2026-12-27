@@ -196,7 +196,8 @@ export function AdapterCard({
   const hostCommand = managed ? null : (("install_command" in detail ? detail.install_command : null) ?? null);
   const manualCommand = sandboxed ? (info?.container_install_command ?? null) : hostCommand;
   // A sandboxed adapter npm can't install has no Daemon-built command; its hint runs in the container.
-  const containerHint = sandboxed && !manualCommand ? hostCommand : null;
+  const refused = info?.install_refused ?? null;
+  const containerHint = sandboxed && !manualCommand && !refused ? hostCommand : null;
   // Read-only and CityHall dashboards can neither install nor respawn.
   const observer = info?.install_blocked === "read_only" || info?.install_blocked === "cityhall";
   // A plugin's adapter reports auto_install false, but installs in a container from the plugin's lock.
@@ -542,6 +543,13 @@ export function AdapterCard({
                             {protocolCommandBlock}
                           </Step>
                           {!observer && <Step n={protocolWaitsOnContainer ? 3 : 2} title="Click Check again" />}
+                        </>
+                      ) : refused ? (
+                        <>
+                          <Step n={1} title="Fix why AoE can't install this connector">
+                            <span data-testid="startup-error-refused">{refused}.</span>
+                          </Step>
+                          {!observer && <Step n={2} title="Click Check again" />}
                         </>
                       ) : containerDown ? (
                         <>

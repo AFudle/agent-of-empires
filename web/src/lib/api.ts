@@ -2732,6 +2732,8 @@ export interface AgentInstallInfo {
   display_name: string;
   install_command: string | null;
   npm_installable: boolean;
+  /** Why AoE refuses to install a sandboxed plugin's connector; null when it doesn't. */
+  install_refused: string | null;
   /** Whether `install-agent` would accept a request now. */
   install_allowed: boolean;
   /** Why it wouldn't: read-only and CityHall dashboards also can't respawn. */

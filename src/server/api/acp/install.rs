@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::acp::adapters::{AdapterError, AdapterRef};
+use crate::acp::adapters::AdapterRef;
 use crate::server::api::{api_error, find_instance};
 
 use super::*;
@@ -146,13 +146,15 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
 );
 
 /// `sh -c <this> sh <binary> <plugin>/<agent> <bin path>`, with `package.json` on the first line
-/// of stdin and `package-lock.json` after it. The previous install stays until npm succeeds.
+/// of stdin and `package-lock.json` after it. The previous install stays until npm succeeds, and
+/// an install that outlived its timeout shares no directory with a retry.
 const CONTAINER_LOCK_INSTALL_SCRIPT: &str = concat!(
     container_prefix!(),
-    r#"t="$p/lib/aoe-plugin-adapters/$2"; set -e; rm -rf "$t.new"; mkdir -p "$t.new" "$p/bin"; "#,
-    r#"cd "$t.new"; IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
+    r#"t="$p/lib/aoe-plugin-adapters/$2"; set -e; mkdir -p "${t%/*}" "$p/bin"; "#,
+    r#"n=$(mktemp -d "$t.XXXXXX"); trap 'rm -rf "$n"' EXIT; chmod 755 "$n"; cd "$n"; "#,
+    r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
     r#"npm ci --ignore-scripts --no-audit --no-fund; chmod +x "$3"; "#,
-    r#"cd /; rm -rf "$t"; mv "$t.new" "$t"; ln -sfn "$t/$3" "$p/bin/$1"; "#,
+    r#"cd /; rm -rf "$t"; mv "$n" "$t"; ln -sfn "$t/$3" "$p/bin/$1"; "#,
     r#"command -v "$1" >/dev/null || { echo "$p/bin is not on PATH" >&2; exit 1; }"#,
 );
 
@@ -179,7 +181,7 @@ struct PluginLock {
 impl NpmInstall {
     /// `Ok(None)` when npm can't install `binary`. A plugin's adapter is refused when its lock
     /// isn't the approved one or can't work without install scripts.
-    fn of(binary: &str, owner: Option<&AdapterRef>) -> Result<Option<Self>, AdapterError> {
+    fn of(binary: &str, owner: Option<&AdapterRef>) -> Result<Option<Self>, String> {
         let Some(AdapterRef::Plugin(adapter)) = owner else {
             return Ok(
                 crate::acp::install_hints::npm_package_for(binary).map(|package| Self {
@@ -189,7 +191,12 @@ impl NpmInstall {
                 }),
             );
         };
-        let (inputs, bin) = adapter.sandbox_inputs()?;
+        let Some(digest) = &adapter.granted_digest else {
+            return Err(owner.and_then(AdapterRef::unapproved).unwrap_or_default());
+        };
+        let (inputs, bin) = adapter
+            .sandbox_inputs(digest)
+            .map_err(|error| error.to_string())?;
         // JSON has no newline inside a string, so the manifest fits on the first line.
         let mut stdin = inputs.package_json;
         stdin.retain(|byte| *byte != b'\n');
@@ -305,6 +312,8 @@ pub struct AgentInstallInfo {
     pub display_name: String,
     pub install_command: Option<String>,
     pub npm_installable: bool,
+    /// Why aoe refuses to install a sandboxed plugin adapter, such as an unapproved lock.
+    pub install_refused: Option<String>,
     /// Whether `install-agent` accepts requests for this Session.
     pub install_allowed: bool,
     /// Why it doesn't, when it doesn't.
@@ -346,7 +355,11 @@ pub async fn agent_install_info(
     let install = binary
         .as_deref()
         .filter(|_| owner.is_none() || instance.is_sandboxed())
-        .and_then(|binary| NpmInstall::of(binary, owner.as_ref()).ok().flatten());
+        .map_or(Ok(None), |binary| NpmInstall::of(binary, owner.as_ref()));
+    let (install, install_refused) = match install {
+        Ok(install) => (install, None),
+        Err(reason) => (None, Some(reason)),
+    };
     let pinned = owner.filter(|_| !instance.is_sandboxed());
     let managed = pinned.is_some();
     let managed_by = pinned.as_ref().map(managed_block);
@@ -366,6 +379,7 @@ pub async fn agent_install_info(
             .to_string(),
         install_command: hint,
         npm_installable: install.is_some(),
+        install_refused,
         install_allowed: install_blocked.is_none(),
         install_blocked,
         sandboxed: instance.is_sandboxed(),
@@ -490,6 +504,12 @@ pub async fn install_agent(
         return session_not_found();
     };
 
+    // Held before the adapter resolves, so a wait can't outlast the approval it installs under.
+    // The session lock also keeps a same-session spawn from running mid-install.
+    let _install_guard = INSTALL_LOCK.lock().await;
+    let inst_lock = state.instance_lock(&id).await;
+    let _guard = inst_lock.lock().await;
+
     let (agent, resolved) = session_adapter(&state, &instance).await;
     let (binary, owner) = match resolved {
         Ok(resolved) => resolved,
@@ -528,11 +548,6 @@ pub async fn install_agent(
             .into_response();
     };
 
-    // The session lock also keeps a same-session spawn from running mid-install.
-    let _install_guard = INSTALL_LOCK.lock().await;
-    let inst_lock = state.instance_lock(&id).await;
-    let _guard = inst_lock.lock().await;
-
     let installed = if instance.is_sandboxed() {
         install_in_container(&id, &install).await
     } else {
@@ -542,6 +557,17 @@ pub async fn install_agent(
         Ok(output) => output,
         Err(resp) => return resp,
     };
+
+    if output.status.success() && install.plugin.is_some() {
+        let now = session_adapter(&state, &instance).await.1;
+        if !now.is_ok_and(|(_, now)| now == owner) {
+            return api_error(
+                StatusCode::CONFLICT,
+                "adapter_changed",
+                "The plugin or its approval changed during the install. Try again.",
+            );
+        }
+    }
 
     // A host install updates the shared global prefix, so other host sessions
     // parked on this binary can recover. The client respawns this one.
@@ -716,6 +742,7 @@ package_dir = "adapter"
                     "display_name": name,
                     "install_command": command,
                     "npm_installable": npm,
+                    "install_refused": null,
                     "install_allowed": false,
                     "install_blocked": match (sandboxed, agent) {
                         (true, _) => "container_not_running",
@@ -748,6 +775,8 @@ package_dir = "adapter"
         let (_, body) = get("plugin").await;
         assert_eq!(body["npm_installable"], false, "unapproved lock: {body}");
         assert_eq!(body["container_install_command"], serde_json::json!(null));
+        let refused = body["install_refused"].as_str().unwrap();
+        assert!(refused.contains("lock"), "{refused}");
 
         // Where aoe can't install its copy itself, the screen names the manual step.
         crate::session::config::update_config(|c| c.acp.auto_install_adapters = false).unwrap();

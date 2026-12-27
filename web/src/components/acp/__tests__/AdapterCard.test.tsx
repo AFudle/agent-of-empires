@@ -54,6 +54,7 @@ const info = (over: Partial<AgentInstallInfo> = {}): AgentInstallInfo => ({
   display_name: "Claude",
   install_command: CLAUDE_NPM,
   npm_installable: true,
+  install_refused: null,
   install_allowed: false,
   install_blocked: "setting_off",
   sandboxed: false,
