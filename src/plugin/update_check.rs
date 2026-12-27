@@ -35,6 +35,9 @@ pub async fn outdated() -> Vec<UpdateStatus> {
         })
         .collect();
 
+    if targets.iter().any(|t| t.source.starts_with("gh:")) {
+        super::featured_remote::refresh().await;
+    }
     let lock = Lockfile::load();
     let mut out = Vec::with_capacity(targets.len());
     for target in targets {
@@ -124,7 +127,7 @@ async fn github_available(
     // the ref to fetch; never decode it as a version.
     let target_ref = match reference {
         Some(reference) => reference.clone(),
-        None => match super::fetch::latest_release_tag(owner, repo)
+        None => match super::fetch::preferred_release_tag(owner, repo)
             .await
             .map_err(|e| format!("{e:#}"))?
         {

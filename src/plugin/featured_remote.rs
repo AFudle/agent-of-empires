@@ -1,0 +1,195 @@
+//! The signed featured list, which carries pins and withdrawals to a build after its release.
+//! Published by `.github/workflows/featured-index.yml`; see docs/development/releases.md.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use p256::ecdsa::{signature::Verifier as _, Signature, VerifyingKey};
+use p256::pkcs8::DecodePublicKey as _;
+use serde::Deserialize;
+
+/// Keys whose signature this build accepts, as PEM. To rotate, ship the new key next to
+/// the old one before the workflow signs with it. The workflow reads this file too.
+const PUBLIC_KEYS: &[&str] = &[];
+
+const ASSET: &str = "featured-index-v1.json";
+const RELEASE_URL: &str =
+    "https://github.com/agent-of-empires/agent-of-empires/releases/download/featured-index";
+const TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_BYTES: usize = 1024 * 1024;
+
+/// One file, because replacing two release assets is not atomic.
+#[derive(Deserialize)]
+struct Envelope {
+    payload: String,
+    signature: String,
+}
+
+/// Unknown fields are ignored, so a later list stays readable to this build.
+#[derive(Debug, Deserialize)]
+pub(super) struct SignedList {
+    /// Commit count of `main` when the list was published. A lower one is older.
+    pub serial: u64,
+    pub plugins: BTreeMap<String, ListedPlugin>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ListedPlugin {
+    pub source: String,
+    pub versions: BTreeMap<String, String>,
+    #[serde(default)]
+    pub revoked: BTreeSet<String>,
+}
+
+fn verify(keys: &[&str], bytes: &[u8]) -> Result<SignedList> {
+    let envelope: Envelope = serde_json::from_slice(bytes).context("reading its envelope")?;
+    let payload = BASE64
+        .decode(envelope.payload)
+        .context("decoding its payload")?;
+    let signature = BASE64
+        .decode(envelope.signature)
+        .context("decoding its signature")?;
+    let signature = Signature::from_der(&signature).context("reading its signature")?;
+    let trusted = keys
+        .iter()
+        .filter_map(|pem| VerifyingKey::from_public_key_pem(pem).ok())
+        .any(|key| key.verify(&payload, &signature).is_ok());
+    if !trusted {
+        bail!("its signature matches no key this build trusts");
+    }
+    serde_json::from_slice(&payload).context("reading its payload")
+}
+
+fn cache_path() -> Result<PathBuf> {
+    Ok(crate::session::get_app_dir()?.join("featured-index.json"))
+}
+
+/// The stored list, verified on every read because the user can write the file.
+fn read(keys: &[&str], path: &Path) -> Option<SignedList> {
+    let bytes = std::fs::read(path).ok()?;
+    verify(keys, &bytes)
+        .inspect_err(|e| {
+            tracing::warn!(target: "plugin.install", "ignoring the stored featured list: {e:#}");
+        })
+        .ok()
+}
+
+pub(super) fn cached() -> Option<SignedList> {
+    read(PUBLIC_KEYS, &cache_path().ok()?)
+}
+
+/// Which list `FeaturedIndex::load` merges now; `None` while only the built-in one applies.
+pub fn cached_serial() -> Option<u64> {
+    cached().map(|list| list.serial)
+}
+
+fn store(keys: &[&str], path: &Path, bytes: &[u8]) -> Result<()> {
+    let fetched = verify(keys, bytes)?;
+    if let Some(current) = read(keys, path) {
+        if fetched.serial < current.serial {
+            bail!(
+                "it is older ({}) than the stored one ({})",
+                fetched.serial,
+                current.serial
+            );
+        }
+        if fetched.serial == current.serial {
+            return Ok(());
+        }
+    }
+    crate::session::atomic_write(path, bytes)
+}
+
+/// Fetch the newest list. Best effort: on any failure the lists already on this host stay
+/// in use.
+pub async fn refresh() {
+    let base = match std::env::var("AOE_UPDATE_API_BASE") {
+        Ok(base) => base,
+        // Keeps the test suites, which run debug builds, off the network.
+        Err(_) if cfg!(debug_assertions) => return,
+        Err(_) => RELEASE_URL.to_string(),
+    };
+    let refreshed = async { store(PUBLIC_KEYS, &cache_path()?, &download(&base).await?) }.await;
+    if let Err(e) = refreshed {
+        tracing::warn!(target: "plugin.install", "could not refresh the featured list: {e:#}");
+    }
+}
+
+async fn download(base: &str) -> Result<Vec<u8>> {
+    let mut response = reqwest::Client::builder()
+        .user_agent(crate::github::DEFAULT_USER_AGENT)
+        .timeout(TIMEOUT)
+        .build()?
+        .get(format!("{base}/{ASSET}"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > MAX_BYTES {
+            bail!("it is larger than {MAX_BYTES} bytes");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p256::ecdsa::{signature::Signer as _, SigningKey};
+
+    /// The public half of the throwaway key `[7; 32]`.
+    const TEST_KEY: &str = "-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHhhTL9R1TALzBB2cdc6zO4P/2BrH
+zk/ogsyxyYvFiW6kbDEcTi/0DdlqNlPm5FRF0y3+SG7O11x6kMahiIHAow==
+-----END PUBLIC KEY-----
+";
+
+    fn signed(serial: u64, key: u8) -> Vec<u8> {
+        let payload = format!(r#"{{"serial":{serial},"plugins":{{}}}}"#);
+        let signature: Signature = SigningKey::from_slice(&[key; 32])
+            .unwrap()
+            .sign(payload.as_bytes());
+        serde_json::to_vec(&serde_json::json!({
+            "payload": BASE64.encode(payload),
+            "signature": BASE64.encode(signature.to_der()),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_newer_list_signed_by_a_trusted_key_replaces_the_stored_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("list.json");
+        let serial = || read(&[TEST_KEY], &path).map(|list| list.serial);
+
+        assert!(store(&[TEST_KEY], &path, &signed(5, 8)).is_err());
+        assert_eq!(serial(), None, "a list signed by another key is refused");
+        store(&[TEST_KEY], &path, &signed(5, 7)).unwrap();
+        assert!(store(&[TEST_KEY], &path, &signed(4, 7)).is_err());
+        assert!(store(&[TEST_KEY], &path, &signed(6, 8)).is_err());
+        assert_eq!(serial(), Some(5));
+        store(&[TEST_KEY], &path, &signed(6, 7)).unwrap();
+        assert_eq!(serial(), Some(6));
+
+        std::fs::write(&path, signed(9, 8)).unwrap();
+        assert_eq!(serial(), None, "the stored file is verified on every read");
+        store(&[TEST_KEY], &path, &signed(6, 7)).unwrap();
+        assert_eq!(serial(), Some(6), "a damaged file is replaced");
+    }
+
+    /// The workflow signs with `openssl dgst -sha256 -sign`, which may produce a high S.
+    #[test]
+    fn an_openssl_signature_verifies() {
+        let envelope = serde_json::json!({
+            "payload": BASE64.encode(r#"{"serial":7,"plugins":{},"later_field":true}"#),
+            "signature": "MEUCIBIEznYAByHc/bwlcNwq8yGZXeiOwPoE1fUsP/0e69nFAiEA2x6z9KtAkQlMc1HXbBrX6wKu3Z5eEKecrFK/o+WI9LU=",
+        });
+        let list = verify(&[TEST_KEY], envelope.to_string().as_bytes()).unwrap();
+        assert_eq!(list.serial, 7);
+    }
+}

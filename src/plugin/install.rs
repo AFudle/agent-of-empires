@@ -953,7 +953,7 @@ impl PluginAlreadyInstalled {
 pub enum ReservedNamespaceRefusal {
     #[error("plugin id {id:?} uses a reserved namespace (aoe.* / agent-of-empires.*); only a featured-verified plugin may claim one")]
     Unlisted { id: String },
-    #[error("plugin {id:?} release {version} is not pinned in this build's featured index; {pinned_hint}")]
+    #[error("plugin {id:?} release {version} is not a pinned featured release; {pinned_hint}")]
     UnpinnedVersion {
         id: String,
         version: String,
@@ -2547,25 +2547,20 @@ fn reject_reserved_or_builtin(
     })
 }
 
-/// What to do about an unpinned release: install the newest pinned one, or upgrade aoe.
-/// An installed plugin cannot be installed over, so it is only told to upgrade aoe.
+/// What to do about an unpinned release. An installed plugin cannot be installed over.
 fn pinned_hint(id: &str) -> String {
     let newest = FeaturedIndex::load().ok().and_then(|index| {
         let entry = index.get(id)?;
-        let (_, version) = entry
-            .versions
-            .keys()
-            .filter_map(|v| Some((semver::Version::parse(v).ok()?, v)))
-            .max()?;
-        Some((entry.source.clone(), version.clone()))
+        let version = entry.newest_first().first()?.to_string();
+        Some((entry.source.clone(), version))
     });
     let installed = super::plugins_dir().is_ok_and(|dir| dir.join(id).exists());
     match newest {
         Some((_, version)) if installed => {
-            format!("this build pins {version} as the newest; upgrade aoe for a newer release")
+            format!("the newest pinned release is {version}")
         }
         Some((source, version)) => format!(
-            "this build pins {version} as the newest; install it with `aoe plugin install {source}@v{version}`, or upgrade aoe for a newer release"
+            "the newest pinned release is {version}; install it with `aoe plugin install {source}@v{version}`"
         ),
         None => "upgrade aoe before installing it".to_string(),
     }
@@ -2587,6 +2582,9 @@ async fn resolve_source(
     source: PluginSource,
     allow_branch_fallback: bool,
 ) -> Result<ResolvedSource> {
+    if matches!(source, PluginSource::Github { .. }) {
+        super::featured_remote::refresh().await;
+    }
     match &source {
         PluginSource::Local(_) => Ok(ResolvedSource {
             unverified: false,
@@ -2608,9 +2606,9 @@ async fn resolve_source(
             owner,
             repo,
             reference: None,
-        } => match fetch::latest_release_tag(owner, repo).await? {
+        } => match fetch::preferred_release_tag(owner, repo).await? {
             Some(tag) => {
-                let notice = format!("installing the latest release {tag}");
+                let notice = format!("installing release {tag}");
                 let source = PluginSource::Github {
                     owner: owner.clone(),
                     repo: repo.clone(),
@@ -2642,7 +2640,7 @@ fn confirm_unverified() -> Result<bool> {
     }
     println!(
         "This is unverified, un-audited code from an explicit ref or the default branch. Only a\n\
-         version marked featured matches a release pinned in this version of aoe, and a pin is\n\
+         version marked featured matches a release on the featured list, and a pin is\n\
          not a code review. Install it only if you trust the source."
     );
     print!("Continue? [y/N] ");
@@ -2670,7 +2668,7 @@ pub(super) fn review_update_candidate(
 }
 
 /// A `--dev` install skips featured verification entirely; everything else is
-/// judged against the embedded index.
+/// judged against the featured index.
 fn candidate_gate(fetched: &FetchedPlugin, dev: bool) -> Result<FeaturedGate> {
     if dev {
         return Ok(FeaturedGate::Unlisted);
@@ -2678,14 +2676,14 @@ fn candidate_gate(fetched: &FetchedPlugin, dev: bool) -> Result<FeaturedGate> {
     featured_gate(&FeaturedIndex::load()?, fetched)
 }
 
-/// How the embedded index judges a fetched candidate.
+/// How the featured index judges a fetched candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FeaturedGate {
     /// This exact version and tree are vetted.
     Verified,
     /// The id is not in the index at all.
     Unlisted,
-    /// The candidate's version has no vetted tree in this build.
+    /// The candidate's version has no vetted tree.
     Unpinned,
     /// The version is vetted, but the fetched tree is not the attested one.
     TreeHashMismatch,
@@ -3595,9 +3593,7 @@ mod tests {
         std::fs::create_dir_all(crate::plugin::plugins_dir().unwrap().join("acme.board")).unwrap();
         let installed = pinned_hint("acme.board");
         assert!(
-            installed.contains("1.10.0")
-                && installed.contains("upgrade aoe")
-                && !installed.contains("aoe plugin install"),
+            installed.contains("1.10.0") && !installed.contains("aoe plugin install"),
             "{installed}"
         );
         assert_eq!(

@@ -687,6 +687,50 @@ pub async fn latest_release_tag(owner: &str, repo: &str) -> Result<Option<String
     }
 }
 
+/// The release an install or update without a ref takes: for a featured plugin the newest
+/// pin this aoe can run, otherwise the latest release.
+pub(super) async fn preferred_release_tag(owner: &str, repo: &str) -> Result<Option<String>> {
+    let index = super::featured::FeaturedIndex::load()?;
+    match index.for_source(&format!("gh:{owner}/{repo}")) {
+        Some(entry) => newest_runnable_pin(owner, repo, entry).await.map(Some),
+        None => latest_release_tag(owner, repo).await,
+    }
+}
+
+/// Reads each pinned release's manifest at its tag. That only picks the candidate: the
+/// fetched tree still has to match its pin.
+async fn newest_runnable_pin(
+    owner: &str,
+    repo: &str,
+    entry: &super::featured::FeaturedEntry,
+) -> Result<String> {
+    let http = reqwest::Client::builder()
+        .user_agent(DEFAULT_USER_AGENT)
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    for version in entry.newest_first() {
+        for tag in [format!("v{version}"), version.to_string()] {
+            let url = super::discover::raw_url(owner, repo, Some(&tag), "aoe-plugin.toml");
+            let response = http.get(url).send().await?;
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                continue;
+            }
+            let manifest = response.error_for_status()?.text().await?;
+            let runs = PluginManifest::from_toml_str(&manifest).is_ok_and(|m| {
+                m.version == version && m.host_compat(env!("CARGO_PKG_VERSION")).is_ok()
+            });
+            if runs {
+                return Ok(tag);
+            }
+            break;
+        }
+    }
+    bail!(
+        "no pinned release of {owner}/{repo} runs on aoe {}; upgrade aoe",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 pub(crate) fn is_full_commit_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

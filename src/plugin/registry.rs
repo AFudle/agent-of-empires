@@ -490,7 +490,7 @@ pub(crate) fn installed_plugin_state(
     Some(InstalledPluginState { granted })
 }
 
-/// `Featured` is re-derived from the embedded index and tree hash, never trusted from the
+/// `Featured` is re-derived from the featured index and tree hash, never trusted from the
 /// user-writable lockfile, because it also lifts the reserved-namespace gate. `Dev` needs a
 /// local source and outranks `Featured`, so a dev install never reads as verified.
 fn validation_for(
@@ -628,10 +628,17 @@ fn load_external_dirs(
         let skipped = manifest.id.is_reserved_namespace()
             && !matches!(validation, ValidationState::Featured | ValidationState::Dev);
         if skipped {
-            load_errors.push(format!(
-                "plugin {id:?} at {} uses a reserved namespace and was skipped",
-                dir.display()
-            ));
+            load_errors.push(if featured.is_revoked(&id, &manifest.version) {
+                format!(
+                    "plugin {id:?} {} was withdrawn and is no longer loaded; run `aoe plugin update {id}` to install a pinned release",
+                    manifest.version
+                )
+            } else {
+                format!(
+                    "plugin {id:?} at {} uses a reserved namespace and was skipped",
+                    dir.display()
+                )
+            });
         }
 
         let manifest_hash = PluginManifest::hash_bytes(&bytes);

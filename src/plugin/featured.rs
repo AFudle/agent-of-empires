@@ -1,9 +1,11 @@
 //! The curated / featured plugin index.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
+
+use super::featured_remote::SignedList;
 
 const EMBEDDED: &str = include_str!("../../plugins/featured.toml");
 
@@ -12,6 +14,10 @@ const EMBEDDED: &str = include_str!("../../plugins/featured.toml");
 pub struct FeaturedEntry {
     pub source: String,
     pub versions: BTreeMap<String, String>,
+    /// Withdrawn versions, never pinned again: hosts merge lists of different ages, so
+    /// only a permanent withdrawal gives them all the same answer.
+    #[serde(default)]
+    pub revoked: BTreeSet<String>,
     /// The plugin's manifest declares `[suggestions]`; the Marketplace marks it
     /// without fetching the manifest.
     #[serde(default)]
@@ -24,7 +30,7 @@ pub struct FeaturedEntry {
 /// Why a fetched candidate is not a release this build vouches for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinMismatch {
-    /// The candidate's version has no vetted tree in this build's index.
+    /// The candidate's version has no vetted tree in the index.
     Unpinned,
     /// The version is vetted, but the fetched tree is a different one.
     TreeHash,
@@ -37,6 +43,17 @@ impl FeaturedEntry {
 
     pub fn is_pinned_version(&self, version: &str) -> bool {
         self.versions.contains_key(version)
+    }
+
+    /// Pinned versions, newest first.
+    pub fn newest_first(&self) -> Vec<&str> {
+        let mut versions: Vec<_> = self
+            .versions
+            .keys()
+            .filter_map(|v| Some((semver::Version::parse(v).ok()?, v.as_str())))
+            .collect();
+        versions.sort_by(|a, b| b.cmp(a));
+        versions.into_iter().map(|(_, v)| v).collect()
     }
 
     /// `None` only when `version` is pinned at exactly `tree_hash`: the version
@@ -57,6 +74,7 @@ pub struct FeaturedIndex {
 }
 
 impl FeaturedIndex {
+    /// The built-in list with the stored signed list merged in. No network.
     pub fn load() -> Result<Self> {
         #[cfg(debug_assertions)]
         if let Ok(path) = std::env::var("AOE_FEATURED_INDEX_PATH") {
@@ -64,13 +82,44 @@ impl FeaturedIndex {
                 .with_context(|| format!("reading AOE_FEATURED_INDEX_PATH {path}"))?;
             return Self::from_toml_str(&text);
         }
-        Self::from_toml_str(EMBEDDED)
+        let mut index = Self::from_toml_str(EMBEDDED)?;
+        if let Some(list) = super::featured_remote::cached() {
+            index.merge(list);
+        }
+        Ok(index)
+    }
+
+    /// Adds the pins and withdrawals of plugins this build knows, from the same repository.
+    /// Everything else about an entry stays as built in.
+    fn merge(&mut self, list: SignedList) {
+        for (id, listed) in list.plugins {
+            let Some(entry) = self.plugins.get_mut(&id) else {
+                continue;
+            };
+            if !entry.source.eq_ignore_ascii_case(&listed.source) {
+                tracing::warn!(target: "plugin.install", plugin = %id, source = %listed.source, "the signed featured list names another repository; ignoring its entry");
+                continue;
+            }
+            entry.versions.extend(listed.versions);
+            entry.revoked.extend(listed.revoked);
+            entry.versions.retain(|v, _| !entry.revoked.contains(v));
+        }
     }
 
     pub fn from_toml_str(text: &str) -> Result<Self> {
         let index: Self = toml::from_str(text).context("parsing featured plugin index")?;
         index.validate_agent_providers()?;
+        index.validate_revocations()?;
         Ok(index)
+    }
+
+    fn validate_revocations(&self) -> Result<()> {
+        for (id, entry) in &self.plugins {
+            if let Some(version) = entry.versions.keys().find(|v| entry.revoked.contains(*v)) {
+                bail!("featured plugin `{id}` both pins and revokes {version}");
+            }
+        }
+        Ok(())
     }
 
     fn validate_agent_providers(&self) -> Result<()> {
@@ -104,10 +153,18 @@ impl FeaturedIndex {
         self.plugins.get(id)
     }
 
-    pub fn is_featured_source(&self, slug: &str) -> bool {
+    pub fn for_source(&self, slug: &str) -> Option<&FeaturedEntry> {
         self.plugins
             .values()
-            .any(|e| e.source.eq_ignore_ascii_case(slug))
+            .find(|e| e.source.eq_ignore_ascii_case(slug))
+    }
+
+    pub fn is_revoked(&self, id: &str, version: &str) -> bool {
+        self.get(id).is_some_and(|e| e.revoked.contains(version))
+    }
+
+    pub fn is_featured_source(&self, slug: &str) -> bool {
+        self.for_source(slug).is_some()
     }
 
     pub fn offers_suggestions(&self) -> bool {
@@ -184,6 +241,38 @@ versions = { "1.0" = "sha256:aaa", "1.1" = "sha256:bbb" }
             entry.pin_mismatch("1.2", "sha256:ccc"),
             Some(PinMismatch::Unpinned)
         );
+    }
+
+    #[test]
+    fn a_signed_list_only_adds_and_revokes_versions_of_known_plugins() {
+        let mut index = FeaturedIndex::from_toml_str(
+            r#"
+[plugins."a.board"]
+source = "gh:acme/board"
+versions = { "1.9.0" = "sha256:a", "1.10.0" = "sha256:b" }
+[plugins."a.moved"]
+source = "gh:acme/moved"
+versions = { "1.0.0" = "sha256:c" }
+"#,
+        )
+        .unwrap();
+        index.merge(
+            serde_json::from_str(
+                r#"{"serial": 1, "plugins": {
+                    "a.board": {"source": "gh:Acme/Board", "versions": {"1.11.0": "sha256:d"}, "revoked": ["1.10.0"]},
+                    "a.moved": {"source": "gh:evil/moved", "versions": {"2.0.0": "sha256:e"}, "revoked": ["1.0.0"]},
+                    "a.new": {"source": "gh:acme/new", "versions": {"1.0.0": "sha256:f"}}
+                }}"#,
+            )
+            .unwrap(),
+        );
+
+        let board = index.get("a.board").unwrap();
+        assert_eq!(board.newest_first(), ["1.11.0", "1.9.0"]);
+        assert!(!board.verifies("sha256:b"), "a built-in pin can be revoked");
+        assert!(index.is_revoked("a.board", "1.10.0"));
+        assert_eq!(index.get("a.moved").unwrap().newest_first(), ["1.0.0"]);
+        assert!(index.get("a.new").is_none());
     }
 
     #[test]

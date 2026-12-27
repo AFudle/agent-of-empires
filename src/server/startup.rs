@@ -279,6 +279,46 @@ where
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
+/// Keeps the signed featured list current, and applies one that any aoe process stored, so
+/// a withdrawn plugin's worker stops.
+async fn follow_featured_list(
+    host: Arc<crate::plugin::host::PluginHost>,
+    shutdown: CancellationToken,
+) {
+    use crate::plugin::featured_remote;
+    let mut applied = featured_remote::cached_serial();
+    let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
+    hourly.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = hourly.tick() => {}
+        }
+        if crate::session::get_update_settings()
+            .update_check_mode
+            .is_enabled()
+        {
+            featured_remote::refresh().await;
+        }
+        let stored = featured_remote::cached_serial();
+        if stored == applied {
+            continue;
+        }
+        match tokio::task::spawn_blocking(crate::plugin::reload_registry_if_config_reads).await {
+            Ok(Ok(registry)) => {
+                host.reconcile(&registry).await;
+                applied = stored;
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(target: "plugin.host", "the new featured list waits for a readable config: {e:#}");
+            }
+            Err(e) => {
+                tracing::warn!(target: "plugin.host", "applying the new featured list failed: {e}");
+            }
+        }
+    }
+}
+
 /// Post-signal shutdown: cancel the shared token, arm the force-exit
 /// deadline, then reap plugin workers within four fifths of the window,
 /// leaving the rest for the caller's own cleanup.
@@ -1591,6 +1631,13 @@ pub(crate) async fn start_server(
             .await;
             let _ = auto_update_complete_tx.send(());
         });
+
+    if let Some(host) = state.plugin_host.clone() {
+        state.runtime.work.spawn(
+            "server.featured_list",
+            follow_featured_list(host, state.shutdown.clone()),
+        );
+    }
 
     rate_limiter.spawn_cleanup_task(state.shutdown.clone());
     login_manager.spawn_cleanup_task(state.shutdown.clone());

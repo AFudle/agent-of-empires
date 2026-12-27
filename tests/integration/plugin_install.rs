@@ -425,9 +425,30 @@ async fn status_of(id: &str) -> agent_of_empires::plugin::update_check::UpdateSt
         .unwrap_or_else(|| panic!("{id} is present"))
 }
 
-/// Only a release this build pins by version and tree hash counts as an
-/// update. A newer upstream release with no pin is not advertised, while the
-/// pinned control still previews and installs through the update path.
+/// Serve `aoe-plugin.toml` at each tag as raw.githubusercontent.com does, through
+/// `AOE_GITHUB_RAW_BASE`.
+async fn spawn_raw_manifests(
+    owner: &str,
+    repo: &str,
+    manifests: &[(&str, String)],
+) -> tokio::task::JoinHandle<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut app = axum::Router::new();
+    for (tag, manifest) in manifests {
+        let manifest = manifest.clone();
+        app = app.route(
+            &format!("/{owner}/{repo}/{tag}/aoe-plugin.toml"),
+            axum::routing::get(move || async move { manifest }),
+        );
+    }
+    std::env::set_var("AOE_GITHUB_RAW_BASE", format!("http://127.0.0.1:{port}"));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
+}
+
+/// Only a pinned release this aoe can run counts as an update: not a newer upstream
+/// release with no pin, nor a pinned one that needs a newer aoe. An install takes the
+/// newest pin that runs.
 #[tokio::test]
 #[serial]
 async fn outdated_advertises_only_featured_pinned_releases() {
@@ -448,9 +469,18 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     let work = base.path().join("work");
     let v1_hash = agent_of_empires::plugin::integrity::tree_hash(&work).unwrap();
     write_featured_versions(base.path(), id, source, &[("1.0.0", v1_hash.as_str())]);
-    let v1_server = spawn_latest_release("agent-of-empires", "pinned", "v1.0.0").await;
+    let too_new = manifest("2.0.0") + "aoe_version = \">=999.0.0\"\n";
+    let server = spawn_raw_manifests(
+        "agent-of-empires",
+        "pinned",
+        &[
+            ("v1.0.0", manifest("1.0.0")),
+            ("v1.1.0", manifest("1.1.0")),
+            ("v2.0.0", too_new),
+        ],
+    )
+    .await;
     install::install(source, true, false).await.unwrap();
-    v1_server.abort();
 
     // Upstream publishes 1.1.0; this build has no vetted tree for it.
     push_new_commit(
@@ -461,19 +491,22 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     );
     tag_bare_repo(base.path(), "agent-of-empires", "pinned", "v1.1.0", false);
     let v2_hash = agent_of_empires::plugin::integrity::tree_hash(&work).unwrap();
-    let server = spawn_latest_release("agent-of-empires", "pinned", "v1.1.0").await;
     let status = status_of(id).await;
     assert!(
         !status.needs_update && status.error.is_none(),
         "a newer unpinned release is not an update: {status:?}"
     );
 
-    // The same release, once pinned, is an installable update.
+    // Once pinned it is an update, below a pin that needs a newer aoe.
     write_featured_versions(
         base.path(),
         id,
         source,
-        &[("1.1.0", v2_hash.as_str()), ("1.0.0", v1_hash.as_str())],
+        &[
+            ("2.0.0", "sha256:unused"),
+            ("1.1.0", v2_hash.as_str()),
+            ("1.0.0", v1_hash.as_str()),
+        ],
     );
     let status = status_of(id).await;
     assert_eq!(status.current, "1.0.0");
@@ -487,10 +520,16 @@ async fn outdated_advertises_only_featured_pinned_releases() {
         "the update is now current"
     );
 
+    // Withdrawing the installed version stops it from loading.
+    let index = write_featured_versions(base.path(), id, source, &[("1.0.0", v1_hash.as_str())]);
+    let pinned = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(&index, pinned + "revoked = [\"1.1.0\"]\n").unwrap();
+    assert!(load_registry().get(id).is_none());
+
     server.abort();
     std::env::remove_var("AOE_FEATURED_INDEX_PATH");
     std::env::remove_var("AOE_GITHUB_CLONE_BASE");
-    std::env::remove_var("AOE_UPDATE_API_BASE");
+    std::env::remove_var("AOE_GITHUB_RAW_BASE");
 }
 
 /// Write a featured index file and point `AOE_FEATURED_INDEX_PATH` at it (debug

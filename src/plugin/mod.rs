@@ -13,6 +13,7 @@ mod execution;
 pub(crate) const EXECUTION_BUDGET: std::time::Duration =
     std::time::Duration::from_secs(2 * 60 * 60);
 pub mod featured;
+pub mod featured_remote;
 pub mod fetch;
 pub mod install;
 pub use aoe_plugin_api::integrity;

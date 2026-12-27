@@ -46,9 +46,10 @@ pub enum PluginCommands {
         id: String,
     },
     /// Install an external plugin from a `gh:owner/repo[@ref]` slug or a local
-    /// directory. With no `@ref`, installs the repo's latest release; an
-    /// explicit `@ref` installs unverified, un-audited code. Community plugins
-    /// run at your own risk.
+    /// directory. With no `@ref`, installs the repo's latest release, or a
+    /// featured plugin's newest pinned release this aoe can run; an explicit
+    /// `@ref` installs unverified, un-audited code. Community plugins run at
+    /// your own risk.
     Install {
         /// `gh:owner/repo` (latest release) or `gh:owner/repo@ref` (unverified)
         /// or a local directory path
