@@ -1587,11 +1587,6 @@ pub(crate) fn pane_height_at(target: &str) -> Option<usize> {
 /// helpers above trim: the batched read does not trim either, and a title is
 /// matched by `^`-anchored rules, so trimming here would let the same pane
 /// read one way through the poller and another through `aoe session capture`.
-pub(crate) fn pane_title(session_name: &str) -> Option<String> {
-    pane_title_at(&format!("={session_name}:^"))
-}
-
-/// [`pane_title`] of the pane `target` names.
 pub(crate) fn pane_title_at(target: &str) -> Option<String> {
     crate::tmux::tmux_query_command()
         .args(["display-message", "-t", target, "-p", "#{pane_title}"])

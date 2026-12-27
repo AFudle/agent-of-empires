@@ -98,7 +98,7 @@ pub(super) static TITLED: Adapter = Adapter {
     evidence_names: PLAIN.evidence_names,
     observation_token: |observation| {
         let mut hasher = DefaultHasher::new();
-        observation.title.hash(&mut hasher);
+        (observation.title, observation.title_unknown).hash(&mut hasher);
         Some(hasher.finish())
     },
     evaluate: PLAIN.evaluate,

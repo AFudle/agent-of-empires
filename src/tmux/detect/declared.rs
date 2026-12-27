@@ -322,6 +322,8 @@ mod tests {
             assert_eq!(declared.capture_policy().fetch_missing_title, reads);
             assert_eq!(key("a"), key("a"));
             assert_eq!(key("a") != key("busy"), reads);
+            let unknown = super::super::Observation::new("", None, true).without_title();
+            assert_eq!(declared.observation_key(&unknown) != key(""), reads);
         }
     }
 

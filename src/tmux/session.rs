@@ -6062,7 +6062,7 @@ mod tests {
             ),
             (
                 "pane title",
-                crate::tmux::utils::pane_title(&session_name),
+                crate::tmux::utils::pane_title_at(&format!("={session_name}:^")),
                 title,
             ),
             (

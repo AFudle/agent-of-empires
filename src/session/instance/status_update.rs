@@ -81,30 +81,9 @@ fn ended_sentence(diagnostic: Option<&str>) -> String {
     }
 }
 
-/// Capture the pane a live VT channel holds, else the tick's batched pane id. A failed capture
-/// by id retries on the session's first pane, so a stale or moved id never reads as a blank
-/// pane and a rejected channel pane is not picked again.
-fn capture_for_status(
-    session: &tmux::Session,
-    metadata: Option<&tmux::PaneMetadata>,
-    lines: usize,
-) -> String {
-    try_capture_for_status(session, metadata, lines)
-        .map(|(_, text)| text)
-        .unwrap_or_default()
-}
-
-/// [`capture_for_status`], with a failed capture told apart from a blank pane.
-fn try_capture_for_status(
-    session: &tmux::Session,
-    metadata: Option<&tmux::PaneMetadata>,
-    lines: usize,
-) -> Option<(String, String)> {
-    let capture = |pane: String| {
-        session
-            .capture_pane_at(&pane, lines)
-            .map(|text| (pane, text))
-    };
+/// The pane a status read captures: the one a live VT channel holds, else the tick's batched
+/// pane id, else the session's first.
+fn status_pane(session: &tmux::Session, metadata: Option<&tmux::PaneMetadata>) -> Option<String> {
     session
         .live_channel_pane(&tmux::TmuxCommandDeadline::new())
         .or_else(|| {
@@ -112,7 +91,33 @@ fn try_capture_for_status(
                 .filter(|m| m.first_window && !m.pane_id.is_empty())
                 .map(|m| m.pane_id.clone())
         })
-        .and_then(capture)
+        .or_else(|| tmux::first_pane_id(session.name()))
+}
+
+/// Capture [`status_pane`]. A failed capture by id retries on the session's first pane, so a stale or moved id never reads as a blank
+/// pane and a rejected channel pane is not picked again.
+fn capture_for_status(
+    session: &tmux::Session,
+    metadata: Option<&tmux::PaneMetadata>,
+    lines: usize,
+) -> String {
+    try_capture_for_status(session, status_pane(session, metadata), lines)
+        .map(|(_, text)| text)
+        .unwrap_or_default()
+}
+
+/// [`capture_for_status`], with a failed capture told apart from a blank pane.
+fn try_capture_for_status(
+    session: &tmux::Session,
+    pane: Option<String>,
+    lines: usize,
+) -> Option<(String, String)> {
+    let capture = |pane: String| {
+        session
+            .capture_pane_at(&pane, lines)
+            .map(|text| (pane, text))
+    };
+    pane.and_then(capture)
         .or_else(|| tmux::first_pane_id(session.name()).and_then(capture))
 }
 
@@ -877,7 +882,8 @@ impl Instance {
         if !clean.ends_with(&visible) {
             return None;
         }
-        let read = plan.detect(&visible, &tmux::Observation::new("", None, true));
+        let observation = tmux::Observation::new("", None, true).without_title();
+        let read = plan.detect(&visible, &observation);
         let status = read.status?;
         if status == Status::Waiting {
             return None;
@@ -1139,13 +1145,9 @@ impl Instance {
         let Some(content) = detection_content(fresh, reuse) else {
             return Some((None, CAPTURE_FAILED_RULE));
         };
-        let title = match pane {
-            Some(pane) => tmux::utils::pane_title_at(pane),
-            None => tmux::utils::pane_title(session.name()),
-        }
-        .unwrap_or_default();
+        let title = pane.and_then(tmux::utils::pane_title_at);
         let owned = !policy.observe_ownership || self.live_pane_owned(session, None, pane, dead);
-        let observation = tmux::Observation::new(&title, hook, owned);
+        let observation = tmux::Observation::with_title_read(title.as_deref(), hook, owned);
         let clean = tmux::utils::strip_ansi(content);
         let detection = plan.detect(&clean, &observation);
         if !for_input && !detection.visible && plan.declared_wait(detection.status) {
@@ -1347,19 +1349,24 @@ impl Instance {
             return self.apply_hook_status(status, session, metadata);
         }
         let policy = plan.capture_policy();
-        let fetched_title;
-        let osc_title = match metadata.and_then(|m| m.pane_title.as_deref()) {
-            Some(title) => title,
-            None if policy.fetch_missing_title => {
-                fetched_title = tmux::utils::pane_title(session.name()).unwrap_or_default();
-                &fetched_title
-            }
-            None => "",
-        };
+        // The title must be the captured pane's, so both come from one resolved pane.
+        let target = status_pane(session, metadata);
+        let title = target.as_deref().and_then(|pane| {
+            metadata
+                .filter(|m| m.pane_id == pane)
+                .and_then(|m| m.pane_title.clone())
+                .or_else(|| {
+                    policy
+                        .fetch_missing_title
+                        .then(|| tmux::utils::pane_title_at(pane))
+                        .flatten()
+                })
+        });
         let live_owned =
             !policy.observe_ownership || self.live_pane_owned(session, metadata, None, is_dead);
         let ownership = policy.observe_ownership.then_some(live_owned);
-        let observation = tmux::Observation::new(osc_title, observed_hook, live_owned);
+        let observation =
+            tmux::Observation::with_title_read(title.as_deref(), observed_hook, live_owned);
         let observation_key = plan.observation_key(&observation);
         // Configured rules never reuse a hook stamp, so removing them recaptures.
         let hook_stamp = hook
@@ -1395,11 +1402,18 @@ impl Instance {
 
         // Stamped before the capture, never after.
         let captured_at = Timestamp::now().as_unix_secs();
-        let captured = try_capture_for_status(session, metadata, policy.scope.lines());
+        let captured = try_capture_for_status(session, target.clone(), policy.scope.lines());
         // A failed capture must not stamp the hook, or the next poll skips the retry.
         let hook_stamp = captured.as_ref().and(hook_stamp);
         let capture_ok = captured.is_some();
         let (pane_id, pane_content) = captured.unwrap_or_default();
+        // A capture that fell back to another pane has no title of its own.
+        let observation = if capture_ok && target.as_ref() != Some(&pane_id) {
+            tmux::Observation::with_title_read(None, observed_hook, live_owned)
+        } else {
+            observation
+        };
+        let observation_key = plan.observation_key(&observation);
         let clean = tmux::utils::strip_ansi(&pane_content);
         let detection = plan.detect(&clean, &observation);
         let label = detection.mode.map(str::to_owned);

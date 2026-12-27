@@ -118,6 +118,19 @@ impl<'a> Observation<'a> {
         }
     }
 
+    /// [`Self::new`] for a title that may not have been read.
+    pub fn with_title_read(
+        title: Option<&'a str>,
+        hook: Option<HookObservation>,
+        live_owned: bool,
+    ) -> Self {
+        let observation = Self::new(title.unwrap_or_default(), hook, live_owned);
+        match title {
+            Some(_) => observation,
+            None => observation.without_title(),
+        }
+    }
+
     /// No title was read, so an idle rule cannot match on or against one.
     pub fn without_title(mut self) -> Self {
         self.title_unknown = true;
@@ -244,7 +257,8 @@ pub fn declared_detection<'a>(
         Some(plugin) => declared::detector_of(agent, plugin)?,
         None => declared::detector(agent)?,
     };
-    Some(detector.detect(screen, &Observation::new("", None, true)))
+    let observation = Observation::new("", None, true).without_title();
+    Some(detector.detect(screen, &observation))
 }
 
 pub(super) fn plain_capture_policy() -> CapturePolicy {
