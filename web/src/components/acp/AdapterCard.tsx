@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { IncompatibleAgentDetail } from "../../lib/acpTypes";
@@ -9,6 +9,7 @@ import {
   type InstallAgentResponse,
 } from "../../lib/api";
 import { useRespawnSession } from "../../hooks/useRespawnSession";
+import { reportError } from "../../lib/toastBus";
 import { splitInstallHint, useAdapterInstall } from "./adapterRecovery";
 import { writeClipboard } from "../../lib/clipboard";
 import { BUTTON_INLINE, BUTTON_SECONDARY, CAPTION_INLINE } from "../../lib/surfaces";
@@ -178,7 +179,23 @@ export function AdapterCard({
     if (holdsFocus.current && document.activeElement === document.body) detailsToggle.current?.focus();
   });
 
-  const { state: respawnState, error: respawnError, respawn } = useRespawnSession(sessionId);
+  // An image build unmounts the card, so a later refusal goes to a toast.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const {
+    state: respawnState,
+    error: respawnError,
+    respawn,
+  } = useRespawnSession(sessionId, null, {
+    onFailed: (_status, error) => {
+      if (!mounted.current) reportError(`Couldn't restart the Agent: ${error}`);
+    },
+  });
   // A version failure that arrives after a successful install is a new detail.
   const [installedFor, setInstalledFor] = useState<IncompatibleAgentDetail | null>(null);
   const install = useAdapterInstall(sessionId, () => {

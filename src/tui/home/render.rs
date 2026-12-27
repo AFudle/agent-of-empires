@@ -2795,7 +2795,7 @@ impl HomeView {
                 Some(None) => Some(format!("Exit live mode, then press {key}")),
                 None => Some(format!("Press {key}")),
             };
-            let text = match how {
+            let text = match how.filter(|_| !self.container_terminal_blocked(&id)) {
                 Some(how) => format!("No terminal running. {how} to start one."),
                 None => "No terminal running.".to_string(),
             };
@@ -2864,7 +2864,7 @@ impl HomeView {
                 theme,
                 compact,
                 false,
-                &super::bindings::label(ActionId::Activate, self.strict_hotkeys),
+                &self.terminal_start_key(&id),
             );
         }
         self.split_passive_view = crate::tui::home::PreviewTextView {
@@ -3705,7 +3705,7 @@ impl HomeView {
                 theme,
                 compact,
                 show_info,
-                &super::bindings::label(ActionId::Activate, self.strict_hotkeys),
+                &self.terminal_start_key(&id),
             );
         }
         true
@@ -4201,7 +4201,7 @@ impl HomeView {
                             theme,
                             compact,
                             show_info,
-                            &super::bindings::label(ActionId::Activate, self.strict_hotkeys),
+                            &self.terminal_start_key(&id),
                         );
                     }
                 } else {
@@ -4748,6 +4748,23 @@ impl HomeView {
     /// The action's primary key in the active hotkey mode, or "" when it is unbound.
     pub(super) fn key_label(&self, id: ActionId) -> String {
         super::bindings::label(id, self.strict_hotkeys)
+    }
+
+    /// A container shell can't start while the sandbox image builds; a host shell can.
+    fn container_terminal_blocked(&self, id: &str) -> bool {
+        self.effective_terminal_mode(id) == TerminalMode::Container
+            && self
+                .get_instance(id)
+                .is_some_and(|inst| inst.sandbox_image_building)
+    }
+
+    /// The key a terminal preview offers to start or restart its shell, empty while blocked.
+    fn terminal_start_key(&self, id: &str) -> String {
+        if self.container_terminal_blocked(id) {
+            String::new()
+        } else {
+            self.key_label(ActionId::Activate)
+        }
     }
 
     /// "Press <activate key> {tail}", or nothing when activation is unbound.

@@ -42,7 +42,15 @@ export function SwitchAgentModal({
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const rateLimited = trigger === "rate_limit";
-  useCloseOnBuild(open && submitting, useContext(SandboxImageBuildingContext), onClose);
+  // Once per submit, so reopening during the build shows the switch in flight instead of closing again.
+  const [closedForBuild, setClosedForBuild] = useState(false);
+  const closeForBuild = () => {
+    setClosedForBuild(true);
+    onClose();
+  };
+  useCloseOnBuild(open && submitting && !closedForBuild, useContext(SandboxImageBuildingContext), closeForBuild);
+  // No dismissal mid-switch, except of a modal reopened after the build closed it.
+  const locked = submitting && !closedForBuild;
   // A failure after the build closed this modal has nowhere else to show.
   const openRef = useRef(open);
   useLayoutEffect(() => {
@@ -84,15 +92,14 @@ export function SwitchAgentModal({
     };
   }, [open, currentAgent, rateLimited, depKey, eligible]);
 
-  // No dismissal mid-switch, so a half-done handoff can finish.
   useLayoutEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) onClose();
+      if (e.key === "Escape" && !locked) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, submitting, onClose]);
+  }, [open, locked, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -109,6 +116,7 @@ export function SwitchAgentModal({
   const handleConfirm = async () => {
     if (!selected) return;
     setSubmitting(true);
+    setClosedForBuild(false);
     setError(null);
     const fail = (message: string) => {
       setError(message);
@@ -153,10 +161,10 @@ export function SwitchAgentModal({
       title={title}
       describedBy={false}
       panelClassName="md:w-[32rem] md:max-h-[90vh]"
-      onDismiss={submitting ? undefined : onClose}
+      onDismiss={locked ? undefined : onClose}
       footer={
         <>
-          <CancelButton onClick={() => !submitting && onClose()} disabled={submitting} />
+          <CancelButton onClick={() => !locked && onClose()} disabled={locked} />
           <ConfirmButton
             buttonRef={confirmRef}
             onClick={handleConfirm}

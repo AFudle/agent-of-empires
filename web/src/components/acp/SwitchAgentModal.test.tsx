@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
+import { SandboxImageBuildingContext } from "../dialogHooks";
 import { SwitchAgentModal } from "./SwitchAgentModal";
 
 vi.mock("../../lib/api", () => ({
@@ -127,5 +128,22 @@ describe("SwitchAgentModal (rate_limit)", () => {
     expect(mockPrimer).not.toHaveBeenCalled();
     expect(onPrefill).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("closes once for an image build and stays open when reopened during the same switch", async () => {
+    mockSwitch.mockReturnValue(new Promise(() => {}));
+    const onClose = vi.fn();
+    const modal = (open: boolean, building: boolean) => (
+      <SandboxImageBuildingContext.Provider value={building}>
+        <SwitchAgentModal open={open} sessionId="s-1" currentAgent="claude" onClose={onClose} onPrefill={vi.fn()} />
+      </SandboxImageBuildingContext.Provider>
+    );
+    const { rerender, findByText } = render(modal(true, false));
+    fireEvent.click(await findByText(/Switch to Codex/));
+    rerender(modal(true, true));
+    rerender(modal(false, true));
+    rerender(modal(true, true));
+    await findByText("Switching...");
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
