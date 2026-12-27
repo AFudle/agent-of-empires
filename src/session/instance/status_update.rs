@@ -1148,7 +1148,7 @@ impl Instance {
         let observation = tmux::Observation::new(&title, hook, owned);
         let clean = tmux::utils::strip_ansi(content);
         let detection = plan.detect(&clean, &observation);
-        if !for_input && plan.declared_wait(detection.status) {
+        if !for_input && !detection.visible && plan.declared_wait(detection.status) {
             if let Some((status, rule)) = self.declared_wait_on_shell(plan, pane, &clean, dead) {
                 return Some((Some(status), rule));
             }
@@ -1425,7 +1425,8 @@ impl Instance {
             return mode_evidence;
         };
 
-        let declared_wait = !is_dead && plan.declared_wait(detection.status);
+        // A visible wait is the agent's live chrome, not text left above a shell.
+        let declared_wait = !is_dead && !detection.visible && plan.declared_wait(detection.status);
         let (candidate, rule, shell_stale) = if declared_wait {
             let pane = capture_ok.then_some(pane_id.as_str());
             match self.declared_wait_on_shell(&plan, pane, &clean, is_dead) {
@@ -1688,12 +1689,16 @@ mod tests {
     }
 
     fn hooked_pane_plugin() -> (crate::plugin::TestRegistryGuard, Instance) {
-        let manifest: aoe_plugin_api::PluginManifest = toml::from_str(
+        hooked_pane_plugin_with(false)
+    }
+
+    fn hooked_pane_plugin_with(visible_wait: bool) -> (crate::plugin::TestRegistryGuard, Instance) {
+        let manifest: aoe_plugin_api::PluginManifest = toml::from_str(&format!(
             r#"
 id = "acme.hooked-panes"
 name = "Hooked panes"
 version = "1.0.0"
-api_version = 39
+api_version = 75
 capabilities = ["session.integration"]
 [[agent_integrations]]
 tool = "hookedhelper"
@@ -1710,14 +1715,15 @@ mode = "native_or_pane"
 [[agent_integrations.detection.pane]]
 status = "waiting"
 contains = "proceed?"
+visible = {visible_wait}
 [[agent_integrations.detection.pane]]
 status = "running"
 contains = "processing"
 [[agent_integrations.detection.pane]]
 status = "error"
 contains = "task failed"
-"#,
-        )
+"#
+        ))
         .unwrap();
         let registry =
             crate::plugin::install_test_registry(vec![crate::plugin::registry::LoadedPlugin {
@@ -1794,19 +1800,21 @@ contains = "task failed"
     #[serial_test::serial]
     fn declared_wait_uses_the_fallback_panes_shell() {
         tmux::test_helpers::require_tmux!();
-        let _home = crate::session::test_support::isolate_app_dir();
-        let (_registry, mut inst) = hooked_pane_plugin();
-        let session = inst.tmux_session().unwrap();
-        let _pane = spawn_pane(
-            session.name(),
-            "echo 'proceed?'; seq 45; printf 'shell$ '; read last",
-        );
-        assert!(wait_for_pane(session.name(), "shell$"));
-        let other = spawn_pane(&format!("{}_other", session.name()), "exec cat");
-        let metadata = live_pane_metadata(other.name(), "cat", Some(100));
-        tmux::refresh_session_cache();
-        inst.update_status_with_metadata_inner(Some(&metadata), Some(session.name()));
-        assert_eq!(inst.status, Status::Error);
+        for (visible, expected) in [(false, Status::Error), (true, Status::Waiting)] {
+            let _home = crate::session::test_support::isolate_app_dir();
+            let (_registry, mut inst) = hooked_pane_plugin_with(visible);
+            let session = inst.tmux_session().unwrap();
+            let _pane = spawn_pane(
+                session.name(),
+                "echo 'proceed?'; seq 45; printf 'shell$ '; read last",
+            );
+            assert!(wait_for_pane(session.name(), "shell$"));
+            let other = spawn_pane(&format!("{}_other", session.name()), "exec cat");
+            let metadata = live_pane_metadata(other.name(), "cat", Some(100));
+            tmux::refresh_session_cache();
+            inst.update_status_with_metadata_inner(Some(&metadata), Some(session.name()));
+            assert_eq!(inst.status, expected, "visible {visible}");
+        }
     }
 
     #[test]
