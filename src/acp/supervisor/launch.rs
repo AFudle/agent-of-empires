@@ -1509,7 +1509,8 @@ async fn launch_definition(
         .map(|row| Box::new(row.clone()));
     let definition = LaunchDefinition {
         spec,
-        proxy: proxy.or(registry_proxy),
+        // A takeover's own proxy wins: the request's may name the fallback it replaced.
+        proxy: registry_proxy.or(proxy),
         command_override: command_override.cloned().filter(|_| spec_from_registry),
         resolved,
         wrapper_substitution,
@@ -6257,6 +6258,25 @@ time.sleep(60)
                 plugin_adapter: None,
             }),
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_takeover_keeps_its_own_proxy_over_the_requests() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let (_home, tmp) = isolate_home();
+        crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "antigravity");
+        let (_, definition) = launch_definition(
+            "antigravity",
+            "antigravity",
+            None,
+            tmp.path().into(),
+            None,
+            Some(proxy_spec(ProxyFailurePolicy::Refuse)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(definition.proxy.unwrap().plugin_id, "aoe.takeover");
     }
 
     fn bad_hello() -> AcpError {
