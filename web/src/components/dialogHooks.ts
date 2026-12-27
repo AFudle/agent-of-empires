@@ -19,7 +19,6 @@ export function useDialogFocus(
   }, []);
 }
 
-/** Runs `action` with a busy flag that stays set on success (the dialog unmounts) and clears on failure. */
 /** Whether the Session behind a Structured view is building its sandbox image. */
 export const SandboxImageBuildingContext = createContext(false);
 
@@ -32,6 +31,7 @@ export function useCloseOnBuild(waiting: boolean, building: boolean, close: () =
   }, [waiting, building, close]);
 }
 
+/** Runs `action` with a busy flag that stays set on success (the dialog unmounts) and clears on failure. */
 export function useBusyAction(action: () => Promise<void>) {
   const [busy, setBusy] = useState(false);
   const run = useCallback(async () => {
