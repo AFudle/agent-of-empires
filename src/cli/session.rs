@@ -1755,10 +1755,11 @@ async fn capture_session(profile: &str, args: CaptureArgs) -> Result<()> {
     let (content, status) = if !tmux_session.exists() {
         (String::new(), "stopped".to_string())
     } else {
-        let (pane, raw) = tmux_session
-            .capture_pane_with_id(args.lines)?
-            .unwrap_or_default();
-        let status = captured_status(profile, inst, &tmux_session, &raw, args.lines, &pane);
+        let captured = tmux_session.capture_pane_with_id(args.lines)?;
+        let raw = captured.as_ref().map(|(_, raw)| raw.as_str());
+        let pane = captured.as_ref().map_or("", |(pane, _)| pane);
+        let status = captured_status(profile, inst, &tmux_session, raw, args.lines, pane);
+        let raw = captured.map(|(_, raw)| raw).unwrap_or_default();
         let content = if args.strip_ansi {
             crate::tmux::utils::strip_ansi(&raw)
         } else {
@@ -1784,20 +1785,20 @@ async fn capture_session(profile: &str, args: CaptureArgs) -> Result<()> {
     Ok(())
 }
 
-/// The status shown beside a capture. A dead pane is an error whatever its last frame reads as,
-/// as in the status poll.
+/// The status shown beside a capture, the stored one when nothing could be read. A dead pane is an
+/// error whatever its last frame reads as, as in the status poll.
 fn captured_status(
     profile: &str,
     inst: &Instance,
     session: &crate::tmux::Session,
-    raw: &str,
+    raw: Option<&str>,
     lines: usize,
     pane: &str,
 ) -> Status {
     let status = if let Some((status, _)) = inst.detect_pane_now(
         profile,
         session,
-        Some((raw, lines)),
+        raw.map(|raw| (raw, lines)),
         (!pane.is_empty()).then_some(pane),
     ) {
         status.unwrap_or(inst.status)
@@ -1810,7 +1811,7 @@ fn captured_status(
             Some(status) => status,
             None => session
                 .detect_status(profile, &rules_tool)
-                .unwrap_or_default(),
+                .unwrap_or(inst.status),
         }
     };
     match status {
@@ -3161,7 +3162,7 @@ mod dead_pane_tests {
                 std::fs::write(dir.join("status"), "running").unwrap();
             }
             let raw = session.capture_pane(50).unwrap();
-            let captured = captured_status("default", &inst, &session, &raw, 50, &pane);
+            let captured = captured_status("default", &inst, &session, Some(&raw), 50, &pane);
             if tool == "hookprobe" && dead {
                 let (direct, _) = inst
                     .detect_pane_now("default", &session, Some((&raw, 50)), Some(&pane))

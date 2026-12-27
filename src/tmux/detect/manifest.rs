@@ -274,29 +274,28 @@ impl Matcher {
                 .any(Matcher::uses_input_box)
     }
 
-    fn reads_title(&self) -> bool {
-        matches!(self.region, Some(Region::OscTitle))
+    /// Whether this clause or one inside it names a region that `is` one asked about.
+    fn reads(&self, is: fn(Region) -> bool) -> bool {
+        self.region.is_some_and(is)
             || self
                 .any
                 .iter()
                 .chain(&self.all)
                 .chain(&self.not)
-                .any(Matcher::reads_title)
+                .any(|m| m.reads(is))
     }
 
-    /// Whether a `not` reads the title; `in_title` is the region inherited from the parent.
-    fn negates_title(&self, in_title: bool) -> bool {
-        let in_title = self
-            .region
-            .map_or(in_title, |region| matches!(region, Region::OscTitle));
+    /// Whether a `not` reads such a region; `inherited` is whether the parent's is one.
+    fn negates(&self, is: fn(Region) -> bool, inherited: bool) -> bool {
+        let inherited = self.region.map_or(inherited, is);
         self.not
             .iter()
-            .any(|m| m.reads_title() || (in_title && m.region.is_none()))
+            .any(|m| m.reads(is) || (inherited && m.region.is_none()))
             || self
                 .any
                 .iter()
                 .chain(&self.all)
-                .any(|m| m.negates_title(in_title))
+                .any(|m| m.negates(is, inherited))
     }
 
     /// Whether no match is possible without the title.
@@ -309,6 +308,7 @@ impl Matcher {
     fn matches(&self, text: &str, lower: &str, ctx: &MatchContext) -> bool {
         match self.region {
             Some(Region::OscTitle) if ctx.hide_title => false,
+            Some(region) if ctx.screen.screen_unknown && region.is_screen() => false,
             Some(region) => {
                 let sliced =
                     ctx.screen
@@ -381,7 +381,14 @@ impl Rule {
 
     fn negates_title(&self) -> bool {
         self.matcher
-            .negates_title(matches!(self.region, Region::OscTitle))
+            .negates(Region::is_title, self.region.is_title())
+    }
+
+    /// Whether the rule reads a screen this read never got. A `not` over an unknown screen
+    /// proves nothing.
+    fn lacks_screen(&self, screen: &Screen) -> bool {
+        let in_screen = !self.is_hook && self.region.is_screen();
+        screen.screen_unknown && (in_screen || self.matcher.negates(Region::is_screen, in_screen))
     }
 
     fn requires_title(&self) -> bool {
@@ -406,7 +413,7 @@ impl Rule {
         markers: &std::collections::HashMap<String, Marker>,
     ) -> bool {
         let hide_title = self.hides_title(screen);
-        if hide_title && self.negates_title() {
+        if (hide_title && self.negates_title()) || self.lacks_screen(screen) {
             return false;
         }
         let ctx = MatchContext {
@@ -617,7 +624,7 @@ impl Rule {
         markers: &std::collections::HashMap<String, Marker>,
     ) -> Option<usize> {
         let hide_title = self.hides_title(screen);
-        if hide_title && self.negates_title() {
+        if (hide_title && self.negates_title()) || self.lacks_screen(screen) {
             return None;
         }
         let text = screen.region_text(self.region, prompt_marker, input_box, markers);
@@ -647,7 +654,7 @@ impl Manifest {
     pub(super) fn reads_title(&self) -> bool {
         self.rules
             .iter()
-            .any(|rule| matches!(rule.region, Region::OscTitle) || rule.matcher.reads_title())
+            .any(|rule| rule.region.is_title() || rule.matcher.reads(Region::is_title))
     }
 
     /// Whether a rule other than a hook or title rule can report idle from the screen.

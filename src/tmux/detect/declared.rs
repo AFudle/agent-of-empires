@@ -343,6 +343,29 @@ mod tests {
         }
     }
 
+    /// Without a screen a `not` over it proves nothing, while a title rule still decides.
+    #[test]
+    fn a_negated_screen_clause_needs_a_screen() {
+        for (clause, unread) in [
+            (
+                "not = [{ region = \"whole_recent\", contains = \"busy\" }]",
+                "no_rule",
+            ),
+            ("", "declared_0"),
+        ] {
+            let rules = toml::from_str(&format!(
+                "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"waiting\"\n\
+                 region = \"osc_title\"\ncontains = \"ready\"\n{clause}\n"
+            ))
+            .unwrap();
+            let declared: &'static Detector = Box::leak(Box::new(compile("t", &rules).unwrap()));
+            let observation = super::super::Observation::new("ready", None);
+            assert_eq!(declared.detect("", &observation).rule, "declared_0");
+            let observation = observation.without_screen();
+            assert_eq!(declared.detect("", &observation).rule, unread, "{clause}");
+        }
+    }
+
     #[test]
     fn a_running_hook_rule_is_bounded() {
         for (status, age, expected) in [

@@ -315,13 +315,32 @@ impl<'a> DetectionPlan<'a> {
             .map(|detector| detector.observation_key(observation))
     }
 
-    /// `clean` is the original ANSI-stripped capture, before any surface masking.
+    /// `clean` is the original ANSI-stripped capture, before any surface masking. For an
+    /// observation without a screen, a read that nothing decides has no status.
     pub fn detect<'capture>(
         &self,
         clean: &'capture str,
         observation: &Observation<'capture>,
     ) -> Detection<'capture> {
-        if let Some(status) = super::status_rules::detect(self.profile, self.rules_tool, clean) {
+        let read = self.detect_known(clean, observation);
+        if observation.screen_unknown() && read.rule == Detection::idle_by_default().rule {
+            return Detection {
+                status: None,
+                rule: crate::session::CAPTURE_FAILED_RULE,
+                ..read
+            };
+        }
+        read
+    }
+
+    fn detect_known<'capture>(
+        &self,
+        clean: &'capture str,
+        observation: &Observation<'capture>,
+    ) -> Detection<'capture> {
+        let configured = (!observation.screen_unknown())
+            .then(|| super::status_rules::detect(self.profile, self.rules_tool, clean));
+        if let Some(status) = configured.flatten() {
             return Detection {
                 status: Some(status),
                 visible: true,

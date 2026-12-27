@@ -103,6 +103,7 @@ pub struct Observation<'a> {
     title: &'a str,
     hook: Option<HookObservation>,
     title_unknown: bool,
+    screen_unknown: bool,
 }
 
 impl<'a> Observation<'a> {
@@ -111,6 +112,7 @@ impl<'a> Observation<'a> {
             title,
             hook,
             title_unknown: false,
+            screen_unknown: false,
         }
     }
 
@@ -127,6 +129,17 @@ impl<'a> Observation<'a> {
     pub fn without_title(mut self) -> Self {
         self.title_unknown = true;
         self
+    }
+
+    /// The capture failed, so no rule that reads the screen can match, even one that a blank
+    /// screen satisfies.
+    pub fn without_screen(mut self) -> Self {
+        self.screen_unknown = true;
+        self
+    }
+
+    pub(super) fn screen_unknown(&self) -> bool {
+        self.screen_unknown
     }
 
     pub fn hook(&self) -> Option<HookObservation> {

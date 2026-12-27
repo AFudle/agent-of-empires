@@ -3,8 +3,12 @@
 
 use super::*;
 
-/// The rule [`Instance::detect_pane_now`] reports when the pane could not be captured.
+/// The rule a status read reports when the pane could not be captured and nothing else decides.
 pub const CAPTURE_FAILED_RULE: &str = "capture_failed";
+
+/// The `last_error` of a kept Error that has no explanation while its pane can't be read.
+const PANE_UNREAD_ERROR: &str =
+    "AoE could not read this Session's terminal. The Session is still in tmux, and AoE keeps trying.";
 
 /// The rule `Instance::detect_pane_for_input` reports when an owned Session's visible rows
 /// cannot be read, so its dialog check could not run.
@@ -658,6 +662,9 @@ impl Instance {
                     self.detection.observation_key = None;
                     self.detection.hook = None;
                     self.detection.ended = false;
+                } else if self.last_error.as_deref() == Some(PANE_UNREAD_ERROR) {
+                    // This poll reads the pane again.
+                    self.last_error.clear();
                 }
             }
         }
@@ -776,8 +783,27 @@ impl Instance {
                 self.title, hook_tool, hook.age);
         }
 
-        let pane_content = capture_for_status(&session, metadata, 50);
-        let detected = if pane_tool == "prime-agent" {
+        let captured = try_capture_for_status(&session, status_pane(&session, metadata), 50);
+        // A dead pane needs no screen, and neither does what prime-agent itself reports.
+        let unread = captured.is_none() && !is_dead;
+        let pane_content = captured.map(|(_, text)| text).unwrap_or_default();
+        let prime_live = |inst: &Self| {
+            metadata
+                .and_then(|metadata| metadata.pane_pid)
+                .or_else(|| session.get_pane_pid())
+                .and_then(|pid| inst.prime_live_status(pid))
+        };
+        let detected = if unread {
+            let live = (pane_tool == "prime-agent"
+                && !tmux::status_rules::has_rules(&self.source_profile, &pane_tool))
+            .then(|| prime_live(self))
+            .flatten();
+            let Some(live) = live else {
+                self.explain_unread_error();
+                return ModeEvidence::Unread;
+            };
+            live
+        } else if pane_tool == "prime-agent" {
             if is_dead {
                 Status::Error
             } else {
@@ -786,12 +812,7 @@ impl Instance {
                     &pane_tool,
                     &crate::tmux::utils::strip_ansi(&pane_content),
                 )
-                .or_else(|| {
-                    metadata
-                        .and_then(|metadata| metadata.pane_pid)
-                        .or_else(|| session.get_pane_pid())
-                        .and_then(|pid| self.prime_live_status(pid))
-                })
+                .or_else(|| prime_live(self))
                 .unwrap_or_else(|| {
                     if self.pane_is_stale_shell(metadata, &session) {
                         Status::Idle
@@ -820,14 +841,18 @@ impl Instance {
             && !has_command_override
             && !is_dead
             && self.pane_is_stale_shell(metadata, &session);
-        self.status = resolve_detected_status(
-            detected,
-            is_dead,
-            shell_stale,
-            has_command_override,
-            &pane_content,
-            &self.tool,
-        );
+        self.status = if unread {
+            detected
+        } else {
+            resolve_detected_status(
+                detected,
+                is_dead,
+                shell_stale,
+                has_command_override,
+                &pane_content,
+                &self.tool,
+            )
+        };
 
         tracing::trace!(target: "session.store", "status '{}': final={:?}", self.title, self.status);
 
@@ -848,6 +873,13 @@ impl Instance {
             self.last_error_evidence = None;
         }
         ModeEvidence::Unread
+    }
+
+    /// Gives an Error kept over an unread pane a text when it has none.
+    fn explain_unread_error(&mut self) {
+        if self.status == Status::Error && self.last_error.is_none() {
+            self.last_error.set(PANE_UNREAD_ERROR);
+        }
     }
 
     pub(crate) const HOOK_RULE: &str = "hook";
@@ -1428,7 +1460,9 @@ impl Instance {
         let capture_ok = captured.is_some();
         let (pane_id, pane_content) = captured.unwrap_or_default();
         // A capture that fell back to another pane has no title of its own.
-        let observation = if capture_ok && target.as_ref() != Some(&pane_id) {
+        let observation = if !capture_ok {
+            observation.without_screen()
+        } else if target.as_ref() != Some(&pane_id) {
             tmux::Observation::with_title_read(None, observed_hook)
         } else {
             observation
@@ -1447,9 +1481,26 @@ impl Instance {
         };
 
         // Nothing runs behind a dead pane's viewer, so it resolves as any dead pane does below.
-        let Some(candidate) = detection.status.or(is_dead.then_some(Status::Idle)) else {
-            // The screen is a live agent-owned viewer; the last known status
+        let candidate = detection.status.or(is_dead.then_some(Status::Idle));
+        // A visible wait is the agent's live chrome, not text left above a shell.
+        let declared_wait = !is_dead && !detection.visible && plan.declared_wait(detection.status);
+        let shell_stale = !declared_wait
+            && (candidate == Some(Status::Idle)
+                || (candidate == Some(Status::Waiting) && !detection.visible))
+            && !self.has_command_override()
+            && !is_dead
+            && if policy.observe_ownership {
+                !live_owned
+            } else {
+                self.pane_is_stale_shell(metadata, session)
+            };
+        // Only the screen says how an agent left its pane to a shell.
+        let Some(candidate) = candidate.filter(|_| capture_ok || !shell_stale) else {
+            // The screen is a live agent-owned viewer, or was not read; the last known status
             // stands rather than being overwritten by what a pager shows.
+            if !capture_ok {
+                self.explain_unread_error();
+            }
             self.stamp_capture(capture_ok, activity, captured_at, is_dead);
             self.detection.rule = Some(detection.rule);
             self.detection.observation_key = observation_key;
@@ -1460,30 +1511,20 @@ impl Instance {
             return mode_evidence;
         };
 
-        // A visible wait is the agent's live chrome, not text left above a shell.
-        let declared_wait = !is_dead && !detection.visible && plan.declared_wait(detection.status);
         let (candidate, rule, shell_stale) = if declared_wait {
             let pane = capture_ok.then_some(pane_id.as_str());
             match self.declared_wait_on_shell(&plan, pane, &clean, is_dead) {
                 Some((status, rule)) => (status, rule, true),
                 None => (candidate, detection.rule, false),
             }
+        } else if !capture_ok && !is_dead {
+            (candidate, detection.rule, false)
         } else {
-            let has_command_override = self.has_command_override();
-            let shell_stale = (candidate == Status::Idle
-                || (candidate == Status::Waiting && !detection.visible))
-                && !has_command_override
-                && !is_dead
-                && if policy.observe_ownership {
-                    !live_owned
-                } else {
-                    self.pane_is_stale_shell(metadata, session)
-                };
             let status = resolve_detected_status(
                 candidate,
                 is_dead,
                 shell_stale,
-                has_command_override,
+                self.has_command_override(),
                 &pane_content,
                 &self.tool,
             );
@@ -1502,9 +1543,13 @@ impl Instance {
                     self.name_refused_restart(None, diagnostic.clone());
                 }
                 if self.last_error.is_none() {
-                    self.last_error.set(
-                        diagnostic.unwrap_or_else(|| summarize_error_from_pane(&pane_content)),
-                    );
+                    self.last_error.set(diagnostic.unwrap_or_else(|| {
+                        if capture_ok || is_dead {
+                            summarize_error_from_pane(&pane_content)
+                        } else {
+                            PANE_UNREAD_ERROR.to_string()
+                        }
+                    }));
                 }
                 self.record_terminal_error(
                     ErrorEvidenceSource::TerminalText,
@@ -2040,6 +2085,44 @@ contains = "task failed"
             );
         }
         crate::hooks::cleanup_hook_status_dir(&inst.id);
+    }
+
+    /// A failed capture is an unknown screen, not a blank one: only a hook decides, else the last
+    /// verdict stands, and a kept Error always has a text.
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_capture_keeps_the_last_verdict_unless_a_hook_decides() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        let cache = crate::tmux::SessionCacheGuard::capture();
+        // kiro has no detection manifest. No pane exists, so every capture fails.
+        for (tool, before, hook, expected) in [
+            ("claude", Status::Waiting, None, Status::Waiting),
+            ("claude", Status::Running, None, Status::Running),
+            ("claude", Status::Waiting, Some("idle"), Status::Idle),
+            ("claude", Status::Error, None, Status::Error),
+            ("kiro", Status::Waiting, None, Status::Waiting),
+            ("kiro", Status::Error, None, Status::Error),
+        ] {
+            let mut inst = Instance::new("aoe_test_failed_capture", "/tmp");
+            inst.tool = tool.into();
+            inst.view = crate::session::View::Terminal;
+            inst.status = before;
+            let name = tmux::Session::generate_name(&inst.id, &inst.title);
+            cache.force_present(&[name.as_str()]);
+            if let Some(hook) = hook {
+                write_hook_status(&inst.id, hook);
+            }
+            let metadata = agent_pane_metadata(tool, None);
+            // A second failure agrees with nothing either.
+            for _ in 0..2 {
+                cache.force_present(&[name.as_str()]);
+                inst.update_status_with_metadata_inner(Some(&metadata), Some(&name));
+                assert_eq!(inst.status, expected, "{tool} {before:?} {hook:?}");
+            }
+            let text = (expected == Status::Error).then_some(PANE_UNREAD_ERROR);
+            assert_eq!(inst.last_error.as_deref(), text, "{tool} {before:?}");
+            crate::hooks::cleanup_hook_status_dir(&inst.id);
+        }
     }
 
     /// A plugin's `keep_status` match, or no match, publishes nothing, so the hook alone can hold

@@ -2043,7 +2043,7 @@ impl Session {
     }
 
     pub fn detect_status(&self, profile: &str, tool: &str) -> Result<Status> {
-        let content = self.capture_pane(50)?;
+        let content = self.try_capture_pane(50)?;
         Ok(super::status_detection::detect_status_from_content_in(
             profile, &content, tool,
         ))
