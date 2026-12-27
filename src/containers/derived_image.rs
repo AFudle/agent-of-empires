@@ -216,7 +216,7 @@ impl RuntimeBuilder<'_> {
     }
 
     /// Podman can also answer as `docker`: through its shim, or its socket behind Docker's CLI.
-    /// `version` names it in both cases.
+    /// `version` names it, except the shim of Podman 3, known by its `API Version:` spelling.
     fn is_podman(&self) -> Result<bool> {
         if self.runtime.kind == RuntimeKind::Podman {
             return Ok(true);
@@ -229,7 +229,8 @@ impl RuntimeBuilder<'_> {
             let stderr = tail(&output.stderr);
             return Err(other_error(format!("docker version failed: {stderr}")));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).contains("Podman"))
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout.contains("Podman") || stdout.contains("API Version:"))
     }
 
     /// Podman reports ONBUILD steps nowhere but in the config of a saved image. An image ID
@@ -677,7 +678,7 @@ case "$*" in
     "image inspect aoe-sandbox:"*) [ -e built ] || { echo "Error: No such image" >&2; exit 1; } ;;
     "image inspect --format"*) echo sha256:0123456789abcdef ;;
     "image inspect"*) [ -e onbuild ] && steps='"RUN x"'; echo "[{\"Config\":{\"OnBuild\":[$steps]}}]" ;;
-    version) [ ! -e shim ] || echo "Client: Podman Engine"; [ ! -e down ] ;;
+    version) [ ! -e shim ] || echo "API Version: 3.4.4"; [ ! -e down ] ;;
     save*) echo junk; [ ! -e fail ] || { echo "no space" >&2; exit 1; } ;;
     build*) cat >> log; while [ ! -e go ]; do sleep 0.05; done; [ ! -e fail ] && touch built ;;
 esac
