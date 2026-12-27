@@ -172,8 +172,9 @@ fn hook_reusable(
         && last.modified == modified
         && hook.read_at >= last.read_at
         && !bounds.into_iter().any(|bound| {
-            let crossing = modified + bound;
-            crossing > last.read_at && crossing <= hook.read_at
+            modified
+                .checked_add(bound)
+                .is_some_and(|crossing| crossing > last.read_at && crossing <= hook.read_at)
         })
 }
 

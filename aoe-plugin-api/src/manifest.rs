@@ -2580,8 +2580,9 @@ fn validate_agent_pane_rules(
         check(
             rule.hook
                 .as_ref()
-                .is_none_or(|hook| hook.max_age_secs != Some(0)),
-            format!("{at}.hook.max_age_secs must be at least 1"),
+                .and_then(|hook| hook.max_age_secs)
+                .is_none_or(|secs| (1..=86400).contains(&secs)),
+            format!("{at}.hook.max_age_secs must be 1..=86400"),
         );
         let mut nodes = Vec::new();
         collect_pane_clauses(at, 0, rule, &mut nodes);
@@ -4235,6 +4236,7 @@ mod tests {
                 "nested deeper than 3",
             ),
             ("status = \"idle\"\nregex = '\\w{250}'", "regex must be a regex"),
+            ("status = \"idle\"\nhook = { status = \"idle\", max_age_secs = 86401 }", "must be 1..=86400"),
         ] {
             let error = rule(75, keys).unwrap_err();
             assert!(error.contains(expected), "{keys}: {error}");
