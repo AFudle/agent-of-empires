@@ -1119,15 +1119,10 @@ fn remove_unused_versions(parent: &Path, current: &Path) {
     }
 }
 
-/// Remove every version of `plugin_id`'s adapters that no runner leases, and the dirs that
-/// empty out.
-pub fn remove_plugin_adapters(app_dir: &Path, plugin_id: &str) {
-    remove_plugin_adapters_inner(app_dir, plugin_id, true);
-}
-
-/// With `wait` false (the orphan sweep), a binary dir is skipped when its install lock is
-/// held or, once the lock is taken, config lists the plugin again.
-fn remove_plugin_adapters_inner(app_dir: &Path, plugin_id: &str, wait: bool) {
+/// Remove the installs of `plugin_id`'s adapters that it no longer declares, all of them once it
+/// is uninstalled. A version a runner leases and a binary dir an install is using stay for a
+/// later sweep.
+pub fn remove_undeclared_plugin_adapters(app_dir: &Path, plugin_id: &str) {
     let Some(root) = plugin_adapters_dir(app_dir, plugin_id) else {
         return;
     };
@@ -1149,13 +1144,13 @@ fn remove_plugin_adapters_inner(app_dir: &Path, plugin_id: &str, wait: bool) {
                 else {
                     break;
                 };
-                let locked = if wait {
-                    install_lock.lock().is_ok()
-                } else {
-                    install_lock.try_lock().is_ok()
-                };
-                if !locked
-                    || (!wait && plugin_is_listed(plugin_id))
+                if install_lock.try_lock().is_err()
+                    || adapter_is_declared(
+                        app_dir,
+                        plugin_id,
+                        &agent.file_name(),
+                        &entry.file_name(),
+                    )
                     || clean_locked_binary_dir(&parent, &install_lock)
                 {
                     break;
@@ -1165,6 +1160,35 @@ fn remove_plugin_adapters_inner(app_dir: &Path, plugin_id: &str, wait: bool) {
         let _ = std::fs::remove_dir(&agent_dir);
     }
     let _ = std::fs::remove_dir(&root);
+}
+
+/// Whether the installed `plugin_id` declares `binary` as `agent_id`'s adapter. Read from disk:
+/// the registry leaves out disabled plugins, and another process may have updated this one.
+/// Without a readable manifest, every adapter of a plugin config lists counts as declared.
+fn adapter_is_declared(
+    app_dir: &Path,
+    plugin_id: &str,
+    agent_id: &std::ffi::OsStr,
+    binary: &std::ffi::OsStr,
+) -> bool {
+    let path = crate::plugin::plugins_dir_in(app_dir)
+        .join(plugin_id)
+        .join("aoe-plugin.toml");
+    let manifest = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| aoe_plugin_api::PluginManifest::from_toml_str(&text).ok());
+    let Some(manifest) = manifest else {
+        return plugin_is_listed(plugin_id);
+    };
+    manifest
+        .agent_integrations
+        .iter()
+        .filter_map(|integration| integration.acp.as_ref())
+        .filter(|acp| agent_id == acp.id.as_str())
+        .filter_map(|acp| acp.adapter.as_ref())
+        .any(|adapter| {
+            binary == crate::acp::resolved_agent::adapter_binary(&adapter.upstream_package)
+        })
 }
 
 /// Remove the unleased versions in `parent`, and `parent` when none is left, while holding
@@ -1184,17 +1208,14 @@ fn clean_locked_binary_dir(parent: &Path, lock: &std::fs::File) -> bool {
     true
 }
 
-/// Remove the adapter installs of plugins no longer installed, which an uninstall left
-/// because a runner leased them. Leased versions and installs in progress stay.
+/// Remove the adapter installs no plugin declares any more, which an update or an uninstall left.
 fn sweep_orphaned_plugin_adapters(app_dir: &Path) {
-    let plugins = crate::plugin::plugins_dir_in(app_dir);
     let Ok(entries) = std::fs::read_dir(app_dir.join("acp-worker").join("plugin-adapters")) else {
         return;
     };
     for entry in entries.flatten() {
-        let id = entry.file_name();
-        if let Some(id) = id.to_str().filter(|id| !plugins.join(id).exists()) {
-            remove_plugin_adapters_inner(app_dir, id, false);
+        if let Some(id) = entry.file_name().to_str() {
+            remove_undeclared_plugin_adapters(app_dir, id);
         }
     }
 }
@@ -1802,11 +1823,11 @@ mod tests {
         std::fs::write(parent.join(".install.lock"), b"").unwrap();
         let lease = hold_version_lease(&leased).unwrap();
 
-        remove_plugin_adapters(&app_dir, "acme");
+        remove_undeclared_plugin_adapters(&app_dir, "acme");
         assert!(leased.exists() && !unused.exists());
 
         drop(lease);
-        remove_plugin_adapters(&app_dir, "acme");
+        remove_undeclared_plugin_adapters(&app_dir, "acme");
         assert!(!root.exists());
     }
 
@@ -1839,18 +1860,23 @@ mod tests {
         assert!(parent.exists());
     }
 
-    /// The sweep clears an uninstalled plugin's leftover install and keeps an installed one's,
-    /// and one whose tree an update moved aside while config still lists it.
+    /// The sweep keeps what an installed plugin declares and clears what an update or an
+    /// uninstall left: a renamed agent, another binary, a dropped adapter, a gone plugin.
     #[test]
     #[serial_test::serial]
-    fn sweep_removes_adapters_of_uninstalled_plugins_only() {
+    fn sweep_removes_only_undeclared_adapters() {
         let _app = crate::session::test_support::isolate_app_dir();
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        crate::session::test_support::install_zeta_acp_plugin(
+            "[agent_integrations.acp.adapter]\nupstream_package = \"@acme/zeta\"\n\
+             upstream_pin = \"1.0.0\"\npackage_dir = \"adapter\"\n",
+        );
         let app_dir = crate::session::get_app_dir().unwrap();
-        let version = |id: &str| {
+        let version = |[id, agent, binary]: [&str; 3]| {
             let parent = plugin_adapters_dir(&app_dir, id)
                 .unwrap()
-                .join("a")
-                .join("b");
+                .join(agent)
+                .join(binary);
             let dir = parent.join("v");
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(LEASE_FILE), b"").unwrap();
@@ -1858,24 +1884,31 @@ mod tests {
             std::fs::write(parent.join(".install.lock"), b"").unwrap();
             dir
         };
-        let (orphan, kept, updating) = (version("gone"), version("here"), version("updating"));
-        std::fs::create_dir_all(crate::plugin::plugins_dir_in(&app_dir).join("here")).unwrap();
+        let declared = version(["aoe.zeta", "zeta", "zeta"]);
+        let renamed = version(["aoe.zeta", "old-zeta", "zeta"]);
+        let rebuilt = version(["aoe.zeta", "zeta", "old-zeta"]);
+        let gone = version(["gone", "a", "b"]);
+        // An update moved its tree aside: config lists it, with no manifest to read.
+        let updating = version(["updating", "a", "b"]);
         crate::session::update_config(|config| {
             config.plugins.insert("updating".into(), Default::default())
         })
         .unwrap();
-        let lease = hold_version_lease(&orphan).unwrap();
+        let lease = hold_version_lease(&gone).unwrap();
 
         sweep_orphaned_plugin_adapters(&app_dir);
-        assert!(orphan.exists(), "a leased orphan stays");
+        assert!(declared.exists() && updating.exists());
+        assert!(!renamed.exists() && !rebuilt.exists());
+        assert!(gone.exists(), "a leased orphan stays");
 
         drop(lease);
+        crate::session::test_support::install_zeta_acp_plugin("");
         sweep_orphaned_plugin_adapters(&app_dir);
-        assert!(!orphan.exists() && kept.exists() && updating.exists());
+        assert!(!gone.exists() && !declared.exists() && updating.exists());
     }
 
-    /// The best-effort sweep skips a binary dir whose install lock is held instead of
-    /// waiting on it.
+    /// The sweep, which an uninstall runs too, skips a binary dir whose install lock is held
+    /// instead of waiting on it.
     #[test]
     #[serial_test::serial]
     fn sweep_skips_a_binary_dir_with_a_held_install_lock() {

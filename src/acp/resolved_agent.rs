@@ -261,6 +261,12 @@ impl ResolvedAcpAgent {
     }
 }
 
+/// The binary a declared adapter runs: its package's name without the scope.
+pub(crate) fn adapter_binary(upstream_package: &str) -> &str {
+    let package = upstream_package.trim();
+    package.rsplit('/').next().unwrap_or(package)
+}
+
 /// The adapter a proxy wraps: the declared upstream package's binary (its unscoped name, a
 /// bare command the usual lookup resolves), else the built-in adapter being taken over, else
 /// a command named like the tool. Declared `adapter_args` replace that command's arguments.
@@ -270,13 +276,10 @@ fn adapter_argv(
     bundled: Option<&AgentSpec>,
 ) -> (String, Vec<String>) {
     let (command, args) = match (&acp.adapter, bundled) {
-        (Some(adapter), _) => {
-            let package = adapter.upstream_package.trim();
-            (
-                package.rsplit('/').next().unwrap_or(package).to_string(),
-                Vec::new(),
-            )
-        }
+        (Some(adapter), _) => (
+            adapter_binary(&adapter.upstream_package).to_string(),
+            Vec::new(),
+        ),
         (None, Some(spec)) => (spec.command.clone(), spec.args.clone()),
         (None, None) => (tool.to_string(), Vec::new()),
     };

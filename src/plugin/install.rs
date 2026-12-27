@@ -2429,7 +2429,7 @@ fn remove_external(id: &str) -> Result<()> {
     remove_owned_tree(&dir).with_context(|| format!("removing {}", dir.display()))?;
     update_config(|config| config.plugins.remove(id))?;
     if let Ok(app_dir) = crate::session::get_app_dir() {
-        crate::acp::adapters::remove_plugin_adapters(&app_dir, id);
+        crate::acp::adapters::remove_undeclared_plugin_adapters(&app_dir, id);
     }
     let mut lock = Lockfile::load()?;
     if lock.remove(id) {
