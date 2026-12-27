@@ -520,6 +520,13 @@ impl DeclaredAgent {
         self.plugin_id() == plugin && self.contribution().session_id.is_some()
     }
 
+    /// Whether the plugin can say with `session.capture.exists` that a minted id was written.
+    pub(crate) fn confirms_ids(&self) -> bool {
+        self.contribution().session_id.is_some()
+            && self.registry.all()[self.plugin_index].manifest.api_version
+                >= super::host_api::CAPTURE_EXISTS_API_VERSION
+    }
+
     /// Whether the declaration mints the conversation id itself on a fresh launch in this context.
     pub(crate) fn preassigns_in(&self, sandboxed: bool) -> bool {
         self.with_definition(|definition| {

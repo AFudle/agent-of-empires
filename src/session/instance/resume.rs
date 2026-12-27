@@ -1013,33 +1013,26 @@ impl Instance {
             })
     }
 
-    /// The unconfirmed id the last launch minted, when this declaration ran it and still mints.
+    /// The unconfirmed id the last launch minted, when the plugin that captured it can confirm it.
     fn unconfirmed_mint(&self) -> Option<UnwrittenMint> {
         let declared = self
             .declared_agent()
-            .filter(|agent| agent.preassigns_in(self.is_sandboxed()))?;
+            .filter(|agent| agent.confirms_ids() && agent.preassigns_in(self.is_sandboxed()))?;
         if !self.resume_intent.is_default() {
             return None;
         }
         let (launch_id, plugin) = match (&self.active_execution, &self.unresolved_launch) {
-            (Some(active), _) => (
-                &active.launch_id,
-                active.capture_plugin.as_deref().or_else(|| {
-                    let launched = self.launch_declaration.as_ref()?;
-                    Some(launched.plugin.as_str())
-                }),
-            ),
-            (None, Some(launch)) => (&launch.launch_id, Some(launch.plugin.as_str())),
+            (Some(active), _) => (&active.launch_id, active.capture_plugin.as_deref()?),
+            (None, Some(launch)) => (&launch.launch_id, launch.plugin.as_str()),
             (None, None) => return None,
         };
-        // Without a worker, a tool no fallback can launch names no plugin.
-        let ran_it = plugin.map_or_else(
-            || crate::plugin::bundled_agents::definition(&self.tool).is_none(),
-            |plugin| plugin == declared.plugin_id(),
-        );
         self.minted_launch
             .as_ref()
-            .filter(|minted| ran_it && !minted.confirmed && minted.launch_id == *launch_id)
+            .filter(|minted| {
+                !minted.confirmed
+                    && minted.launch_id == *launch_id
+                    && plugin == declared.plugin_id()
+            })
             .map(|minted| UnwrittenMint {
                 session_id: minted.session_id.clone(),
                 plugin: declared.plugin_id().to_owned(),

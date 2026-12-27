@@ -722,7 +722,7 @@ fn session_capture_set(
 }
 
 /// `session.capture.exists` needs this manifest `api_version`.
-const CAPTURE_EXISTS_API_VERSION: u32 = 75;
+pub(crate) const CAPTURE_EXISTS_API_VERSION: u32 = 75;
 
 /// Report whether the conversation the host minted for a row exists in the provider's store.
 ///

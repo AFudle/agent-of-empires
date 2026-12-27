@@ -2238,7 +2238,8 @@ mod tests {
     struct Relaunch {
         plugin: &'static str,
         tool: &'static str,
-        worker: bool,
+        /// A replacement in the plugin's manifest.
+        manifest: (&'static str, &'static str),
         sandboxed: bool,
         restart: bool,
         lives: &'static str,
@@ -2247,24 +2248,23 @@ mod tests {
     const RELAUNCH: Relaunch = Relaunch {
         plugin: "acme.capture",
         tool: "capture-helper",
-        worker: true,
+        manifest: ("", ""),
         sandboxed: false,
         restart: true,
         lives: "*--session-id*) exec sleep 60 ;;",
     };
 
-    /// Reinstall `plugin` without the worker method that reports session ids.
-    fn drop_worker(plugin: &str, tool: &str) {
+    /// Reinstall `plugin` with `from` replaced by `to` in its manifest.
+    fn rewrite_manifest(plugin: &str, (from, to): (&str, &str)) {
         let path = crate::plugin::plugins_dir()
             .unwrap()
             .join(plugin)
             .join("aoe-plugin.toml");
         let manifest = std::fs::read_to_string(path).unwrap();
-        let method = format!("[agent_integrations.session_id]\nmethod = \"{tool}.session_id\"\n");
-        assert!(manifest.contains(&method));
+        assert!(manifest.contains(from), "{manifest}");
         crate::plugin::host_api::tests::install_plugin_manifest(
             plugin,
-            &manifest.replace(&method, ""),
+            &manifest.replace(from, to),
         );
     }
 
@@ -2278,16 +2278,14 @@ mod tests {
         let Relaunch {
             plugin,
             tool,
-            worker,
+            manifest,
             sandboxed,
             restart,
             lives,
         } = relaunch;
         let tmp = tempfile::tempdir().unwrap();
         let (_guards, id) = preassigned_row(tmp.path(), plugin, tool, sandboxed);
-        if !worker {
-            drop_worker(plugin, tool);
-        }
+        rewrite_manifest(plugin, manifest);
         crate::session::config::update_config(|config| config.systemd.enabled = false).unwrap();
         let log = tmp.path().join("launches");
         let _agent = install_login_shell_path_command(
@@ -2494,39 +2492,52 @@ mod tests {
     }
 
     /// A declaration may preassign without a worker that reports: its unresolved launch is still
-    /// on record, so the next one resumes, and an unwritten id is still started again.
+    /// on record, so the next one resumes.
     #[test]
     #[serial_test::serial]
-    fn a_workerless_preassigned_id_resumes_and_is_started_again() {
+    fn a_workerless_unresolved_id_is_recorded_and_resumes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_guards, id) = preassigned_row(tmp.path(), "aoe.capture", "claude", true);
+        rewrite_manifest(
+            "aoe.capture",
+            (
+                "[agent_integrations.session_id]\nmethod = \"claude.session_id\"\n",
+                "",
+            ),
+        );
+        let (_, first) = publish_start(&id, true);
+        assert_eq!(first.unresolved_launch.unwrap().plugin, "aoe.capture");
+        assert!(publish_start(&id, true).0.is_existing);
+    }
+
+    /// A plugin that can never confirm an id leaves every conversation unconfirmed, so a failed
+    /// resume says nothing about whether this one was written.
+    #[test]
+    #[serial_test::serial]
+    fn an_id_its_plugin_cannot_confirm_is_not_started_again() {
         crate::tmux::test_helpers::require_tmux!();
-        let takeover = ("aoe.capture", "claude");
-        {
-            let tmp = tempfile::tempdir().unwrap();
-            let (_guards, id) = preassigned_row(tmp.path(), takeover.0, takeover.1, true);
-            drop_worker(takeover.0, takeover.1);
-            let (_, first) = publish_start(&id, true);
-            assert_eq!(first.unresolved_launch.unwrap().plugin, takeover.0);
-            assert!(publish_start(&id, true).0.is_existing);
-        }
-        for ((plugin, tool), sandboxed) in [
-            ((RELAUNCH.plugin, RELAUNCH.tool), false),
-            ((RELAUNCH.plugin, RELAUNCH.tool), true),
-            (takeover, false),
-        ] {
-            let (outcome, _, launches) = relaunch_unwritten(
+        let workerless = (
+            "[agent_integrations.session_id]\nmethod = \"capture-helper.session_id\"\n",
+            "",
+        );
+        let too_old = ("api_version = 75", "api_version = 74");
+        for (manifest, sandboxed) in [(workerless, false), (workerless, true), (too_old, false)] {
+            let (outcome, [_, stored], launches) = relaunch_unwritten(
                 Relaunch {
-                    plugin,
-                    tool,
-                    worker: false,
+                    manifest,
                     sandboxed,
                     ..RELAUNCH
                 },
                 |_| {},
             );
+            let sid = stored.agent_session_id.unwrap();
             assert_eq!(
-                (outcome, launches.len()),
-                (StartOutcome::Fresh, 2),
-                "{tool} sandboxed={sandboxed} {launches:?}"
+                (outcome, launches),
+                (
+                    StartOutcome::ResumeFailed { sid: sid.clone() },
+                    vec![format!("--resume {sid}")]
+                ),
+                "{manifest:?} sandboxed={sandboxed}"
             );
         }
     }
