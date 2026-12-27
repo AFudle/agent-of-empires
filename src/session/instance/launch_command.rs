@@ -1179,7 +1179,7 @@ impl Instance {
             return Ok(());
         }
         Err(anyhow::anyhow!(
-            "conversation {sid} belongs to plugin {}, which no longer provides {}; launch refused without replacing it; restore that plugin, or rebind with aoe session set-session-id {} {sid}",
+            "conversation {sid} belongs to plugin {}, which no longer provides {}, so it was not started and the conversation is kept. Restore that plugin to resume it, or run aoe session set-session-id {} \"\" and start the session again, which begins a new conversation",
             launch.plugin, self.tool, self.id
         )
         .context(ManagedResumeRefused(
