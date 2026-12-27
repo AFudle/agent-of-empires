@@ -697,6 +697,9 @@ impl PluginHost {
             ids = ?all.iter().map(|p| p.id()).collect::<Vec<_>>(),
             "plugin registry loaded"
         );
+        for notice in registry.withdrawal_notices() {
+            tracing::warn!(target: "plugin.host", "{notice}");
+        }
         for err in registry.load_errors() {
             tracing::warn!(
                 target: "plugin.host",

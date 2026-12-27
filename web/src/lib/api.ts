@@ -972,6 +972,8 @@ export interface PluginUpdateStatus {
   current: string;
   available: string | null;
   needs_update: boolean;
+  /** How to replace an installed version that was withdrawn. Absent in a check that an older AoE saved. */
+  withdrawn?: "update" | "reinstall" | "no_replacement" | null;
   error: string | null;
 }
 

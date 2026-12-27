@@ -5,6 +5,7 @@ import { BUTTON_DANGER_GHOST_SM, BUTTON_INLINE, BUTTON_SECONDARY_SM, CARD, ROWS 
 import { Notice, PanelMessage } from "../panelParts";
 import { PluginBadges } from "./PluginBadges";
 import { PluginIdentityIcon } from "./PluginIdentityIcon";
+import { withdrawnHint } from "./installedPlugins";
 import { SettingsFoldsOutlet } from "./SettingsFolds";
 import { SettingsGroup } from "./SettingsGroup";
 import { SuggestionSwitch } from "./suggestionsShared";
@@ -50,6 +51,7 @@ export function PluginPage({
 }: Props) {
   const slots = uniqueSlots(plugin.ui_contributions ?? []);
   const external = !plugin.builtin && !!plugin.source;
+  const hint = withdrawnHint(update, readOnly);
   return (
     <div className="space-y-6" data-testid={`plugin-page-${plugin.id}`}>
       <div className={`${CARD} flex items-start gap-3 py-3.5`}>
@@ -79,7 +81,9 @@ export function PluginPage({
         <Notice tone="warning" title="This version was withdrawn">
           <p>
             AoE no longer loads {plugin.name} {plugin.version}.
-            {!readOnly && ` ${update?.needs_update ? "Update it" : "Check for updates"} below, or uninstall it.`}
+            {hint
+              ? ` ${hint}`
+              : !readOnly && ` ${update?.needs_update ? "Update it" : "Check for updates"} below, or uninstall it.`}
           </p>
         </Notice>
       )}
@@ -120,7 +124,11 @@ export function PluginPage({
                 </button>
               ) : (
                 <button type="button" className={BUTTON_INLINE} disabled={checking} onClick={onCheckUpdate}>
-                  {checking ? "Checking…" : update && !update.error ? "Up to date" : "Check for updates"}
+                  {checking
+                    ? "Checking…"
+                    : update && !update.error && !update.withdrawn
+                      ? "Up to date"
+                      : "Check for updates"}
                 </button>
               ))}
           </Line>

@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 use super::{centered_rect, DialogResult};
 use crate::plugin::changelog::{ChangelogEntry, UpdateChangelog};
 use crate::plugin::discover::{DiscoveryBadge, DiscoveryResult};
+use crate::plugin::featured::Withdrawn;
 use crate::plugin::install::{
     capability_note, InstallConsent, LiveRestart, LiveToggle, ReapproveConsent, UpdateConsent,
     UpdatePreview,
@@ -855,9 +856,19 @@ impl PluginManagerDialog {
             return;
         };
         if row.withdrawn {
+            let next = match self.updates.get(&row.id) {
+                Some(u) if u.needs_update => "Press u to update it, or x to uninstall it.",
+                Some(u) if u.withdrawn == Some(Withdrawn::NoReplacement) => {
+                    "There is no replacement yet. Check again later, or press x to uninstall it."
+                }
+                Some(u) if u.withdrawn == Some(Withdrawn::Reinstall) => {
+                    "To replace it, press x to uninstall it, then d to install it again."
+                }
+                _ => "Press c to check for a replacement, or x to uninstall it.",
+            };
             self.info = Some(format!(
-                "{} {} was withdrawn. Press c to check for a replacement, or x to uninstall it.",
-                row.id, row.version
+                "{} {} was withdrawn. {next}",
+                row.name, row.version
             ));
             return;
         }
@@ -1251,9 +1262,14 @@ impl PluginManagerDialog {
                     // external plugins; "all up to date" would read as if the
                     // builtin rows had been checked.
                     let empty = statuses.is_empty();
+                    let stuck = statuses
+                        .iter()
+                        .any(|s| s.withdrawn.is_some() && !s.needs_update);
                     self.updates = statuses.into_iter().map(|s| (s.id.clone(), s)).collect();
                     self.info = Some(if empty {
                         "No external plugins installed.".to_string()
+                    } else if stuck && outdated == 0 && errors == 0 {
+                        "No updates. Press space on a withdrawn plugin to see what to do.".into()
                     } else {
                         match (outdated, errors) {
                             (0, 0) => "All plugins up to date.".to_string(),
@@ -2523,6 +2539,7 @@ mod mouse_tests {
             current: "aaaaaaaa".into(),
             available: Some("bbbbbbbb".into()),
             needs_update: true,
+            withdrawn: None,
             error: None,
         };
         dialog.updates.insert(status.id.clone(), status);

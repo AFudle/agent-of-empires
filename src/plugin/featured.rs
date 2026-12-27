@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::featured_remote::SignedList;
 
@@ -25,6 +25,17 @@ pub struct FeaturedEntry {
     /// Agent ids the plugin provides, so a missing plugin can be named for them.
     #[serde(default)]
     pub provides_agents: Vec<String>,
+}
+
+/// How a user replaces an installed version that was withdrawn. Each Client words it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Withdrawn {
+    /// An update installs a pinned release.
+    Update,
+    /// Only an uninstall and a new install do, because of how it was installed.
+    Reinstall,
+    NoReplacement,
 }
 
 /// Why a fetched candidate is not a release this build vouches for.
@@ -165,23 +176,38 @@ impl FeaturedIndex {
         self.get(id).is_some_and(|e| e.revoked.contains(version))
     }
 
-    /// What to tell the user of an installed version that was withdrawn.
-    pub fn withdrawal(&self, id: &str, version: &str, source: Option<&str>) -> Option<String> {
+    pub fn withdrawn(&self, id: &str, version: &str, source: Option<&str>) -> Option<Withdrawn> {
         let entry = self.get(id).filter(|e| e.revoked.contains(version))?;
         // An update takes a new release only for a repository installed without a ref.
         let updates = source.is_some_and(|s| s.starts_with("gh:") && !s.contains('@'));
-        let fix = if entry.versions.is_empty() {
-            "no pinned release replaces it yet".to_string()
-        } else if updates {
-            format!("run `aoe plugin update {id}` to get a pinned release")
-        } else {
-            format!(
-                "run `aoe plugin uninstall {id}`, then `aoe plugin install {}`, to get a pinned release",
-                entry.source
-            )
+        Some(match (entry.versions.is_empty(), updates) {
+            (true, _) => Withdrawn::NoReplacement,
+            (false, true) => Withdrawn::Update,
+            (false, false) => Withdrawn::Reinstall,
+        })
+    }
+
+    /// The terminal and log text for a withdrawn installed version.
+    pub fn withdrawal_notice(
+        &self,
+        id: &str,
+        name: &str,
+        version: &str,
+        source: Option<&str>,
+    ) -> Option<String> {
+        let fix = match self.withdrawn(id, version, source)? {
+            Withdrawn::Update => format!("To get a replacement, run: aoe plugin update {id}"),
+            Withdrawn::Reinstall => format!(
+                "To get a replacement, run: aoe plugin uninstall {id}, then: aoe plugin install {}",
+                self.get(id)?.source
+            ),
+            Withdrawn::NoReplacement => format!(
+                "There is no replacement yet. Check again later, or run: aoe plugin uninstall {id}"
+            ),
         };
+        let name = if name.is_empty() { id } else { name };
         Some(format!(
-            "plugin {id:?} {version} was withdrawn and is no longer loaded; {fix}"
+            "{name} {version} was withdrawn, so AoE no longer runs it. {fix}"
         ))
     }
 

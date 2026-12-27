@@ -208,6 +208,14 @@ pub(super) fn grant_covers(
         && grant_covers_adapters(grant, manifest, plugin_dir)
 }
 
+/// A previously approved sandbox filter that does not run.
+struct PausedRewrite {
+    id: String,
+    validation: ValidationState,
+    /// It lost its pin or was withdrawn, so approving it again does not load it.
+    skipped: bool,
+}
+
 type FolderListing = std::sync::OnceLock<Option<Arc<PageFolder>>>;
 
 pub struct PluginRegistry {
@@ -217,9 +225,9 @@ pub struct PluginRegistry {
     edited: Vec<LoadedPlugin>,
     /// Installed plugins left out of `plugins` because their version was withdrawn.
     withdrawn: Vec<LoadedPlugin>,
+    withdrawal_notices: Vec<String>,
     load_errors: Vec<String>,
-    // Previously approved sandbox filters paused by the takeover policy or an edited file they run.
-    paused_sandbox_rewrites: Vec<(String, ValidationState)>,
+    paused_sandbox_rewrites: Vec<PausedRewrite>,
     /// The hash of each page's file, by page URL.
     page_revisions: HashMap<String, String>,
     /// Listed when first asked for, by plugin and folder; `None` when it could not be.
@@ -249,6 +257,7 @@ impl PluginRegistry {
             plugins,
             edited: Vec::new(),
             withdrawn: Vec::new(),
+            withdrawal_notices: Vec::new(),
             load_errors: Vec::new(),
             paused_sandbox_rewrites: Vec::new(),
             page_revisions: HashMap::new(),
@@ -340,9 +349,17 @@ impl PluginRegistry {
             .collect();
         // A stale copy sorts after the installed one.
         withdrawn.dedup_by(|b, a| a.id() == b.id());
+        let withdrawal_notices = withdrawn
+            .iter()
+            .filter_map(|p| {
+                let (name, version) = (&p.manifest.name, &p.manifest.version);
+                featured.withdrawal_notice(p.id(), name, version, p.source.as_deref())
+            })
+            .collect();
         let mut registry = Self {
             edited,
             withdrawn,
+            withdrawal_notices,
             page_revisions: page_revisions(&plugins),
             page_folders: Default::default(),
             adapter_grants,
@@ -410,14 +427,22 @@ impl PluginRegistry {
         self.plugins.iter().find(|p| p.id() == plugin_id)
     }
 
-    pub(super) fn paused_sandbox_rewriter(&self) -> Option<&str> {
+    /// The first paused sandbox filter, and what resumes the session's servers.
+    pub(super) fn paused_sandbox_rewriter(&self) -> Option<(&str, &'static str)> {
         let remote = super::remote_exposure();
         self.paused_sandbox_rewrites
             .iter()
-            .filter(|(_, validation)| !remote || *validation != ValidationState::Dev)
-            .map(|(id, _)| id.as_str())
+            .filter(|p| !remote || p.validation != ValidationState::Dev)
             // A leftover copy of an active plugin pauses nothing.
-            .find(|id| !self.get(id).is_some_and(LoadedPlugin::active))
+            .find(|p| !self.get(&p.id).is_some_and(LoadedPlugin::active))
+            .map(|p| {
+                let fix = if p.skipped {
+                    "sandbox MCP filtering is paused until the plugin is updated or uninstalled"
+                } else {
+                    "sandbox MCP filtering is paused until the plugin is updated or approved again"
+                };
+                (p.id.as_str(), fix)
+            })
     }
 
     /// The adapter lock digest the user approved for `acp_id`, fixed when the registry loaded.
@@ -426,6 +451,12 @@ impl PluginRegistry {
             .get(plugin_id)?
             .get(acp_id)
             .map(String::as_str)
+    }
+
+    /// One text per [`Self::withdrawn`] plugin, for the terminal and the log. The dashboard
+    /// and the TUI mark the plugin's row instead.
+    pub fn withdrawal_notices(&self) -> &[String] {
+        &self.withdrawal_notices
     }
 
     pub fn load_errors(&self) -> &[String] {
@@ -537,7 +568,7 @@ fn load_external(
     featured: &FeaturedIndex,
     plugins: &mut Vec<LoadedPlugin>,
     load_errors: &mut Vec<String>,
-    paused_sandbox_rewrites: &mut Vec<(String, ValidationState)>,
+    paused_sandbox_rewrites: &mut Vec<PausedRewrite>,
 ) -> Vec<LoadedPlugin> {
     let unpinned = Vec::new();
     let root = match super::plugins_dir() {
@@ -590,7 +621,7 @@ fn load_external_dirs(
     featured: &FeaturedIndex,
     plugins: &mut Vec<LoadedPlugin>,
     load_errors: &mut Vec<String>,
-    paused_sandbox_rewrites: &mut Vec<(String, ValidationState)>,
+    paused_sandbox_rewrites: &mut Vec<PausedRewrite>,
     dirs: impl IntoIterator<Item = PathBuf>,
 ) -> Vec<LoadedPlugin> {
     let mut unpinned = Vec::new();
@@ -642,19 +673,24 @@ fn load_external_dirs(
         let dev = plugin_config.is_some_and(|p| p.dev);
         let validation = validation_for(featured, &id, &dir, source.as_deref(), dev);
 
-        let withdrawal = featured
-            .withdrawal(&id, &manifest.version, source.as_deref())
-            .filter(|_| !matches!(validation, ValidationState::Dev));
-        let skipped = withdrawal.is_some()
+        let withdrawn = !matches!(validation, ValidationState::Dev)
+            && featured.is_revoked(&id, &manifest.version);
+        let skipped = withdrawn
             || manifest.id.is_reserved_namespace()
                 && !matches!(validation, ValidationState::Featured | ValidationState::Dev);
-        if skipped {
-            load_errors.push(withdrawal.unwrap_or_else(|| {
+        // An installed withdrawn plugin has its own row and notice.
+        if skipped && !(withdrawn && source.is_some()) {
+            load_errors.push(if withdrawn {
+                format!(
+                    "plugin {id:?} at {} was withdrawn and was skipped",
+                    dir.display()
+                )
+            } else {
                 format!(
                     "plugin {id:?} at {} uses a reserved namespace and was skipped",
                     dir.display()
                 )
-            }));
+            });
         }
 
         let manifest_hash = PluginManifest::hash_bytes(&bytes);
@@ -712,7 +748,11 @@ fn load_external_dirs(
             && (!granted || candidate.skipped)
             && super::mcp_rewrite::declares_rewrite(&candidate.manifest)
         {
-            paused_sandbox_rewrites.push((id.clone(), candidate.validation));
+            paused_sandbox_rewrites.push(PausedRewrite {
+                id: id.clone(),
+                validation: candidate.validation,
+                skipped: candidate.skipped,
+            });
         }
 
         let list = if candidate.skipped {

@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use agent_of_empires::plugin::featured::Withdrawn;
 use agent_of_empires::plugin::install::{self, UpdatePreview};
 use agent_of_empires::plugin::lockfile::Lockfile;
 use agent_of_empires::plugin::registry::PluginRegistry;
@@ -529,14 +530,25 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     // Withdrawing the installed version stops it from loading and offers the older pin.
     let index = write_featured_versions(base.path(), id, source, &[("1.0.0", v1_hash.as_str())]);
     let pinned = std::fs::read_to_string(&index).unwrap();
-    std::fs::write(&index, pinned + "revoked = [\"1.1.0\"]\n").unwrap();
+    let revoked = pinned + "revoked = [\"1.1.0\"]\n";
+    std::fs::write(&index, &revoked).unwrap();
     let registry = load_registry();
     assert!(registry.get(id).is_none());
-    let errors = registry.load_errors().join("\n");
-    assert!(errors.contains("was withdrawn"), "{errors}");
+    // Its row shows it, so it is no load problem as well.
+    assert!(registry.load_errors().is_empty());
+    assert_eq!(registry.withdrawal_notices().len(), 1);
     let listed = registry.listed();
     assert!(listed.iter().any(|p| p.id == id && p.withdrawn));
     assert_eq!(status_of(id).await.available.as_deref(), Some("1.0.0"));
+
+    // Without another pin the check still succeeds, and says that nothing replaces it.
+    let index = write_featured_versions(base.path(), id, source, &[]);
+    let no_pins = std::fs::read_to_string(&index).unwrap() + "revoked = [\"1.1.0\"]\n";
+    std::fs::write(&index, no_pins).unwrap();
+    let status = status_of(id).await;
+    assert_eq!(status.withdrawn, Some(Withdrawn::NoReplacement));
+    assert!(status.error.is_none() && !status.needs_update);
+    std::fs::write(&index, &revoked).unwrap();
 
     // Automatic updates replace it without asking.
     let sweep = agent_of_empires::plugin::auto_update::sweep(None).await;

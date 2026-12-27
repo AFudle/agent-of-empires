@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use super::featured::FeaturedIndex;
+use super::featured::{FeaturedIndex, Withdrawn};
 use super::fetch::FetchedPlugin;
 use super::install::ReservedNamespaceRefusal;
 use super::lockfile::{LockedPlugin, Lockfile};
@@ -16,15 +16,31 @@ pub struct UpdateStatus {
     pub current: String,
     pub available: Option<String>,
     pub needs_update: bool,
+    /// Set when the installed version was withdrawn. Not an error: the check did run.
+    pub withdrawn: Option<Withdrawn>,
     pub error: Option<String>,
 }
 
 struct Target {
     id: String,
     source: String,
+    dev: bool,
 }
 
+/// Downloads the featured list first, so only for a check that the user asked for.
 pub async fn outdated() -> Vec<UpdateStatus> {
+    let sources = crate::session::Config::load_or_warn().plugins;
+    if sources
+        .values()
+        .any(|p| p.source.as_deref().is_some_and(|s| s.starts_with("gh:")))
+    {
+        super::featured_remote::refresh().await;
+    }
+    check_installed().await
+}
+
+/// [`outdated`] against the featured list already on this host.
+pub(super) async fn check_installed() -> Vec<UpdateStatus> {
     // Not from the registry, which leaves out a withdrawn plugin.
     let targets: Vec<Target> = crate::session::Config::load_or_warn()
         .plugins
@@ -33,13 +49,11 @@ pub async fn outdated() -> Vec<UpdateStatus> {
             Some(Target {
                 id,
                 source: plugin.source?,
+                dev: plugin.dev,
             })
         })
         .collect();
 
-    if targets.iter().any(|t| t.source.starts_with("gh:")) {
-        super::featured_remote::refresh().await;
-    }
     let lock = Lockfile::load();
     let mut out = Vec::with_capacity(targets.len());
     for target in targets {
@@ -64,6 +78,25 @@ async fn check_one(target: &Target, lock: Result<&Lockfile, &anyhow::Error>) -> 
         );
     };
 
+    let withdrawn = FeaturedIndex::load()
+        .ok()
+        .filter(|_| !target.dev)
+        .and_then(|index| index.withdrawn(&target.id, &locked.version, Some(&target.source)));
+    if matches!(
+        withdrawn,
+        Some(Withdrawn::Reinstall | Withdrawn::NoReplacement)
+    ) {
+        return UpdateStatus {
+            id: target.id.clone(),
+            source: target.source.clone(),
+            current: locked.version.clone(),
+            available: None,
+            needs_update: false,
+            withdrawn,
+            error: None,
+        };
+    }
+
     let source = PluginSource::parse(&target.source);
     // A branch-tracked plugin reports commits on both sides; every other source
     // reports its manifest version.
@@ -77,7 +110,9 @@ async fn check_one(target: &Target, lock: Result<&Lockfile, &anyhow::Error>) -> 
         _ => locked.version.clone(),
     };
     let available = match source {
-        Ok(source @ PluginSource::Github { .. }) => github_available(target, &source, locked).await,
+        Ok(source @ PluginSource::Github { .. }) => {
+            github_available(target, &source, locked, withdrawn.is_some()).await
+        }
         Ok(PluginSource::Local(path)) => local_available(&path, locked).await,
         Err(e) => Err(format!("unparseable source {:?}: {e:#}", target.source)),
     };
@@ -88,6 +123,7 @@ async fn check_one(target: &Target, lock: Result<&Lockfile, &anyhow::Error>) -> 
             current,
             needs_update: available.is_some(),
             available,
+            withdrawn,
             error: None,
         },
         Err(msg) => failure(target, msg),
@@ -102,6 +138,7 @@ fn failure(target: &Target, msg: String) -> UpdateStatus {
         current: String::new(),
         available: None,
         needs_update: false,
+        withdrawn: None,
         error: Some(crate::logging::redact(&msg)),
     }
 }
@@ -110,6 +147,7 @@ async fn github_available(
     target: &Target,
     source: &PluginSource,
     locked: &LockedPlugin,
+    withdrawn: bool,
 ) -> Result<Option<String>, String> {
     let PluginSource::Github {
         owner,
@@ -125,16 +163,6 @@ async fn github_available(
     let Some(current_commit) = locked.resolved_commit.clone() else {
         return Err("lockfile has no resolved commit".to_string());
     };
-    let index = FeaturedIndex::load().map_err(|e| format!("{e:#}"))?;
-    let withdrawal = index.withdrawal(&target.id, &locked.version, Some(&target.source));
-    let replaced = index
-        .get(&target.id)
-        .is_some_and(|e| !e.versions.is_empty());
-    if let Some(withdrawal) = &withdrawal {
-        if reference.is_some() || !replaced {
-            return Err(withdrawal.clone());
-        }
-    }
     // The manifest version is authoritative, so a release tag only serves as
     // the ref to fetch; never decode it as a version.
     let target_ref = match reference {
@@ -183,8 +211,8 @@ async fn github_available(
             &version,
             &locked.version,
             !reported_commit.eq_ignore_ascii_case(&current_commit),
-        ) || withdrawal.is_some())
-        .then_some(version)),
+        ) || withdrawn)
+            .then_some(version)),
     }
 }
 
@@ -298,6 +326,7 @@ mod tests {
         let target = Target {
             id: "p".into(),
             source: "gh:o/r".into(),
+            dev: false,
         };
         let cause =
             anyhow::anyhow!("clone https://user:hunter2@example.com/o/r failed token=hunter2");

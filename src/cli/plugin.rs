@@ -204,7 +204,11 @@ fn run_list() -> Result<()> {
             );
         }
     }
-    for err in registry.load_errors() {
+    for err in registry
+        .withdrawal_notices()
+        .iter()
+        .chain(registry.load_errors())
+    {
         eprintln!("warning: {err}");
     }
     Ok(())
@@ -564,6 +568,7 @@ async fn run_outdated() -> Result<()> {
         println!("No external plugins installed.");
         return Ok(());
     }
+    let index = crate::plugin::featured::FeaturedIndex::load().unwrap_or_default();
     let mut any_outdated = false;
     for s in &statuses {
         if let Some(err) = &s.error {
@@ -572,6 +577,11 @@ async fn run_outdated() -> Result<()> {
             any_outdated = true;
             let available = s.available.as_deref().unwrap_or("modified");
             println!("needs update  {:<20} {} -> {}", s.id, s.current, available);
+        } else if let Some(notice) = index
+            .withdrawal_notice(&s.id, "", &s.current, Some(&s.source))
+            .filter(|_| s.withdrawn.is_some())
+        {
+            println!("withdrawn     {:<20} {notice}", s.id);
         } else {
             println!("up to date    {:<20} {}", s.id, s.current);
         }

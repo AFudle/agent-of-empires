@@ -438,6 +438,18 @@ describe("updates", () => {
     expect(screen.getByTestId("plugins-yours").textContent).not.toContain("update available");
   });
 
+  it("a withdrawn plugin without a replacement says so, not that the check failed", async () => {
+    outdated({ available: null, needs_update: false, withdrawn: "no_replacement" });
+    renderWith([STATUS, { ...EXAMPLE, withdrawn: true }]);
+    await click("plugins-check-updates");
+    const row = await screen.findByTestId("plugin-example.plugin");
+    await within(row).findByText(/no replacement yet\. Check again later, or uninstall it\./);
+    expect(row.textContent).not.toContain("failed");
+    await click("plugin-open-example.plugin");
+    await screen.findByText(/no replacement yet/);
+    expect(screen.getByRole("button", { name: "Check for updates" })).toBeTruthy();
+  });
+
   it("a withdrawn plugin offers its replacement and Uninstall, and no switch", async () => {
     outdated({ available: "0.0.9" });
     renderWith([STATUS, { ...EXAMPLE, withdrawn: true }]);
