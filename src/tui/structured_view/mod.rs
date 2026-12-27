@@ -506,6 +506,15 @@ fn apply_session_info(
     state.path_roots = Some(info.paths);
 }
 
+/// A later read of the row, which the read spawned at open must not overwrite.
+fn apply_refreshed_session_info(
+    state: &mut StructuredViewState,
+    info: crate::acp::session_paths::SessionViewInfo,
+) {
+    state.session_info_refreshed = true;
+    apply_session_info(state, info);
+}
+
 /// Fold the one-shot side-channel payload into the view. Shared by the
 /// full-screen loop and the embedded preview.
 pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInfo) {
@@ -524,6 +533,7 @@ pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInf
     state.set_message_times(side.show_message_times);
     state.set_queue_snapshot(side.queued);
     match side.session {
+        _ if state.session_info_refreshed => {}
         Ok(info) => apply_session_info(state, info),
         Err(e) => {
             tracing::warn!(target: "acp.tui", "session info fetch failed; rendering fallback header and raw paths: {e}");
@@ -2524,7 +2534,7 @@ async fn refresh_session_info(state: &mut StructuredViewState) {
     let http = state.http.clone();
     let session_id = state.session_id.clone();
     match http.session_view_info(&session_id).await {
-        Ok(info) => apply_session_info(state, info),
+        Ok(info) => apply_refreshed_session_info(state, info),
         Err(e) => {
             tracing::warn!(target: "acp.tui", "session info refresh failed; keeping the last agent name: {e}")
         }
@@ -2604,6 +2614,31 @@ mod tests {
 
     fn composer_text(state: &StructuredViewState) -> String {
         state.composer.lines().join("\n")
+    }
+
+    #[test]
+    fn a_late_open_read_does_not_overwrite_a_refreshed_agent_name() {
+        let mut state = test_state();
+        let info = |name: &str| {
+            let instance = crate::session::Instance::new("zeta", "/tmp/aoe-zeta");
+            let mut row = crate::server::api::sessions::session_response_from_instance(&instance);
+            row.acp_agent = Some("zeta-acp".into());
+            row.acp_agent_display_name = Some(name.into());
+            crate::acp::session_paths::SessionViewInfo::from(row)
+        };
+        apply_refreshed_session_info(&mut state, info("New Agent"));
+        apply_side_info(
+            &mut state,
+            ViewSideInfo::View(ViewReads {
+                session: Ok(info("Old Agent")),
+                compaction_reminder: Some(70),
+                notice_policy: Default::default(),
+                show_message_times: false,
+                queued: Vec::new(),
+            }),
+        );
+        assert_eq!(state.agent_display_name(), Some("New Agent"));
+        assert_eq!(state.compaction_reminder_percent, Some(70));
     }
 
     #[tokio::test]
