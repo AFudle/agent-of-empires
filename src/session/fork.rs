@@ -294,8 +294,9 @@ pub fn structured_fork_capable_with(
 /// Whether a structured fork of a parent running `tool`/`agent_name` in the `parent`
 /// profile and project may run in the `child` ones. The same profile must launch the same
 /// thing in both projects, whose repositories may redirect the agent. Across profiles only
-/// a built-in, or a takeover launching its own row in both, may go: a custom agent launches
-/// what its profile declares.
+/// a built-in, or a takeover launching its own row the same way in both, may go: a custom
+/// agent launches what its profile declares. Two spellings launch the same when they run
+/// the same row and command over the same store.
 pub fn structured_fork_profile_compatible(
     tool: &str,
     agent_name: Option<&str>,
@@ -319,17 +320,26 @@ pub fn structured_fork_profile_compatible(
         let row = registry
             .launched_row(&name, &session)
             .map(|row| row.id.clone());
-        (name, row)
+        let command = session.agent_acp_cmd.get(&name).cloned();
+        let key = crate::acp::supervisor::declared_config_key(&session, tool, &name, &name);
+        let native = session.agent_execution_as.get(key).unwrap_or(&name);
+        let store = crate::acp::agent_profiles::resolve(native)
+            .native_config_agent
+            .zip(session.agent_config_dir.get(key))
+            .filter(|(_, dir)| crate::session::config::is_resolvable_agent_config_dir(dir))
+            .map(|(agent, dir)| (agent, dir.clone()));
+        // A spawn under these names follows the parent's recorded Claude store.
+        let pinned = matches!(name.as_str(), "claude" | "claude-code");
+        (row, command, store, pinned)
     };
+    let (from, to) = (launch(parent), launch(child));
+    let same_launch = from.0 == to.0 && from.1 == to.1 && (from.2 == to.2 || (from.3 && to.3));
     if same_profile {
-        return launch(parent) == launch(child);
+        return same_launch;
     }
     let row = registry.resolved(resolved).map(|row| row.id.clone());
     structured_fork_capable(bundled_name(&registry, resolved), None)
-        && (registry.builtin_row(resolved).is_some()
-            || [parent, child]
-                .into_iter()
-                .all(|side| launch(side).1 == row))
+        && (registry.builtin_row(resolved).is_some() || (same_launch && to.0 == row))
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
@@ -767,7 +777,66 @@ mod tests {
             ("default", path),
             ("other", path)
         ));
+
+        // Only the destination's repository names the alias: the same adapter and store.
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join(".agent-of-empires")).unwrap();
+        std::fs::write(
+            repo.path().join(".agent-of-empires/config.toml"),
+            "[session.agent_detect_as]\nclaude = \"claude-alias\"\n",
+        )
+        .unwrap();
         crate::session::config::update_config(|config| {
+            config.session.agent_detect_as.clear();
+        })
+        .unwrap();
+        let into_repo = |profile| {
+            structured_fork_profile_compatible(
+                "claude",
+                None,
+                ("default", path),
+                (profile, repo.path()),
+            )
+        };
+        assert!(into_repo("default") && into_repo("other"));
+        // A settings folder only one spelling reads is another store.
+        crate::session::config::update_config(|config| {
+            config
+                .session
+                .agent_config_dir
+                .insert("claude".into(), "/accounts/a".into());
+        })
+        .unwrap();
+        assert!(!into_repo("default") && !into_repo("other"));
+        // So is a folder the alias itself declares differently in the other profile.
+        crate::session::config::update_config(|config| {
+            config.session.agent_config_dir.clear();
+            config
+                .session
+                .agent_execution_as
+                .insert("claude-alias".into(), "claude".into());
+        })
+        .unwrap();
+        let override_dir = "[session.agent_config_dir]\nclaude-alias = \"/accounts/b\"\n";
+        crate::session::config::profile_config::save_profile_config(
+            "other",
+            &toml::from_str(override_dir).unwrap(),
+        )
+        .unwrap();
+        assert!(!structured_fork_profile_compatible(
+            "claude",
+            alias,
+            ("default", path),
+            ("other", path)
+        ));
+        crate::session::config::profile_config::save_profile_config("other", &Default::default())
+            .unwrap();
+        crate::session::config::update_config(|config| {
+            config.session.agent_execution_as.clear();
+            config
+                .session
+                .agent_detect_as
+                .insert("claude".into(), "claude-alias".into());
             config
                 .session
                 .agent_acp_cmd
@@ -787,13 +856,6 @@ mod tests {
         })
         .unwrap();
         assert!(forks_elsewhere());
-        let repo = tempfile::tempdir().unwrap();
-        std::fs::create_dir(repo.path().join(".agent-of-empires")).unwrap();
-        std::fs::write(
-            repo.path().join(".agent-of-empires/config.toml"),
-            "[session.agent_detect_as]\nclaude = \"claude-alias\"\n",
-        )
-        .unwrap();
         for profile in ["default", "other"] {
             assert!(!structured_fork_profile_compatible(
                 "claude",
