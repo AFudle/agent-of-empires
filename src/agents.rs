@@ -1179,6 +1179,16 @@ static AGENTS: &[AgentDef<'static>] = &[
 ];
 
 impl AgentDef<'_> {
+    /// Whether the variable that routes this agent's store also moves its hooks file, so a
+    /// recorded store holds the hooks its launch reads.
+    pub(crate) fn hooks_follow_store(&self) -> bool {
+        self.native_store.is_some_and(|store| {
+            self.hook_config
+                .as_ref()
+                .is_some_and(|hooks| hooks.config_dir_env_var == Some(&store.config_dir_env))
+        })
+    }
+
     /// A sandbox capture through the extension sidecar writes into the hook directory.
     pub(crate) fn publishes_sandbox_sidecar(&self) -> bool {
         self.session_support

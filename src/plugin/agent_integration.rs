@@ -180,19 +180,52 @@ fn matches_bundled_store(entry: &AgentIntegrationContribution) -> bool {
             == entry.store.as_ref()
 }
 
-/// Whether `entry`'s `store` is refused: only a reserved-namespace takeover of a
-/// bundled tool may declare one, and it must equal the fallback's.
+/// The first API whose hosts apply a store on a plugin's own tool.
+const OWN_STORE_API: u32 = 75;
+
+/// Whether `entry` may declare its `store`: on a plugin's own tool, or on a
+/// reserved-namespace takeover of a bundled tool when it equals the fallback's.
+fn store_allowed(
+    manifest: &aoe_plugin_api::PluginManifest,
+    entry: &AgentIntegrationContribution,
+) -> bool {
+    if super::bundled_agents::contains(&entry.tool) {
+        manifest.id.is_reserved_namespace() && matches_bundled_store(entry)
+    } else {
+        manifest.api_version >= OWN_STORE_API
+    }
+}
+
+/// Whether a launch routes the agent through a declared store. One with `omp`
+/// capture finds its store through that capture instead.
+fn routes_store(entry: &AgentIntegrationContribution) -> bool {
+    use aoe_plugin_api::agent_integration::AgentCaptureBackend;
+    entry
+        .launch
+        .as_ref()
+        .and_then(|launch| launch.capture.as_ref())
+        .is_none_or(|capture| capture.backend != AgentCaptureBackend::Omp)
+}
+
+/// Whether a launch applies `entry`'s `store`, which is what consent may list.
+pub(crate) fn applies_store(
+    manifest: &aoe_plugin_api::PluginManifest,
+    entry: &AgentIntegrationContribution,
+) -> bool {
+    store_allowed(manifest, entry) && routes_store(entry)
+}
+
 fn store_refused(plugin: &super::LoadedPlugin, entry: &AgentIntegrationContribution) -> bool {
     if entry.store.is_none() {
         return false;
     }
-    let allowed = plugin.manifest.id.is_reserved_namespace() && matches_bundled_store(entry);
+    let allowed = store_allowed(&plugin.manifest, entry);
     if !allowed {
         warn_reserved(
             plugin.id(),
             &entry.tool,
             &entry.tool,
-            "a store is only allowed on a reserved-namespace takeover and must equal the bundled fallback's",
+            "a store needs api_version 75 on a plugin's own tool, and on a bundled tool a reserved-namespace takeover that equals the fallback's",
         );
     }
     !allowed
@@ -602,15 +635,15 @@ impl DeclaredAgent {
         // A manifest declares no fork mechanism or argv grammar, so a declaration
         // that takes over a bundled tool keeps that fallback's: without it AoE reads a
         // `--fork` launch as one that honours a reserved child id, and adopts a
-        // placeholder the agent never learns. The store stays the fallback's,
-        // which every route reads by native identity.
+        // placeholder the agent never learns. Its store stays the fallback's too,
+        // which stored conversations resume on.
         let fallback = super::bundled_agents::definition(&entry.tool);
         if let Some(fallback) = fallback {
             definition.fork_strategy = fallback.fork_strategy;
             definition.fork_host_only = fallback.fork_host_only;
             definition.native_store = fallback.native_store;
             definition.argv_grammar = fallback.argv_grammar();
-        } else {
+        } else if !routes_store(entry) {
             definition.native_store = None;
         }
         // An undeclared table stays the bundled one. A declared table replaces the
@@ -1643,6 +1676,19 @@ pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution
             display_command(&trust.file),
             relocated,
             trust.sandbox
+        ));
+    }
+    if let Some(store) = &integration.store {
+        lines.push(format!(
+            "  conversation store: ~/{} or ${}; a launch sets ${} {}",
+            display_command(&store.default_dir),
+            display_command(&store.config_dir_env),
+            display_command(&store.config_dir_env),
+            if store.export_default {
+                "to the store it uses"
+            } else {
+                "unless it uses the default directory"
+            }
         ));
     }
     let applied_mounts = if applies_sandbox_mounts(plugin_id, integration) {
@@ -6556,16 +6602,25 @@ switches = ["--verbose", "--session"]
     }
 
     #[test]
-    fn a_store_that_differs_from_the_bundled_fallback_refuses_the_declaration() {
-        for (tool, id, var, dir, applies) in [
-            ("claude", "aoe.x", "CLAUDE_CONFIG_DIR", ".claude", true),
-            ("claude", "aoe.x", "CODEX_HOME", ".ssh", false),
-            ("claude", "acme.x", "CLAUDE_CONFIG_DIR", ".claude", false),
-            ("example", "acme.x", "EXAMPLE_HOME", ".example", false),
+    fn a_store_applies_on_an_own_tool_or_when_it_equals_the_bundled_fallback() {
+        for (api, tool, id, var, dir, applies) in [
+            (68, "claude", "aoe.x", "CLAUDE_CONFIG_DIR", ".claude", true),
+            (75, "claude", "aoe.x", "CODEX_HOME", ".ssh", false),
+            (
+                75,
+                "claude",
+                "acme.x",
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+                false,
+            ),
+            // A grant from before own stores applied never showed them.
+            (74, "example", "acme.x", "EXAMPLE_HOME", ".example", false),
+            (75, "example", "acme.x", "EXAMPLE_HOME", ".example", true),
         ] {
             let manifest = format!(
                 "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n",
-                bundled_manifest(id, 68, tool, "launch command")
+                bundled_manifest(id, api, tool, "launch command")
             );
             let registry = test_registry(&[(manifest, true)]);
             let plugin = &registry.all()[0];

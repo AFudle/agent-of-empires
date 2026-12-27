@@ -4732,6 +4732,47 @@ sandbox = "pane_scoped"
             .asserted_resume_binding("2f6a1f9c-0d7a-4d0e-9b58-2c4b3f1e5a11", None)
             .expect("a declared sidecar binds an id without a store");
         assert_eq!(bound.session_id, "2f6a1f9c-0d7a-4d0e-9b58-2c4b3f1e5a11");
+
+        // With a declared store, the launch records it and exports it by the declared variable;
+        // the recorded store then outranks a moved one.
+        crate::session::test_support::install_agent_plugin(
+            "acme.sidecar",
+            "id = \"acme.sidecar\"\nname = \"Sidecar\"\nversion = \"1.0.0\"\n\
+             api_version = 75\n[[agent_integrations]]\ntool = \"example-helper\"\n\
+             command = \"example-helper\"\n[agent_integrations.launch.resume]\n\
+             kind = \"flag\"\nflag = \"--resume\"\n[agent_integrations.launch.capture]\n\
+             backend = \"extension_sidecar\"\nhost = \"pane_scoped\"\n\
+             sandbox = \"unsupported\"\n[agent_integrations.store]\n\
+             config_dir_env = \"EXAMPLE_HELPER_HOME\"\ndefault_dir = \".example-helper\"\n",
+        );
+        let home = temp.path().canonicalize().unwrap();
+        let routed = |instance: &Instance, target| {
+            let execution = instance.resolve_native_execution(target).unwrap();
+            let exported = execution
+                .routing
+                .iter()
+                .find(|(key, _)| key == "EXAMPLE_HELPER_HOME")
+                .and_then(|(_, value)| value.clone())
+                .map(PathBuf::from);
+            (execution.binding, exported)
+        };
+        let (default, exported) = routed(&instance, None);
+        assert_eq!(default.stores, [home.join(".example-helper")]);
+        assert_eq!(exported, None);
+
+        let recorded = home.join("recorded");
+        let binding = ConversationBinding {
+            session_id: "sid".into(),
+            execution: Some(ExecutionBinding {
+                stores: vec![recorded.clone()],
+                ..default
+            }),
+            provenance: ConversationProvenance::Observed,
+            transcript_path: None,
+        };
+        let (resumed, exported) = routed(&instance, Some(("sid", Some(&binding), false)));
+        assert_eq!(resumed.stores, [recorded.clone()]);
+        assert_eq!(exported, Some(recorded));
     }
 
     /// A launch the bundled fallback recorded keeps its store and configuration

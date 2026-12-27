@@ -136,7 +136,31 @@ pub struct SpawnConfig {
     pub admitted: Option<Box<crate::acp::resolved_agent::ResolvedAcpAgent>>,
 }
 
+/// The agent whose declared store a host launch of `agent_key` uses. A plugin row names its
+/// tool, since its ACP id can differ; a custom agent has none, even under a plugin tool's name.
+pub(crate) fn store_agent<'a>(
+    agent_key: &'a str,
+    admitted: Option<&'a crate::acp::resolved_agent::ResolvedAcpAgent>,
+    wrapper: Option<&(String, String)>,
+) -> Option<&'a str> {
+    match admitted.filter(|_| wrapper.is_none()) {
+        Some(row) => row.paired_tool.as_deref(),
+        None => {
+            crate::agents::native_definition(crate::session::capture::store::native_name(agent_key))
+                .map(|_| agent_key)
+        }
+    }
+}
+
 impl SpawnConfig {
+    pub(crate) fn store_agent(&self) -> Option<&str> {
+        store_agent(
+            &self.agent_key,
+            self.admitted.as_deref(),
+            self.wrapper_substitution.as_ref(),
+        )
+    }
+
     pub(crate) fn uses_native_prime(&self) -> bool {
         self.wrapper_substitution
             .as_ref()
@@ -328,10 +352,9 @@ pub(super) fn apply_env_filter(
 
 /// Applies the pin after ambient, inherited, allowlist, and provider layers.
 pub(super) fn apply_claude_store_route(cmd: &mut std::process::Command, config: &SpawnConfig) {
-    let (Some(pin), Some(store)) = (
-        config.claude_store_pin.as_ref(),
-        crate::session::capture::store::declared_store("claude"),
-    ) else {
+    let Some((pin, store)) = config.claude_store_pin.as_ref().and_then(|pin| {
+        crate::session::capture::store::declared_store(&pin.agent).map(|store| (pin, store))
+    }) else {
         return;
     };
     let home = config
@@ -343,7 +366,7 @@ pub(super) fn apply_claude_store_route(cmd: &mut std::process::Command, config: 
         .or_else(|| effective_env_value(cmd, "HOME").filter(|value| !value.is_empty()))
         .or_else(|| std::env::var("HOME").ok().filter(|value| !value.is_empty()))
         .map(PathBuf::from);
-    if pin.exports(store, home.as_deref()) {
+    if pin.exports(&store, home.as_deref()) {
         cmd.env(&store.config_dir_env, &pin.store);
     } else {
         cmd.env_remove(&store.config_dir_env);
@@ -424,7 +447,8 @@ pub(super) fn native_store_snapshot(
     if config.sandbox_info.is_some() {
         return None;
     }
-    let store = crate::session::capture::store::declared_store(&config.agent_key)?;
+    let agent = config.store_agent()?;
+    let store = crate::session::capture::store::declared_store(agent)?;
     let value = |name: &str| {
         overrides
             .iter()
@@ -450,13 +474,10 @@ pub(super) fn native_store_snapshot(
         exported.is_some()
             && home
                 .as_ref()
-                .is_some_and(|home| crate::session::capture::store::is_default(store, &dir, home)),
+                .is_some_and(|home| crate::session::capture::store::is_default(&store, &dir, home)),
     );
     Some(crate::session::ExecutionBinding {
-        agent: crate::acp::agent_profiles::resolve(&config.agent_key)
-            .native_config_agent
-            .unwrap_or(&config.agent_key)
-            .into(),
+        agent: crate::session::capture::store::native_name(agent).into(),
         stores: vec![dir],
         configuration: Vec::new(),
         cwd,
@@ -1023,6 +1044,7 @@ mod tests {
             ("ANTHROPIC_API_KEY".into(), "request-auth".into()),
         ];
         config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
+            agent: "claude".into(),
             store: default,
             exported_default_store: Some(false),
         });
@@ -1045,6 +1067,7 @@ mod tests {
         let home = home.path().canonicalize().unwrap();
         let mut config = env_test_spawn_config(home.clone());
         config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
+            agent: "claude".into(),
             store: home.join(".claude"),
             exported_default_store: Some(false),
         });

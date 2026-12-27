@@ -720,8 +720,15 @@ impl<S: BroadcastSink> Supervisor<S> {
             (Vec::new(), Vec::new())
         };
 
-        let claude_store_pin = req.claude_store_pin.clone().filter(|_| {
-            req.sandbox_info.is_none() && matches!(req.agent.as_str(), "claude" | "claude-code")
+        let store_agent = crate::acp::acp_client::store_agent(
+            &req.agent,
+            admitted.as_deref(),
+            wrapper_substitution.as_ref(),
+        );
+        let claude_store_pin = req.claude_store_pin.clone().filter(|pin| {
+            req.sandbox_info.is_none()
+                && store_agent.map(crate::session::capture::store::native_name)
+                    == Some(pin.agent.as_str())
         });
         let (target, native) = launch_keys(&req.agent, &wrapper_substitution);
         let claude_config_dir =
@@ -733,6 +740,7 @@ impl<S: BroadcastSink> Supervisor<S> {
                     apply_declared_config_dir(
                         &mut host_environment,
                         &resolved_cfg,
+                        store_agent,
                         &req.tool,
                         target,
                         native,
@@ -2127,28 +2135,41 @@ pub(super) fn overlay_env(env: &mut Vec<(String, String)>, minted: Vec<(String, 
 }
 /// Exports the selected target's declared `agent_config_dir` as its native agent's config-dir
 /// variable, as a terminal launch does. `target` is the selected backend's own key (a wrapper's
-/// name, not its base) and `native` the backend it resolves to. Returns the directory when the
+/// name, not its base) and `native` the backend it resolves to. A `store_agent` only a plugin
+/// declares routes its store even without an `agent_config_dir`. Returns the directory when the
 /// agent is Claude or Codex, for native MCP discovery.
 pub(super) fn apply_declared_config_dir(
     environment: &mut Vec<(String, String)>,
     cfg: &crate::session::Config,
+    store_agent: Option<&str>,
     tool: &str,
     target: &str,
     native: &str,
 ) -> Option<std::path::PathBuf> {
     let session = &cfg.session;
     let native_of = |name: &str| crate::acp::agent_profiles::resolve(name).native_config_agent;
-    let key = declared_config_key(session, tool, target, native);
-    let native = session
-        .agent_execution_as
-        .get(key)
-        .map_or(native, String::as_str);
-    let variable = match native_of(native)? {
-        "claude" => "CLAUDE_CONFIG_DIR",
-        "codex" => "CODEX_HOME",
-        "opencode" => "OPENCODE_CONFIG_DIR",
-        "pi" => "PI_CODING_AGENT_DIR",
-        _ => return None,
+    let declared_store = crate::session::capture::store::declared_store;
+    let own = store_agent
+        .filter(|agent| native_of(agent).is_none())
+        .and_then(|agent| Some((agent, declared_store(agent)?)));
+    let (key, variable, store, own) = match own {
+        Some((agent, store)) => (agent, store.config_dir_env.clone(), Some(store), true),
+        None => {
+            let key = declared_config_key(session, tool, target, native);
+            let native = session
+                .agent_execution_as
+                .get(key)
+                .map_or(native, String::as_str);
+            let variable = match native_of(native)? {
+                "claude" => "CLAUDE_CONFIG_DIR",
+                "codex" => "CODEX_HOME",
+                "opencode" => "OPENCODE_CONFIG_DIR",
+                "pi" => "PI_CODING_AGENT_DIR",
+                _ => return None,
+            };
+            let store = declared_store(native).filter(|store| store.config_dir_env == variable);
+            (key, variable.to_string(), store, false)
+        }
     };
     let home = environment
         .iter()
@@ -2161,36 +2182,39 @@ pub(super) fn apply_declared_config_dir(
         .map(std::path::PathBuf::from)
         .or_else(dirs::home_dir)
         .filter(|home| home.is_absolute())?;
-    let dir = session.agent_config_dir_for(key, &home)?;
-    if let Some(store) = crate::session::capture::store::declared_store(native)
-        .filter(|store| store.config_dir_env == variable)
-    {
+    let declared = session.agent_config_dir_for(key, &home);
+    if declared.is_none() && !own {
+        return None;
+    }
+    let dir = if let Some(store) = store {
         let ambient = environment
             .iter()
             .rev()
-            .find(|(name, _)| name == variable)
+            .find(|(name, _)| *name == variable)
             .map(|(_, value)| value.clone())
-            .or_else(|| std::env::var(variable).ok())
+            .or_else(|| std::env::var(&variable).ok())
             .filter(|value| !value.is_empty())
             .map(std::path::PathBuf::from);
         let inputs = crate::session::capture::store::StoreInputs {
             recorded: None,
-            declared: Some(&dir),
+            declared: declared.as_deref(),
             ambient: ambient.as_deref(),
             home: Some(&home),
             container: false,
         };
-        if crate::session::capture::store::resolve(store, &inputs, |path| Ok(path.to_path_buf()))
-            .is_ok_and(|route| !route.export)
-        {
-            return None;
-        }
-    }
+        crate::session::capture::store::resolve(&store, &inputs, |path| Ok(path.to_path_buf()))
+            .ok()
+            .filter(|route| route.export)?
+            .dir
+    } else {
+        declared?
+    };
+    let discovered = matches!(variable.as_str(), "CLAUDE_CONFIG_DIR" | "CODEX_HOME");
     overlay_env(
         environment,
-        vec![(variable.into(), dir.to_string_lossy().into_owned())],
+        vec![(variable, dir.to_string_lossy().into_owned())],
     );
-    matches!(variable, "CLAUDE_CONFIG_DIR" | "CODEX_HOME").then_some(dir)
+    discovered.then_some(dir)
 }
 
 /// The `agent_config_dir` entry a launch of `target` under `tool` reads: the tool's own, or the
@@ -2249,8 +2273,8 @@ pub(super) fn apply_claude_store_pin(
             .filter(|value| !value.is_empty())
     };
     let home = value("HOME").map(std::path::PathBuf::from);
-    let store = crate::session::capture::store::declared_store("claude")?;
-    let export = pin.exports(store, home.as_deref());
+    let store = crate::session::capture::store::declared_store(&pin.agent)?;
+    let export = pin.exports(&store, home.as_deref());
     environment.retain(|(key, _)| *key != store.config_dir_env);
     if export {
         environment.push((
@@ -3065,11 +3089,81 @@ time.sleep(60)
         assert_eq!(exported(&config), Some(declared));
 
         request.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
+            agent: "claude".into(),
             store: recorded.clone(),
             exported_default_store: Some(false),
         });
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(exported(&config), Some(recorded));
+    }
+
+    /// A plugin's own tool routes its store on a structured launch as on a terminal one, by its
+    /// tool name even when its ACP id differs.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_plugin_tool_routes_its_declared_store() {
+        let (_home, temp) = isolate_home();
+        let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
+        std::fs::create_dir_all(temp.path().join("bin")).unwrap();
+        std::fs::write(temp.path().join("bin/proxy"), "").unwrap();
+        let manifest = "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
+             api_version = 75\ncapabilities = [\"acp.agent.provide\"]\n\
+             [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n\
+             [agent_integrations.store]\nconfig_dir_env = \"ZETA_HOME\"\n\
+             default_dir = \".zeta\"\nexport_default = true\n\
+             [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta\"\n\
+             failure_policy = \"neutral_boot\"\n[agent_integrations.acp.proxy]\n\
+             command = \"bin/proxy\"\nprotocol_version = 2\nprimitive_schema_version = 4\n";
+        let _registry = crate::plugin::install_test_registry(vec![crate::plugin::LoadedPlugin {
+            manifest: toml::from_str(manifest).unwrap(),
+            enabled: true,
+            trust: aoe_plugin_api::TrustLevel::Community,
+            validation: crate::plugin::registry::ValidationState::Community,
+            source: None,
+            dir: Some(temp.path().to_path_buf()),
+            manifest_hash: String::new(),
+            granted: true,
+        }]);
+        let exported = |config: &SpawnConfig| {
+            config
+                .host_environment
+                .iter()
+                .find(|(key, _)| key == "ZETA_HOME")
+                .map(|(_, value)| PathBuf::from(value))
+        };
+        let supervisor = Supervisor::new(VecSink::new());
+        let mut request = spawn_request("own-store");
+        request.agent = "zeta-acp".into();
+        request.tool = "zeta".into();
+        let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
+        assert_eq!(config.store_agent(), Some("zeta"));
+        assert_eq!(exported(&config), Some(temp.path().join(".zeta")));
+
+        // A structured-only conversation keeps the store its worker observed.
+        let recorded = temp.path().join("recorded");
+        std::fs::create_dir_all(&recorded).unwrap();
+        let mut row = crate::session::Instance::new("own-store", "/tmp/x");
+        row.tool = "zeta".into();
+        row.view = crate::session::View::Structured;
+        row.acp_session_id = Some("acp-sid".into());
+        let observed = crate::session::ExecutionBinding {
+            agent: "zeta".into(),
+            stores: vec![recorded.clone()],
+            configuration: Vec::new(),
+            cwd: "/tmp/x".into(),
+            cwd_filesystem: "host".into(),
+            filesystem: "host".into(),
+            exported_default_store: Some(false),
+        };
+        assert!(row.record_observed_acp_store("acp-sid", Some(&observed)));
+        request.claude_store_pin = row.selected_claude_store_pin();
+        let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
+        assert_eq!(exported(&config), Some(recorded));
+
+        // Another agent's pin never routes this one.
+        request.claude_store_pin.as_mut().unwrap().agent = "claude".into();
+        let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
+        assert_eq!(exported(&config), Some(temp.path().join(".zeta")));
     }
 
     /// The execution the worker is pinned with comes back with the config, before any worker
@@ -3342,6 +3436,7 @@ time.sleep(60)
             let effective = apply_claude_store_pin(
                 &mut environment,
                 Some(&crate::session::capture::ClaudeStorePin {
+                    agent: "claude".into(),
                     store: store.to_path_buf(),
                     exported_default_store: provenance,
                 }),

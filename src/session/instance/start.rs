@@ -1612,7 +1612,7 @@ fn attested_default_store(
         ));
     Some(
         routed.is_some_and(|(routed, store)| routed == store)
-            && crate::session::capture::store::is_default(declared, store, home),
+            && crate::session::capture::store::is_default(&declared, store, home),
     )
 }
 

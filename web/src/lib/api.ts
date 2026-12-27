@@ -1212,6 +1212,7 @@ export interface PluginAgentIntegration {
   profile?: PluginAgentProfile;
   reply_fallback?: { allow: PluginAgentKey[]; deny: PluginAgentKey[]; allow_always?: PluginAgentKey[] };
   sandbox_mounts?: PluginAgentSandboxMount[];
+  store?: { config_dir_env: string; default_dir: string; export_default?: boolean };
 }
 
 /** Structured disclosure for a capability-expanding plugin update, mirroring the

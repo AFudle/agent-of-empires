@@ -724,9 +724,8 @@ impl Instance {
     /// The store this session's agent reads its settings from when the launch
     /// routes one, read from the conversation binding the native execution
     /// routes with: a recorded store outranks the declared config directory and
-    /// the ambient variable, and `resolve_native_execution` exports it as
-    /// `CLAUDE_CONFIG_DIR` unless it is the implicit `~/.claude` that the
-    /// profile's own path already names.
+    /// the ambient variable, and `resolve_native_execution` exports it unless it
+    /// is the implicit default that the profile's own path already names.
     ///
     /// The hook target follows that store rather than the profile environment,
     /// which never receives it, so the file hooks are installed into is the
@@ -736,7 +735,9 @@ impl Instance {
         let (_, binding, _) = self.conversation_target()?;
         let binding = binding.filter(|binding| binding.is_known())?;
         let execution = binding.execution.as_ref()?;
-        (agent.name == "claude" && execution.agent == agent.name && execution.filesystem == "host")
+        (agent.hooks_follow_store()
+            && execution.agent == agent.name
+            && execution.filesystem == "host")
             .then(|| execution.stores.first().cloned())
             .flatten()
     }

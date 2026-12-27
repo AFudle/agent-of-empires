@@ -1619,6 +1619,7 @@ impl<S: BroadcastSink> Drain<S> {
                         apply_declared_config_dir(
                             &mut host_environment,
                             cfg,
+                            config.store_agent(),
                             &config.tool,
                             target,
                             native,
@@ -4406,6 +4407,7 @@ exit 0
             ("CLAUDE_CONFIG_DIR".into(), hook_store.display().to_string()),
         ];
         config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
+            agent: "claude".into(),
             store: temp.path().join(".claude"),
             exported_default_store: Some(false),
         });
@@ -4545,6 +4547,7 @@ exit 0
         let socket = worker_registry::socket_path_for("s-store").unwrap();
         let mut config = runner_config(socket);
         config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
+            agent: "claude".into(),
             store: selected.clone(),
             exported_default_store: None,
         });

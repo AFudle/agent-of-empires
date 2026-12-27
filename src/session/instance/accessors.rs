@@ -1282,12 +1282,32 @@ impl Instance {
         (execution.agent == "claude" && execution.filesystem == "host").then_some((sid, execution))
     }
 
+    /// The host execution whose store the next launch keeps: the selected conversation's, else
+    /// the one observed for a conversation only the structured view knows.
+    fn selected_store_execution(&self) -> Option<&ExecutionBinding> {
+        if self.is_sandboxed() || matches!(self.resume_intent, ResumeIntent::Fork { .. }) {
+            return None;
+        }
+        let binding = match self.conversation_target() {
+            Some((_, binding, _)) => binding?,
+            None => self.agent_session_binding.as_ref().filter(|binding| {
+                matches!(self.resume_intent, ResumeIntent::Default)
+                    && binding.provenance == ConversationProvenance::Observed
+                    && self.acp_session_id.as_ref() == Some(&binding.session_id)
+            })?,
+        };
+        binding
+            .execution
+            .as_ref()
+            .filter(|execution| binding.is_known() && execution.filesystem == "host")
+    }
+
     /// Legacy route markers follow current launch configuration so alias changes stay visible.
     pub fn selected_claude_store_pin(&self) -> Option<crate::session::capture::ClaudeStorePin> {
-        let (_, execution) = self.selected_claude_conversation()?;
+        let execution = self.selected_store_execution()?;
+        let store = crate::session::capture::store::declared_store(&execution.agent)?;
         let mut pin = crate::session::capture::ClaudeStorePin::of(execution)?;
         if pin.exported_default_store.is_none() {
-            let store = crate::session::capture::store::declared_store(&execution.agent)?;
             let host_env = self.resolved_host_environment();
             let declared = self.declared_agent_config_dir_for(&self.tool);
             let ambient =
@@ -1295,7 +1315,7 @@ impl Instance {
                     .map(std::path::PathBuf::from);
             let explicit = super::hooks::host_home(&host_env).is_some_and(|home| {
                 crate::session::capture::store::is_explicit_route(
-                    store,
+                    &store,
                     &pin.store,
                     &home,
                     declared.as_deref(),
@@ -1360,8 +1380,11 @@ impl Instance {
         sid: &str,
         observed: Option<&ExecutionBinding>,
     ) -> bool {
-        let Some(observed) = observed.filter(|o| o.agent == "claude" && o.filesystem == "host")
-        else {
+        // Another agent's ACP id is not its terminal id, so its store is kept only while no
+        // terminal conversation needs the binding.
+        let Some(observed) = observed.filter(|o| {
+            o.filesystem == "host" && (o.agent == "claude" || self.agent_session_id.is_none())
+        }) else {
             return false;
         };
         if self.is_sandboxed()

@@ -136,6 +136,13 @@ describe("agentIntegrationDetails", () => {
     ]);
   });
 
+  it("discloses where conversations are stored", () => {
+    const store = { config_dir_env: "EXAMPLE_HOME", default_dir: ".example" };
+    expect(agentIntegrationDetails({ tool: "agent", store })).toContain(
+      "conversation store: ~/.example or $EXAMPLE_HOME; a launch sets $EXAMPLE_HOME unless it uses the default directory",
+    );
+  });
+
   it("discloses declared pane rules", () => {
     expect(
       agentIntegrationDetails({

@@ -5,13 +5,34 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use aoe_plugin_api::agent_integration::AgentStoreDeclaration;
 
-/// The store `agent` declares, under its native identity; an ACP key such as
-/// `claude-code` maps to the agent whose config it reads.
-pub fn declared_store(agent: &str) -> Option<&'static AgentStoreDeclaration> {
-    let native = crate::acp::agent_profiles::resolve(agent)
+/// The identity whose config `agent` reads: an ACP key such as `claude-code` maps to `claude`.
+pub fn native_name(agent: &str) -> &str {
+    crate::acp::agent_profiles::resolve(agent)
         .native_config_agent
-        .unwrap_or(agent);
-    crate::agents::native_definition(native)?.native_store
+        .unwrap_or(agent)
+}
+
+/// Runs `f` on the definition behind `agent`: core's own, else the active plugin
+/// declaration for that tool.
+pub fn with_active_definition<R>(
+    agent: &str,
+    f: impl FnOnce(&crate::agents::AgentDef) -> R,
+) -> Option<R> {
+    let native = native_name(agent);
+    if let Some(definition) = crate::agents::native_definition(native) {
+        return Some(f(definition));
+    }
+    crate::plugin::agent_integration::declared_agent(
+        crate::plugin::registry(),
+        native,
+        std::iter::empty(),
+    )?
+    .with_definition(f)
+}
+
+/// The store `agent` declares.
+pub fn declared_store(agent: &str) -> Option<AgentStoreDeclaration> {
+    with_active_definition(agent, |definition| definition.native_store.cloned()).flatten()
 }
 
 /// The identity a store path is compared by: symlinks resolved, a missing
@@ -177,6 +198,55 @@ mod tests {
                 route(recorded, declared_dir, ambient_dir),
                 (want.0.clone(), want.1)
             );
+        }
+    }
+
+    /// Every route looks the store up by the name a launch records, so both must agree.
+    #[test]
+    #[serial_test::serial]
+    fn the_lookup_and_the_launch_definition_give_one_store() {
+        let app = tempfile::tempdir().unwrap();
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _app = crate::session::test_support::isolate_app_dir_at(app.path());
+        let manifest = |id: &str, tool: &str, extra: &str| {
+            format!(
+                "id = \"{id}\"\nname = \"Store\"\nversion = \"1.0.0\"\napi_version = 75\n\
+                 [[agent_integrations]]\ntool = \"{tool}\"\ncommand = \"{tool}-next\"\n\
+                 [agent_integrations.launch]\noneshot_flag = \"-p\"\n{extra}"
+            )
+        };
+        let own = "[agent_integrations.store]\nconfig_dir_env = \"EXAMPLE_HOME\"\n\
+                   default_dir = \".example\"\n";
+        let omp = "[agent_integrations.launch.resume]\nkind = \"flag\"\nflag = \"--resume\"\n\
+                   [agent_integrations.launch.capture]\nbackend = \"omp\"\n\
+                   host = \"pane_scoped\"\nsandbox = \"unsupported\"\n";
+        for (id, tool, extra, variable) in [
+            (
+                "aoe.taken",
+                "claude",
+                String::new(),
+                Some("CLAUDE_CONFIG_DIR"),
+            ),
+            (
+                "acme.own",
+                "example-own",
+                own.to_string(),
+                Some("EXAMPLE_HOME"),
+            ),
+            ("acme.omp", "example-omp", format!("{omp}{own}"), None),
+        ] {
+            crate::session::test_support::install_agent_plugin(id, &manifest(id, tool, &extra));
+            let launched = crate::plugin::agent_integration::declared_agent(
+                crate::plugin::registry(),
+                tool,
+                std::iter::empty(),
+            )
+            .unwrap_or_else(|| panic!("{tool} is declared"))
+            .with_definition(|definition| definition.native_store.cloned())
+            .unwrap();
+            assert_eq!(declared_store(tool), launched, "{tool}");
+            let found = launched.map(|store| store.config_dir_env);
+            assert_eq!(found.as_deref(), variable, "{tool}");
         }
     }
 

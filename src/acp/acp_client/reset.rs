@@ -155,6 +155,7 @@ done
                 config.agent_key = "claude".into();
                 config.tool = "claude".into();
                 config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
+                    agent: "claude".into(),
                     store,
                     exported_default_store: Some(false),
                 });

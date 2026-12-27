@@ -411,7 +411,7 @@ The install and update consent prompt lists each row a launch applies: its sourc
 
 ### Native conversation store (API 68)
 
-`[agent_integrations.store]` declares where the agent keeps its conversations, so a resumed conversation runs on the store it was recorded in. It requires `api_version >= 68` and a nonblank `command`. As with `sandbox_mounts`, it is honoured only when a reserved-namespace plugin takes over a bundled tool, and it must equal the bundled fallback's `store`. Otherwise the whole declaration for that tool, launch and `acp` parts alike, is refused (dropped with a warning), including a `store` on a tool that is not a bundled fallback. An agent with `omp` capture is not routed through its store. One with `extension_sidecar` capture is: AoE routes and records the store, but neither a launch nor the status poller reads it to confirm a conversation, so the plugin worker still answers whether one exists with `session.capture.exists`. AoE checks that itself only when the session's last launch was not a plugin's: on the first launch after a takeover, or after a switch back from another tool. A conversation that was never written then starts fresh, or forks from its parent again if it is a Claude fork.
+`[agent_integrations.store]` declares where the agent keeps its conversations, so a resumed conversation runs on the store it was recorded in. It requires `api_version >= 68` and a nonblank `command`. From `api_version >= 75` any plugin may declare one on its own tool; below that, a declaration with a `store` on its own tool is refused. On a tool AoE bundles, only a reserved-namespace takeover may declare one, and it must equal the bundled fallback's `store`, because recorded conversations resume there with or without the plugin. A refused `store` drops the whole declaration for that tool, launch and `acp` parts alike, with a warning. The install and update consent prompt lists the directory and the variable. An agent with `omp` capture is not routed through its store. One with `extension_sidecar` capture is: AoE routes and records the store, but neither a launch nor the status poller reads it to confirm a conversation, so the plugin worker still answers whether one exists with `session.capture.exists`. AoE checks that itself only when the session's last launch was not a plugin's: on the first launch after a takeover, or after a switch back from another tool. A conversation that was never written then starts fresh, or forks from its parent again if it is a Claude fork.
 
 ```toml
 [agent_integrations.store]
@@ -421,12 +421,12 @@ export_default = false
 pin_per_conversation = true
 ```
 
-- `config_dir_env` is the variable that relocates the store. It is a non-credential name and not a `launch.env` key.
+- `config_dir_env` is the variable that relocates the store. Its name ends in `_DIR` or `_HOME`, is not credential-shaped or a runtime variable such as `NODE_OPTIONS`, and is not a `launch.env` key. If `launch.container_env` sets it, the value is a normalized absolute directory. Hooks follow a recorded store only when `hooks.config_dir_env_var` names the same variable.
 - `default_dir` is the store relative to the home directory, with no `.` or `..` segment.
 - `export_default` (default `false`) sets `config_dir_env` even for an implicit default store. Leave it off for an agent that reads other files from that directory once the variable is set.
 - `pin_per_conversation` (default `true`) must be `true`: a recorded conversation keeps its store when configuration later moves it.
 
-A host launch takes the store the conversation recorded, else `session.agent_config_dir`, else the ambient `config_dir_env`, else `<home>/<default_dir>`. The launch exports `config_dir_env` unless the store is the default one, left implicit, and `export_default` is off. A sandboxed launch always exports its isolated store.
+A host launch, terminal or structured, takes the store the conversation recorded, else `session.agent_config_dir`, else the ambient `config_dir_env`, else `<home>/<default_dir>`. The launch exports `config_dir_env` unless the store is the default one, left implicit, and `export_default` is off. A sandboxed launch always exports its isolated store.
 
 ### Report and reply files
 
