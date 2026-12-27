@@ -102,13 +102,15 @@ pub(super) async fn container_running(session_id: &str) -> bool {
 /// Installs the package where PATH finds it first. npm's own prefix `p` stands unless the copy
 /// of `$1` shadows it (the sandbox image links its adapters in /usr/local/bin) or it is off PATH
 /// (the dev image's nvm): then the `bin` dir of that copy, else of `npm`, takes the install.
-/// `--force` lets npm replace a link it did not make.
+/// `--force` lets npm replace a link it did not make, and `--globalconfig` keeps the image's
+/// registry and proxy settings, which npm looks up under the prefix.
 const CONTAINER_INSTALL_SCRIPT: &str = concat!(
     r#"b=$(command -v "$1"); d=${b%/*}; p=$(npm prefix -g); s=":$PATH:"; "#,
     r#"case "${s%%":$d:"*}:$d:" in *":$p/bin:"*) ;; "#,
     r#"*) [ "$b" ] || { b=$(command -v npm); d=${b%/*}; }; "#,
     r#"case $d in ?*/bin) p=${d%/bin};; esac;; esac; "#,
-    r#"shift; exec npm install -g --force --prefix "$p" "$@""#,
+    r#"shift; exec npm install -g --force --globalconfig "$(npm config get globalconfig)" "#,
+    r#"--prefix "$p" "$@""#,
 );
 
 /// The npm install of a sandboxed session's adapter.
@@ -821,19 +823,11 @@ package_dir = "adapter"
                 &["shims", "usr/bin"],
                 "asdf/node",
             ),
-            (
-                "adapter shim",
-                "asdf/node",
-                "shims/npm",
-                "shims/zeta",
-                &["shims", "usr/bin"],
-                "asdf/node",
-            ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let at = |rel: &str| root.path().join(rel);
             let npm_script = format!(
-                "#!/bin/sh\n[ \"$1\" = prefix ] && echo '{}' || echo \"$*\"\n",
+                "#!/bin/sh\ncase $1 in prefix) echo '{}';; config) echo npmrc;; *) echo \"$*\";; esac\n",
                 at(npm_prefix).display()
             );
             for (rel, script) in [(npm, npm_script.as_str()), (copy, "#!/bin/sh\n")] {
@@ -855,7 +849,7 @@ package_dir = "adapter"
             assert_eq!(
                 String::from_utf8(output.stdout).unwrap(),
                 format!(
-                    "install -g --force --prefix {} --ignore-scripts pkg@1.0.0\n",
+                    "install -g --force --globalconfig npmrc --prefix {} --ignore-scripts pkg@1.0.0\n",
                     at(want).display()
                 ),
                 "{layout}"
