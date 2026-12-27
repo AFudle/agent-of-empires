@@ -367,6 +367,10 @@ impl AgentRegistry {
             }
             agent.provenance = Provenance::of_plugin(plugin.validation);
             agent.declared_profile = profile.cloned();
+            let mut entries = plugin.manifest.agent_integrations.iter();
+            agent.declared_store = entries
+                .find(|entry| entry.tool == *tool)
+                .and_then(|entry| entry.store.clone());
             if profile.is_some_and(|declared| {
                 SessionProfile::trusted(agent.provenance)
                     && resolve(&agent.id).execution.merged(declared).is_none()

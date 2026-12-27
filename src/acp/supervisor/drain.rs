@@ -1586,6 +1586,14 @@ impl<S: BroadcastSink> Drain<S> {
             ),
         }
 
+        // The environment below routes by the store declared now. Read before it, so a later
+        // change still differs from the row this launch was admitted with.
+        if let Some(admitted) = config.admitted.as_deref_mut() {
+            let registry = crate::acp::agent_registry::AgentRegistry::with_defaults();
+            if let Some(row) = registry.current_row(admitted) {
+                admitted.declared_store = row.declared_store.clone();
+            }
+        }
         let (target, native) = launch_keys(&config.agent_key, &config.wrapper_substitution);
         let mut claude_config_dir = None;
         if config.sandbox_info.is_none() {

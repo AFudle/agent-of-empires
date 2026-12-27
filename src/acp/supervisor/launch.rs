@@ -1542,8 +1542,8 @@ async fn launch_definition(
 /// Move a launch whose plugin row changed to the current one, prepared in full like a first
 /// launch from `source_profile` and the request's `proxy`, with the model pins of the config
 /// read now; a proxy a neutral boot dropped comes back with it. The environment and MCP servers
-/// are not rebuilt: they follow the wrapper substitution, so a change of it refuses instead, and
-/// so does a launch the admitting plugin's row no longer serves.
+/// are not rebuilt: they follow the wrapper substitution and the declared store, so a change of
+/// either refuses instead, and so does a launch the admitting plugin's row no longer serves.
 pub(super) async fn redefine(
     config: &mut SpawnConfig,
     source_profile: Option<String>,
@@ -1560,7 +1560,9 @@ pub(super) async fn redefine(
     .await?;
     let admitted = config.admitted.as_deref();
     let same_row = match (admitted, current.admitted.as_deref()) {
-        (Some(admitted), Some(row)) => row.same_plugin_row(admitted),
+        (Some(admitted), Some(row)) => {
+            row.same_plugin_row(admitted) && row.declared_store == admitted.declared_store
+        }
         (None, None) => true,
         _ => false,
     };
@@ -3205,6 +3207,31 @@ time.sleep(60)
         let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", "/daemon")]);
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(zeta_home(&config), None);
+    }
+
+    /// A store that changes during a launch refuses it, because the environment still routes the
+    /// old one. A respawn routes by the current store, so it goes on.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_store_that_changes_during_a_launch_refuses_it() {
+        let (_home, temp) = isolate_home();
+        let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
+        let registry = install_zeta(temp.path(), true);
+        let supervisor = Supervisor::new(VecSink::new());
+        let request = zeta_request("store-change");
+        let (mut config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
+        assert!(zeta_home(&config).is_some());
+
+        drop(registry);
+        let _registry = install_zeta(temp.path(), false);
+        let check = crate::acp::acp_client::check_admitted_plugin_adapter;
+        assert!(check(&mut config).is_err());
+        assert!(redefine(&mut config, None, None).await.is_err());
+
+        use super::super::drain::Drain;
+        Drain::<VecSink>::refresh_launch_env("store-change", &mut config, Default::default()).await;
+        assert_eq!(zeta_home(&config), None);
+        assert!(check(&mut config).is_ok());
     }
 
     /// A plugin agent's structured conversation keeps the store its worker observed, never the
