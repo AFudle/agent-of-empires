@@ -1925,8 +1925,9 @@ function AppContent({
     supersedeSwitchView();
     // Keep the dialog mounted through the request so its "Switching..." spinner
     // shows; close it once the switch resolves.
-    const enabled = await acpEnable(switchViewTarget.sessionId);
-    setSwitchViewTarget(null);
+    const { sessionId } = switchViewTarget;
+    const enabled = await acpEnable(sessionId);
+    setSwitchViewTarget((t) => (t?.sessionId === sessionId ? null : t));
     if (!enabled) {
       toastBus.handler?.error("Failed to switch to structured view");
       return;
