@@ -139,7 +139,7 @@ You can browse tips from **Ctrl+K > Show tips** even with the bar hidden.
 | `agent_execution_as` | `{}` | Explicit native-agent contract for an opaque terminal wrapper. Requires `agent_config_dir` naming its store. Trusted global/profile configuration only; repository overrides are refused. |
 | `agent_acp_cmd` | `{}` | ACP launch command for a custom agent, enabling it to run in structured view (for example, `{ "oc-superpowers" = "ocp run sp acp" }`). Without one, a custom agent whose `agent_detect_as` base is in the ACP registry runs that base's adapter; otherwise it stays in terminal view. Unlike `custom_agents`, the value is split into argv and run directly, with no shell. |
 | `agent_clear_alias` | `{}` | Conversation-reset slash command for a custom ACP agent, `"/clear"` or `"/new"` (for example, `{ "my-claude" = "/clear" }`). A custom agent has no built-in profile, so without an entry its reset command is sent to the model as an ordinary prompt. With one, AoE drives a fresh `session/new` for it, as it does for a built-in agent. A change applies to running sessions from their next slash command. A built-in agent keeps its own command, and an agent without its own `agent_acp_cmd` (one that inherits a built-in adapter through `agent_detect_as`) ignores its entry. Trusted global/profile configuration only; repository overrides are refused. |
-| `agent_config_dir` | `{}` | Agent config directory, keyed by agent name. Host sessions use it directly; sandboxed sessions use a private `sandbox-v2/<instance-id>` child at the canonical container path. Hooks and [native MCP discovery](mcp-servers.md) use it, and it wins over config-dir environment variables and host hooks. A recorded Claude conversation store outranks it; changing accounts or recreating a sandbox follows the [resume store rules](session-resume.md#swapping-the-engine-on-a-restart). Global/profile only. |
+| `agent_config_dir` | `{}` | Agent config directory, keyed by agent name. Host sessions use it directly; sandboxed sessions use a private `sandbox-v2/<instance-id>` child at the canonical container path. Hooks and [native MCP discovery](mcp-servers.md) use it, and it wins over config-dir environment variables and host hooks. A recorded conversation store outranks it, for Claude and for a plugin agent that [declares its store](../plugin-api.md#native-conversation-store-api-68); changing accounts or recreating a sandbox follows the [resume store rules](session-resume.md#swapping-the-engine-on-a-restart). Global/profile only. |
 Structured view defaults live under `[acp]`, not `[session]`:
 
 | Option | Default | Description |
@@ -250,7 +250,7 @@ claude-personal = "claude"
 claude-personal = "~/.claude-personal"
 ```
 
-Host structured sessions export the entry as the agent's config-dir variable (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`), the same as terminal sessions, so the wrapper does not need to. To use another account, log in once with that variable set (for example `CLAUDE_CONFIG_DIR=~/.claude-personal claude auth login`) and name the directory here.
+Host structured sessions export the entry as the agent's config-dir variable (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, or the one a plugin agent declares for its store), the same as terminal sessions, so the wrapper does not need to. To use another account, log in once with that variable set (for example `CLAUDE_CONFIG_DIR=~/.claude-personal claude auth login`) and name the directory here.
 
 The value is a host path. Host sessions use the directory itself. Each
 sandboxed session uses a separate `sandbox-v2/<instance-id>` child that AoE
@@ -258,7 +258,7 @@ creates and mounts at the resolved built-in config path. Do not mount the
 `agent_config_dir` tree or one of its `sandbox-v2` children through
 `extra_volumes`: a shared manual mount bypasses per-instance isolation.
 The wrapper must read the resolved built-in config path inside the container.
-Once a host Claude conversation has recorded a store, repointing the entry moves new
+Once a host conversation has recorded a store (Claude, or a plugin agent that declares one), repointing the entry moves new
 sessions only: the folder-trust record still lands in the directory named here, and a
 host terminal launch logs a warning naming both stores. See [Native Session
 Resume](session-resume.md#swapping-the-engine-on-a-restart) for the account swap that carries
