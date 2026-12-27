@@ -171,6 +171,18 @@ impl RuntimeBuilder<'_> {
     }
 
     fn run_build(&self, tag: &str, base_id: &str, layers: &[AgentSandboxLayer]) -> Result<()> {
+        let inspect = inspect_image(&self.runtime.base, &[], base_id, self.cancel)?;
+        let refusal = match has_onbuild(&inspect) {
+            Some(false) => None,
+            Some(true) => Some("the base image declares ONBUILD steps"),
+            None => Some("could not tell whether the base image declares ONBUILD steps"),
+        };
+        if let Some(reason) = refusal {
+            tracing::warn!(target: "containers.image", runtime = %self.runtime.base.name, %tag, base = %base_id, "sandbox image layers not built: {reason}");
+            return Err(DockerError::LayerBuildFailed(
+                SandboxImageError::BuildFailed,
+            ));
+        }
         let pinned = PinnedBase::new(self.runtime, base_id, self.cancel)?;
         let base = self.runtime.base;
         // This host's I/O trouble, such as a full disk, says nothing about the runtime.
@@ -334,6 +346,36 @@ fn inspect_image(
         return Err(image_probe_error(base, image, &stderr));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Whether a build on the image would run ONBUILD steps of its own, from its `image inspect`
+/// JSON. `None` when that can't tell.
+fn has_onbuild(inspect: &str) -> Option<bool> {
+    use serde_json::Value;
+    let images: Value = serde_json::from_str(inspect).ok()?;
+    let image = images.get(0)?;
+    // Docker omits an empty list or reports null.
+    match image.get("Config")?.as_object()?.get("OnBuild") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(steps)) if steps.is_empty() => {}
+        Some(Value::Array(_)) => return Some(true),
+        Some(_) => return None,
+    }
+    // Podman never reports the field, only the history, which Docker leaves out. Best effort:
+    // BuildKit records no ONBUILD there, and steps an ancestor's child already ran count too.
+    let Some(history) = image.get("History") else {
+        return Some(false);
+    };
+    let history = history.as_array().filter(|entries| !entries.is_empty())?;
+    Some(history.iter().any(|entry| {
+        let created_by = entry["created_by"].as_str().unwrap_or_default();
+        let step = created_by
+            .split_once("#(nop)")
+            .map_or(created_by, |(_, step)| step);
+        step.trim_start()
+            .get(..8)
+            .is_some_and(|word| word.eq_ignore_ascii_case("ONBUILD "))
+    }))
 }
 
 /// `Ok(false)` only when the runtime says it has no such image.
@@ -514,7 +556,8 @@ echo "$*" >> log
 case "$*" in
     "image inspect aoe-sandbox:"*) [ -e built ] || { echo "Error: No such image" >&2; exit 1; } ;;
     *RepoTags*) echo '["base:latest"]' ;;
-    "image inspect"*) echo sha256:0123456789abcdef ;;
+    "image inspect --format"*) echo sha256:0123456789abcdef ;;
+    "image inspect"*) echo '[{"Config":{}}]' ;;
     build*) cat >> log; while [ ! -e go ]; do sleep 0.05; done; touch built ;;
 esac
 "#;
@@ -571,6 +614,31 @@ esac
             image_probe_error(&RuntimeBase::DOCKER, "base", "Error: i/o timeout"),
             DockerError::InspectFailed(_)
         ));
+    }
+
+    #[test]
+    fn onbuild_steps_are_found_in_docker_and_podman_output() {
+        let podman = |created_by: &str| {
+            serde_json::json!([{"Config": {}, "History": [{"created_by": created_by}]}]).to_string()
+        };
+        for (inspect, want) in [
+            (r#"[{"Config":{}}]"#.to_owned(), Some(false)),
+            (r#"[{"Config":{"OnBuild":null}}]"#.to_owned(), Some(false)),
+            (r#"[{"Config":{"OnBuild":[]}}]"#.to_owned(), Some(false)),
+            (
+                r#"[{"Config":{"OnBuild":["RUN x"]}}]"#.to_owned(),
+                Some(true),
+            ),
+            (r#"[{"Config":{"OnBuild":"RUN x"}}]"#.to_owned(), None),
+            (podman("RUN /bin/sh -c echo ONBUILD x"), Some(false)),
+            (podman("ONBUILD RUN x"), Some(true)),
+            (podman("/bin/sh -c #(nop)  ONBUILD RUN x"), Some(true)),
+            (r#"[{"Config":{},"History":null}]"#.to_owned(), None),
+            ("[]".to_owned(), None),
+            (String::new(), None),
+        ] {
+            assert_eq!(has_onbuild(&inspect), want, "{inspect}");
+        }
     }
 
     #[test]

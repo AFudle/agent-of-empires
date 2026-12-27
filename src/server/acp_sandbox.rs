@@ -443,6 +443,7 @@ case "$1" in
         [ "$2" = inspect ]
         case "$3" in
             --format) echo sha256:0123456789abcdef ;;
+            *) echo '[{"Config":{}}]' ;;
         esac
         for target do :; done
         case "$target" in
