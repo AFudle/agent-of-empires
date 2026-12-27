@@ -1501,17 +1501,16 @@ pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution
         lines.push(format!("  detection: {:?}", detection.mode));
         // A rule can pin a status, so the prompt names every rule and not a count.
         for rule in detection.pane.iter().flatten() {
-            let matcher = match (&rule.contains, &rule.regex) {
-                (Some(contains), None) => {
-                    format!("contains {:?}", display_command(contains))
-                }
-                (None, Some(regex)) => format!("regex {}", display_command(regex)),
-                _ => "no matcher".to_string(),
+            let matcher = match rule.single_pattern() {
+                Some(("contains", text)) => format!("contains {:?}", display_command(text)),
+                Some((_, text)) => format!("regex {}", display_command(text)),
+                None => display_command(&serde_json::to_string(rule).unwrap_or_default()),
             };
-            lines.push(format!(
-                "    pane rule: {} when it matches {matcher}",
-                format!("{:?}", rule.status).to_lowercase()
-            ));
+            let status = rule.status.map_or_else(
+                || "keeps the last status".to_string(),
+                |status| format!("{status:?}").to_lowercase(),
+            );
+            lines.push(format!("    pane rule: {status} when it matches {matcher}"));
         }
     }
     // A host-only declaration has no sandbox to report from.
@@ -2036,15 +2035,10 @@ pub(super) fn install_pane_rules(registry: &super::PluginRegistry) {
 fn pane_rule(
     rule: &aoe_plugin_api::agent_integration::AgentPaneRuleDeclaration,
 ) -> Option<crate::tmux::detect::DeclaredRule> {
-    use aoe_plugin_api::agent_integration::PaneRuleMatcher;
-    let (contains, regex) = match rule.matcher().ok()? {
-        PaneRuleMatcher::Contains(text) => (Some(text.to_string()), None),
-        PaneRuleMatcher::Regex(text) => (None, Some(text.to_string())),
-    };
     Some(crate::tmux::detect::DeclaredRule {
-        status: session_status(rule.status),
-        contains,
-        regex,
+        status: session_status(rule.status?),
+        contains: rule.contains.as_slice().first().cloned(),
+        regex: rule.regex.as_slice().first().cloned(),
     })
 }
 

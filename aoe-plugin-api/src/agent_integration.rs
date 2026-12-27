@@ -939,6 +939,35 @@ pub struct AgentDetectionDeclaration {
     /// Pane rules the host applies when no report describes the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<Vec<AgentPaneRuleDeclaration>>,
+    /// Requires API 75: the agent's input box, read only to cut the regions around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_box: Option<AgentPaneInputBox>,
+    /// Requires API 75: landmark lines the `after(name)` and `above(name, n)` regions cut at.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub markers: BTreeMap<String, AgentPaneMarker>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPaneInputBox {
+    /// Regex for the prompt glyph, anchored at the start of a line.
+    pub prompt: String,
+    /// Regexes for the lines above the box that `last_non_empty_above_prompt_box` skips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chrome: Vec<String>,
+}
+
+/// The last line that holds every `contains` and matches any `line_regex`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPaneMarker {
+    #[serde(default, skip_serializing_if = "PanePatterns::is_empty")]
+    pub contains: PanePatterns,
+    #[serde(default, skip_serializing_if = "PanePatterns::is_empty")]
+    pub line_regex: PanePatterns,
+    /// Join up to this many lines, for a line a narrow pane wraps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1053,35 +1082,131 @@ pub const AGENT_SANDBOX_LIST_MAX: usize = 32;
 pub const AGENT_EXTENSION_FILES_MAX: usize = 16;
 pub const AGENT_EXTENSION_PATH_MAX: usize = 256;
 
-/// One declared pane rule, matched against the whole ANSI-stripped capture in
-/// declaration order. The first match wins; no match reads `idle`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One declared pane rule. Rules are read in declaration order and the first match wins; no
+/// match reads the hook, then `idle`. Every condition a rule sets must hold.
+///
+/// Below API 75 only [`Self::single_pattern`]'s form is valid.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentPaneRuleDeclaration {
-    pub status: AgentIntegrationStatus,
-    /// Case-insensitive substring of the pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contains: Option<String>,
-    /// Rust regex syntax, matched against the pane as written.
+    pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub regex: Option<String>,
+    pub status: Option<AgentIntegrationStatus>,
+    /// Instead of `status`: the last known status stands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_status: bool,
+    /// The slice of the ANSI-stripped capture to match; the whole capture when absent, or for
+    /// a clause, its parent's slice. A rule never matches an empty slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// The match is the agent's live chrome, so the status publishes without a second poll.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub visible: bool,
+    /// Case-insensitive substrings, all of which must appear.
+    #[serde(default, skip_serializing_if = "PanePatterns::is_empty")]
+    pub contains: PanePatterns,
+    /// Case-insensitive substrings, at least one of which must appear.
+    #[serde(default, skip_serializing_if = "PanePatterns::is_empty")]
+    pub contains_any: PanePatterns,
+    /// Rust regexes over the slice as written, all of which must match.
+    #[serde(default, skip_serializing_if = "PanePatterns::is_empty")]
+    pub regex: PanePatterns,
+    /// Rust regexes that must each match some line.
+    #[serde(default, skip_serializing_if = "PanePatterns::is_empty")]
+    pub line_regex: PanePatterns,
+    /// How many lines each `line_regex` must match; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_lines: Option<usize>,
+    /// Clauses take the matcher keys and `region`. At least one must match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub any: Vec<AgentPaneRuleDeclaration>,
+    /// Every clause must match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all: Vec<AgentPaneRuleDeclaration>,
+    /// No clause may match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not: Vec<AgentPaneRuleDeclaration>,
+    /// The hook write that must stand too, or the only condition of a rule with no region
+    /// and no matcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<AgentPaneHook>,
 }
 
 impl AgentPaneRuleDeclaration {
-    /// The one matcher a rule carries, or a reason it carries none.
-    pub fn matcher(&self) -> Result<PaneRuleMatcher<'_>, &'static str> {
-        match (&self.contains, &self.regex) {
-            (Some(contains), None) => Ok(PaneRuleMatcher::Contains(contains)),
-            (None, Some(regex)) => Ok(PaneRuleMatcher::Regex(regex)),
-            (Some(_), Some(_)) => Err("must set exactly one of contains or regex"),
-            (None, None) => Err("must set contains or regex"),
+    pub fn has_matcher(&self) -> bool {
+        [
+            &self.contains,
+            &self.contains_any,
+            &self.regex,
+            &self.line_regex,
+        ]
+        .iter()
+        .any(|patterns| !patterns.is_empty())
+            || [&self.any, &self.all, &self.not]
+                .iter()
+                .any(|clauses| !clauses.is_empty())
+    }
+
+    /// The key and pattern of a rule in the one form valid below API 75: a `status` and a
+    /// single `contains` or `regex` string.
+    pub fn single_pattern(&self) -> Option<(&'static str, &str)> {
+        let form = Self {
+            status: self.status,
+            contains: self.contains.clone(),
+            regex: self.regex.clone(),
+            ..Self::default()
+        };
+        if *self != form {
+            return None;
         }
+        match (&self.contains, &self.regex) {
+            (PanePatterns::One(text), regex) if regex.is_empty() => Some(("contains", text)),
+            (contains, PanePatterns::One(text)) if contains.is_empty() => Some(("regex", text)),
+            _ => None,
+        }
+    }
+
+    /// The hook decides alone, whatever is on screen.
+    pub fn is_hook_only(&self) -> bool {
+        self.hook.is_some() && self.region.is_none() && !self.has_matcher()
     }
 }
 
-pub enum PaneRuleMatcher<'a> {
-    Contains(&'a str),
-    Regex(&'a str),
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPaneHook {
+    pub status: AgentIntegrationStatus,
+    /// Past this age the write no longer counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_secs: Option<u64>,
+}
+
+/// One pattern or a list of them, kept as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PanePatterns {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Default for PanePatterns {
+    fn default() -> Self {
+        Self::Many(Vec::new())
+    }
+}
+
+impl PanePatterns {
+    pub fn as_slice(&self) -> &[String] {
+        match self {
+            Self::One(pattern) => std::slice::from_ref(pattern),
+            Self::Many(patterns) => patterns,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

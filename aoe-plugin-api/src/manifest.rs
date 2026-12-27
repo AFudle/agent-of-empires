@@ -2452,9 +2452,6 @@ fn validate_agent_declaration(
             format!("agent_integrations[{i}].detection requires session.integration"),
         );
     }
-    if let Some(detection) = &integration.detection {
-        validate_agent_pane_rules(i, detection, integration.command.is_some(), check);
-    }
     if let Some(reply) = &integration.reply_fallback {
         check(!integration.replies && !reply.allow.is_empty() && !reply.deny.is_empty() && reply.allow_always.as_ref().is_none_or(|keys| !keys.is_empty()), format!("agent_integrations[{i}].reply_fallback requires nonempty keys and native replies disabled"));
         for key in reply
@@ -2510,18 +2507,36 @@ fn validate_agent_declaration(
 /// is describing an agent whose pane wants a built-in detector.
 const AGENT_PANE_RULES_MAX: usize = 32;
 const AGENT_PANE_RULE_TEXT_MAX: usize = 256;
+/// Bounds on one declaration. Each fits every built-in detector.
+const AGENT_PANE_CLAUSE_DEPTH_MAX: usize = 3;
+const AGENT_PANE_CLAUSES_MAX: usize = 64;
+const AGENT_PANE_PATTERNS_MAX: usize = 128;
+const AGENT_PANE_MARKERS_MAX: usize = 16;
+const AGENT_PANE_MARKER_WRAP_MAX: usize = 8;
+
+/// Rule ids core compares, which a plugin's rule must not pass for.
+const AGENT_PANE_RESERVED_IDS: [&str; 7] = [
+    "ready_prompt",
+    "live_prompt_box",
+    "no_rule",
+    "owned_hook",
+    "configured_status_rule",
+    "capture_failed",
+    "pane_unreadable",
+];
 
 fn validate_agent_pane_rules(
     i: usize,
     detection: &crate::agent_integration::AgentDetectionDeclaration,
     has_command: bool,
+    api_version: u32,
     check: &mut impl FnMut(bool, String),
 ) {
-    use crate::agent_integration::PaneRuleMatcher;
     let at = format!("agent_integrations[{i}].detection");
     let pane = detection.pane.as_deref().unwrap_or_default();
+    let cuts_regions = detection.input_box.is_some() || !detection.markers.is_empty();
     check(
-        detection.mode.reads_pane() || pane.is_empty(),
+        detection.mode.reads_pane() || (pane.is_empty() && !cuts_regions),
         format!("{at}.pane requires mode = \"native_or_pane\""),
     );
     check(
@@ -2538,25 +2553,208 @@ fn validate_agent_pane_rules(
         pane.len() <= AGENT_PANE_RULES_MAX,
         format!("{at}.pane must hold at most {AGENT_PANE_RULES_MAX} rules"),
     );
+    check(
+        api_version >= 75 || !cuts_regions,
+        format!("{at}.input_box and markers require api_version >= 75"),
+    );
+
+    // (where, pattern, whether it is a regex)
+    let mut patterns: Vec<(String, &str, bool)> = Vec::new();
+    let mut clauses = 0;
     for (j, rule) in pane.iter().enumerate() {
         let at = format!("{at}.pane[{j}]");
-        match rule.matcher() {
-            Err(reason) => check(false, format!("{at} {reason}")),
-            Ok(PaneRuleMatcher::Contains(contains)) => check(
-                !contains.trim().is_empty()
-                    && contains.chars().count() <= AGENT_PANE_RULE_TEXT_MAX
-                    && contains.chars().all(declaration_character_ok),
+        check(
+            api_version >= 75 || rule.single_pattern().is_some(),
+            format!("{at} must set exactly one of contains or regex, as one string; anything else requires api_version >= 75"),
+        );
+        check(
+            rule.status.is_some() != rule.keep_status,
+            format!("{at} must set exactly one of status or keep_status"),
+        );
+        check(
+            rule.id.as_deref().is_none_or(|id| {
+                pane_name_ok(id) && !AGENT_PANE_RESERVED_IDS.contains(&id)
+            }),
+            format!("{at}.id must be lowercase letters, digits and underscores, and not an id the host uses"),
+        );
+        check(
+            rule.hook
+                .as_ref()
+                .is_none_or(|hook| hook.max_age_secs != Some(0)),
+            format!("{at}.hook.max_age_secs must be at least 1"),
+        );
+        let mut nodes = Vec::new();
+        collect_pane_clauses(at, 0, rule, &mut nodes);
+        clauses += nodes.len() - 1;
+        for (at, depth, node) in nodes {
+            check(
+                depth <= AGENT_PANE_CLAUSE_DEPTH_MAX,
+                format!("{at} is nested deeper than {AGENT_PANE_CLAUSE_DEPTH_MAX} clauses"),
+            );
+            check(
+                depth == 0
+                    || (node.id.is_none()
+                        && node.status.is_none()
+                        && !node.keep_status
+                        && !node.visible
+                        && node.hook.is_none()),
+                format!("{at} is a clause, which takes only region and matcher keys"),
+            );
+            check(
+                node.has_matcher() || node.is_hook_only(),
+                format!("{at} must set contains or regex, another matcher, or only a hook"),
+            );
+            check(
+                node.region
+                    .as_deref()
+                    .is_none_or(|region| pane_region_ok(region, detection)),
                 format!(
-                    "{at}.contains must be a nonempty on-screen string of at most {AGENT_PANE_RULE_TEXT_MAX} characters"
+                    "{at}.region is unknown, or names an input box or marker that is not declared"
                 ),
-            ),
-            Ok(PaneRuleMatcher::Regex(regex)) => check(
-                regex.len() <= AGENT_PANE_RULE_TEXT_MAX
-                    && !regex.trim().is_empty()
-                    && regex.chars().all(declaration_character_ok)
-                    && regex::Regex::new(regex).is_ok(),
-                format!("{at}.regex must be a regex of at most {AGENT_PANE_RULE_TEXT_MAX} bytes"),
-            ),
+            );
+            check(
+                node.min_lines
+                    .is_none_or(|n| n > 0 && !node.line_regex.is_empty()),
+                format!("{at}.min_lines must be at least 1 and needs line_regex"),
+            );
+            for (key, list, is_regex) in [
+                ("contains", &node.contains, false),
+                ("contains_any", &node.contains_any, false),
+                ("regex", &node.regex, true),
+                ("line_regex", &node.line_regex, true),
+            ] {
+                for pattern in list.as_slice() {
+                    patterns.push((format!("{at}.{key}"), pattern, is_regex));
+                }
+            }
+        }
+    }
+    if let Some(input_box) = &detection.input_box {
+        check(
+            regex::Regex::new(&input_box.prompt).is_ok_and(|prompt| !prompt.is_match("")),
+            format!("{at}.input_box.prompt must not match an empty line"),
+        );
+        patterns.push((format!("{at}.input_box.prompt"), &input_box.prompt, true));
+        for chrome in &input_box.chrome {
+            patterns.push((format!("{at}.input_box.chrome"), chrome, true));
+        }
+    }
+    check(
+        detection.markers.len() <= AGENT_PANE_MARKERS_MAX,
+        format!("{at}.markers must hold at most {AGENT_PANE_MARKERS_MAX} markers"),
+    );
+    for (name, marker) in &detection.markers {
+        let at = format!("{at}.markers.{name:?}");
+        check(
+            pane_name_ok(name),
+            format!("{at} must be named in lowercase letters, digits and underscores"),
+        );
+        check(
+            !marker.contains.is_empty() || !marker.line_regex.is_empty(),
+            format!("{at} must set contains or line_regex"),
+        );
+        check(
+            marker
+                .wrap
+                .is_none_or(|wrap| (1..=AGENT_PANE_MARKER_WRAP_MAX).contains(&wrap)),
+            format!("{at}.wrap must be 1..={AGENT_PANE_MARKER_WRAP_MAX}"),
+        );
+        for pattern in marker.contains.as_slice() {
+            patterns.push((format!("{at}.contains"), pattern, false));
+        }
+        for pattern in marker.line_regex.as_slice() {
+            patterns.push((format!("{at}.line_regex"), pattern, true));
+        }
+    }
+    check(
+        clauses <= AGENT_PANE_CLAUSES_MAX,
+        format!("{at} must hold at most {AGENT_PANE_CLAUSES_MAX} any, all and not clauses"),
+    );
+    check(
+        patterns.len() <= AGENT_PANE_PATTERNS_MAX,
+        format!("{at} must hold at most {AGENT_PANE_PATTERNS_MAX} patterns"),
+    );
+    // Older manifests keep the regex crate's own default.
+    let regex_size = if api_version >= 75 { 1 << 20 } else { 10 << 20 };
+    for (at, pattern, is_regex) in patterns {
+        let text_ok = !pattern.trim().is_empty() && pattern.chars().all(declaration_character_ok);
+        if is_regex {
+            check(
+                text_ok
+                    && pattern.len() <= AGENT_PANE_RULE_TEXT_MAX
+                    && regex::RegexBuilder::new(pattern)
+                        .size_limit(regex_size)
+                        .build()
+                        .is_ok(),
+                format!("{at} must be a regex of at most {AGENT_PANE_RULE_TEXT_MAX} bytes"),
+            );
+        } else {
+            check(
+                text_ok && pattern.chars().count() <= AGENT_PANE_RULE_TEXT_MAX,
+                format!(
+                    "{at} must be a nonempty on-screen string of at most {AGENT_PANE_RULE_TEXT_MAX} characters"
+                ),
+            );
+        }
+    }
+}
+
+/// `rule` and every clause under it, each with its path and depth.
+fn collect_pane_clauses<'a>(
+    at: String,
+    depth: usize,
+    rule: &'a crate::agent_integration::AgentPaneRuleDeclaration,
+    out: &mut Vec<(
+        String,
+        usize,
+        &'a crate::agent_integration::AgentPaneRuleDeclaration,
+    )>,
+) {
+    for (key, clauses) in [("any", &rule.any), ("all", &rule.all), ("not", &rule.not)] {
+        for (k, clause) in clauses.iter().enumerate() {
+            collect_pane_clauses(format!("{at}.{key}[{k}]"), depth + 1, clause, out);
+        }
+    }
+    out.push((at, depth, rule));
+}
+
+fn pane_name_ok(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Whether the host's pane detector can cut `region` for this declaration.
+fn pane_region_ok(
+    region: &str,
+    detection: &crate::agent_integration::AgentDetectionDeclaration,
+) -> bool {
+    let args = |name: &str| {
+        region
+            .strip_prefix(name)?
+            .strip_prefix('(')?
+            .strip_suffix(')')
+    };
+    let lines_ok = |n: &str| n.trim().parse::<usize>().is_ok_and(|n| n > 0);
+    let marker_ok = |name: &str| detection.markers.contains_key(name.trim());
+    let marker_lines_ok = |(name, n): (&str, &str)| marker_ok(name) && lines_ok(n);
+    match region {
+        "whole_recent"
+        | "collapsed_recent"
+        | "unstacked_recent"
+        | "after_last_horizontal_rule"
+        | "osc_title" => true,
+        "last_non_empty_above_prompt_box" | "prompt_box_body" => detection.input_box.is_some(),
+        _ => {
+            args("bottom_non_empty_lines").is_some_and(lines_ok)
+                || args("after").is_some_and(|rest| {
+                    rest.split_once(',')
+                        .map_or_else(|| marker_ok(rest), marker_lines_ok)
+                })
+                || args("above")
+                    .and_then(|rest| rest.split_once(','))
+                    .is_some_and(marker_lines_ok)
         }
     }
 }
@@ -3035,6 +3233,15 @@ impl PluginManifest {
                     "agent_integrations[{i}].launch.capture.preassign requires api_version >= 62"
                 ),
             );
+            if let Some(detection) = &integration.detection {
+                validate_agent_pane_rules(
+                    i,
+                    detection,
+                    integration.command.is_some(),
+                    self.api_version,
+                    &mut check,
+                );
+            }
             let pane_rules = integration
                 .detection
                 .as_ref()
@@ -4002,6 +4209,36 @@ mod tests {
         }
         PluginManifest::from_toml_str(&manifest(39, "native_only", ""))
             .expect("a declaration without pane rules keeps the API 21 shape");
+
+        // The host's matcher language, on API 75. Each case is one rule's keys.
+        let rule = |version, keys: &str| {
+            let rules = format!("[[agent_integrations.detection.pane]]\n{keys}\n");
+            PluginManifest::from_toml_str(&manifest(version, "native_or_pane", &rules))
+                .map_err(|error| error.to_string())
+        };
+        let hook_only = "status = \"running\"\nhook = { status = \"running\", max_age_secs = 30 }";
+        rule(75, hook_only).expect("a hook-only rule needs no matcher");
+        let error = rule(74, hook_only).unwrap_err();
+        assert!(error.contains("requires api_version >= 75"), "{error}");
+        for (keys, expected) in [
+            ("contains = \"a\"", "exactly one of status or keep_status"),
+            ("status = \"idle\"\nkeep_status = true\ncontains = \"a\"", "exactly one of status or keep_status"),
+            ("status = \"idle\"\ncontains = \"a\"\nid = \"ready_prompt\"", "id must be"),
+            ("status = \"idle\"\ncontains = \"a\"\nextends = \"spinner\"", "unknown field"),
+            ("status = \"idle\"\ncontains = \"a\"\nregion = \"hook\"", "region is unknown"),
+            ("status = \"idle\"\ncontains = \"a\"\nregion = \"prompt_box_body\"", "not declared"),
+            ("status = \"idle\"\ncontains = \"a\"\nregion = \"after(menu)\"", "not declared"),
+            ("status = \"idle\"\nregion = \"whole_recent\"\nhook = { status = \"idle\" }", "another matcher"),
+            ("status = \"idle\"\nnot = [{ contains = \"a\", status = \"idle\" }]", "is a clause"),
+            (
+                "status = \"idle\"\nall = [{ all = [{ all = [{ all = [{ contains = \"a\" }] }] }] }]",
+                "nested deeper than 3",
+            ),
+            ("status = \"idle\"\nregex = '\\w{250}'", "regex must be a regex"),
+        ] {
+            let error = rule(75, keys).unwrap_err();
+            assert!(error.contains(expected), "{keys}: {error}");
+        }
     }
 
     fn object_list_toml(api_version: u32) -> String {
