@@ -1156,6 +1156,7 @@ export interface PluginAgentProfile {
   memory_path_regex?: string | null;
   mobile_monitor_only?: boolean;
   free_text_options?: FreeTextOptions | null;
+  tool_presentations?: Record<string, unknown>;
   clear_aliases?: string[];
   compact_aliases?: string[];
   clear_requires_driven_reset?: boolean | null;

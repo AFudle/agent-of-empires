@@ -11,6 +11,7 @@ describe("agentIntegrationDetails", () => {
         skills: true,
         card_aliases: { read: ["Open"] },
         special_titles: { workflow_names: ["Flow"] },
+        tool_presentations: { Deploy: {} },
         mcp_title_separator: ": ",
         memory_path_regex: "memory/[a-z]+$",
         free_text_options: { selected: ">", labels: ["No, and tell me", 'Say "stop"'] },
@@ -25,6 +26,7 @@ describe("agentIntegrationDetails", () => {
       "profile: skills",
       "profile read cards: Open",
       "profile workflow titles: Flow",
+      "profile tool card headers: Deploy",
       'profile mcp title separator: ": "',
       "profile memory path regex (runs in the browser): memory/[a-z]+$",
       'profile free-text options (highlighted by ">"): "No, and tell me", "Say \\"stop\\""',
@@ -275,5 +277,8 @@ describe("agentIntegrationDetails", () => {
       ]),
     );
     expect(agentIntegrationDetails(agent, "")).toContain("ACP env forwarded: KEY");
+    expect(agentIntegrationDetails(agent, "", false, ["Replaces bundled Claude Code support"])[0]).toBe(
+      "Replaces bundled Claude Code support",
+    );
   });
 });

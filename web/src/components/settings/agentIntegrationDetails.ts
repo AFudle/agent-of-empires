@@ -52,6 +52,7 @@ function profileDetails(profile: PluginAgentProfile): string[] {
       `${kind} titles`,
       profile.special_titles?.[`${kind}_names`],
     ]),
+    ["tool card headers", Object.keys(profile.tool_presentations ?? {})],
   ];
   for (const [label, values] of lists) {
     if (values?.length) details.push(`profile ${label}: ${values.join(", ")}`);
@@ -263,5 +264,5 @@ export function agentIntegrationDetails(
       `ACP failure policy: ${acp.failure_policy === "refuse" ? "refuse the session" : "start on the neutral boot"}`,
     );
   }
-  return [...details, ...notes].map(displayAgentText);
+  return [...notes, ...details].map(displayAgentText);
 }
