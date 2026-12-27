@@ -2787,11 +2787,7 @@ fn pane_region_ok(
     let marker_ok = |name: &str| detection.markers.contains_key(name.trim());
     let marker_lines_ok = |(name, n): (&str, &str)| marker_ok(name) && lines_ok(n);
     match region {
-        "whole_recent"
-        | "collapsed_recent"
-        | "unstacked_recent"
-        | "after_last_horizontal_rule"
-        | "osc_title" => true,
+        "whole_recent" | "collapsed_recent" | "unstacked_recent" | "osc_title" => true,
         "last_non_empty_above_prompt_box" | "prompt_box_body" => detection.input_box.is_some(),
         _ => {
             args("bottom_non_empty_lines").is_some_and(lines_ok)
