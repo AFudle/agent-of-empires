@@ -1357,6 +1357,15 @@ pub fn host_terminal_consent_line(
 
 /// Display every declaration without interpreting its contents as terminal control sequences.
 pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution) -> Vec<String> {
+    integration_consent_lines(plugin_id, integration, None)
+}
+
+/// `sent` is an inherited env already received with the entry; without it, this build's own.
+fn integration_consent_lines(
+    plugin_id: &str,
+    integration: &AgentIntegrationContribution,
+    sent: Option<AcpEnv>,
+) -> Vec<String> {
     let mut lines = vec![format!(
         "{}: {}",
         display_command(&integration.tool),
@@ -1708,29 +1717,27 @@ pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution
         ));
     }
     if let Some(acp) = &integration.acp {
-        let inherited = takes_over
-            .then(|| crate::acp::AgentRegistry::builtin_env_for(&integration.tool))
-            .flatten();
+        let inherited = sent.or_else(|| {
+            takes_over
+                .then(|| crate::acp::AgentRegistry::builtin_env_for(&integration.tool))
+                .flatten()
+        });
         lines.extend(acp_consent_lines(acp, inherited));
     }
     lines
 }
 
-/// [`consent_lines`] for a consent entry, whose inherited env `disclosure_integrations` has
-/// already filled in. `inherited_tools` names those entries, so they keep the label.
+/// [`consent_lines`] for a consent entry, whose inherited env the Daemon has already filled
+/// in. `inherited_tools` names those entries; the label goes on the env the Daemon sent, which
+/// is what it grants, not on this build's own copy.
 pub fn disclosed_consent_lines(
     plugin_id: &str,
     integration: &AgentIntegrationContribution,
     inherited_tools: &[String],
 ) -> Vec<String> {
-    if !inherited_tools.contains(&integration.tool) {
-        return consent_lines(plugin_id, integration);
-    }
     let mut declared = integration.clone();
-    if let Some(acp) = &mut declared.acp {
-        acp.env = AcpEnv::default();
-    }
-    consent_lines(plugin_id, &declared)
+    let sent = take_inherited_env(&mut declared, inherited_tools);
+    integration_consent_lines(plugin_id, &declared, sent)
 }
 
 /// The ACP part of [`disclosed_consent_lines`], for the CLI prompt.
@@ -1738,17 +1745,26 @@ pub fn disclosed_acp_consent_lines(
     integration: &AgentIntegrationContribution,
     inherited_tools: &[String],
 ) -> Vec<String> {
-    let Some(mut acp) = integration.acp.clone() else {
-        return Vec::new();
-    };
-    let inherited = inherited_tools
-        .contains(&integration.tool)
-        .then(|| crate::acp::AgentRegistry::builtin_env_for(&integration.tool))
-        .flatten();
-    if inherited.is_some() {
-        acp.env = AcpEnv::default();
+    let mut declared = integration.clone();
+    let sent = take_inherited_env(&mut declared, inherited_tools);
+    declared
+        .acp
+        .map(|acp| acp_consent_lines(&acp, sent))
+        .unwrap_or_default()
+}
+
+/// Moves an inherited entry's env out, leaving the undeclared one [`acp_consent_lines`] labels.
+fn take_inherited_env(
+    integration: &mut AgentIntegrationContribution,
+    inherited_tools: &[String],
+) -> Option<AcpEnv> {
+    if !inherited_tools.contains(&integration.tool) {
+        return None;
     }
-    acp_consent_lines(&acp, inherited)
+    integration
+        .acp
+        .as_mut()
+        .map(|acp| std::mem::take(&mut acp.env))
 }
 
 /// `inherited` is the bundled adapter's env a takeover keeps when it declares none.

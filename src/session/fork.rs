@@ -211,7 +211,7 @@ pub fn structured_fork_capable(tool: &str, agent_name: Option<&str>) -> bool {
 /// True when a custom agent's own `agent_acp_cmd` can run `session/fork`: the
 /// wrapper declares the `agent_execution_as` and `agent_config_dir` contract for
 /// a native agent whose adapter forks. `agent_detect_as` proves nothing about
-/// what the command runs, and a registry name never launches its
+/// what the command runs, and a built-in name never launches its
 /// `agent_acp_cmd`, so neither qualifies.
 pub fn custom_structured_fork_capable(
     tool: &str,
@@ -584,7 +584,7 @@ mod tests {
     fn a_plugin_agent_does_not_hide_the_fork_of_a_same_named_custom_agent() {
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let _home = crate::session::test_support::isolate_app_dir();
-        // Installed before the first predicate call, which caches the registry.
+        // Installed before the first predicate call, so a cached plugin row would show.
         crate::session::test_support::install_acp_agent_plugin("aoe.zzacct", "zzacct");
         assert!(crate::acp::AgentRegistry::with_defaults()
             .get("zzacct")

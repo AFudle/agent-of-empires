@@ -603,7 +603,7 @@ mod tests {
                 "id": "claude",
                 "display_name": "Claude",
                 "proxy": { "command": "bin/proxy", "protocol_version": 2, "primitive_schema_version": 3 },
-                "env": { "allowlist": ["ANTHROPIC_API_KEY"] },
+                "env": { "allowlist": ["KEY_ONLY_THE_DAEMON_KNOWS"] },
                 "failure_policy": "refuse",
             },
         }))
@@ -611,7 +611,9 @@ mod tests {
         let shown = agent_lines("aoe.x", &integration, &["claude".into()]).join("\n");
         assert!(shown.contains("Provides ACP agent claude"), "{shown}");
         assert!(
-            shown.contains("ACP env forwarded (kept from the bundled adapter):"),
+            shown.contains(
+                "ACP env forwarded (kept from the bundled adapter): KEY_ONLY_THE_DAEMON_KNOWS"
+            ),
             "{shown}"
         );
     }
