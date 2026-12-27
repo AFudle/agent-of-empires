@@ -447,10 +447,17 @@ describe("AdapterCard", () => {
       ],
       [
         "plugin adapter",
-        incompatible(false, "(see the plugin's documentation)"),
+        incompatible(false, ""),
         info({ ...sandbox, install_command: null }),
         title,
         ["Update & restart", "Copy update command", "Check again", "Recreate container"],
+      ],
+      [
+        "plugin adapter AoE has no command for",
+        incompatible(false, ""),
+        info({ install_command: null, npm_installable: false }),
+        title,
+        ["Check again"],
       ],
       [
         "refused plugin lock",

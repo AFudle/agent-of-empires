@@ -196,8 +196,7 @@ export function AdapterCard({
   const managedBy = info?.managed_by ?? null;
   const managed = managedBy !== null;
   // Nor does one for a connector AoE refuses, which would install core's package instead of the plugin's.
-  const hostCommand =
-    managed || refused ? null : (("install_command" in detail ? detail.install_command : null) ?? null);
+  const hostCommand = managed || refused ? null : ("install_command" in detail ? detail.install_command : null) || null;
   const manualCommand = sandboxed ? (info?.container_install_command ?? null) : hostCommand;
   // A sandboxed adapter npm can't install has no Daemon-built command; its hint runs in the container.
   const containerHint = sandboxed && !manualCommand ? hostCommand : null;
@@ -285,10 +284,18 @@ export function AdapterCard({
     </div>
   );
 
-  const manualTitle = containerHint ? "Run this inside this Session's container" : "Run this where the Daemon runs";
+  // A plugin's own adapter comes without a command; only the plugin's documentation has one.
+  const withoutCommand = !manualCommand && "install_command" in detail && detail.install_command === "";
+  const manualTitle = withoutCommand
+    ? "Update the connector"
+    : containerHint
+      ? "Run this inside this Session's container"
+      : "Run this where the Daemon runs";
   const manualStep =
     manualCommand || containerHint ? (
       <CommandBlock {...splitInstallHint((manualCommand ?? containerHint)!)} testId="startup-error-install-command" />
+    ) : withoutCommand ? (
+      <>The plugin's documentation says how to update it.</>
     ) : (
       <>
         Run <Code>aoe acp doctor --fix</Code>.
@@ -611,7 +618,7 @@ export function AdapterCard({
                           <Step n={1} title="Click Check again to start the container" />
                           <Step n={2} title={manualTitle}>
                             {notInstallable && "AoE can't update this connector for you. "}
-                            Once it's running, run this, then Check again:
+                            Once it's running, {withoutCommand ? "update it" : "run this"}, then Check again:
                             <div className="mt-2">{manualStep}</div>
                           </Step>
                         </>
@@ -620,9 +627,11 @@ export function AdapterCard({
                           <Step n={1} title={manualTitle}>
                             {notInstallable && (
                               <p data-testid="startup-error-manual-why">
-                                AoE can't update this connector for you. Run this{" "}
-                                {containerHint ? "inside this Session's container" : "on the Daemon's machine"}, then
-                                Check again.
+                                AoE can't update this connector for you. {withoutCommand ? "Update it" : "Run this"}{" "}
+                                {containerHint || (withoutCommand && sandboxed)
+                                  ? "inside this Session's container"
+                                  : "on the Daemon's machine"}
+                                , then Check again.
                               </p>
                             )}
                             {manualStep}
