@@ -18,7 +18,7 @@ vi.mock("../../../lib/clipboard", () => ({
   writeClipboard: (text: string) => writeClipboard(text),
 }));
 vi.mock("../../../lib/api", async (importOriginal) => ({
-  InstallAgentError: (await importOriginal<typeof import("../../../lib/api")>()).InstallAgentError,
+  ...(await importOriginal<typeof import("../../../lib/api")>()),
   fetchAgentInstallInfo: (...args: unknown[]) => fetchAgentInstallInfo(...args),
   installAcpAgent: (...args: unknown[]) => installAcpAgent(...args),
   recreateSessionContainer: (...args: unknown[]) => recreateSessionContainer(...args),

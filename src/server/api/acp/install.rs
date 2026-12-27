@@ -1109,6 +1109,8 @@ primitive_schema_version = 4
 upstream_package = "@acme/claude-agent-acp"
 upstream_pin = "9.8.7"
 package_dir = "adapter"
+[agent_integrations.acp.env]
+allowlist = ["ZZ_KEY"]
 "#,
         );
         std::fs::write(dir.join("adapter/package-lock.json"), "{ }").unwrap();
