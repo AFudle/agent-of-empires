@@ -928,6 +928,11 @@ installs it: `aoe acp doctor --fix --adapter @aoe:<adapter>` for a pinned adapte
 a plugin's adapter installs is decided when the Session starts or by `doctor --fix`;
 see [Structured view troubleshooting](structured-view/troubleshooting.md).
 
+For a sandboxed Session, `install-agent` runs npm inside the container, and
+`container_install_command` is that command. It installs into the prefix of the
+copy the container's `PATH` finds, so the new version replaces the one the Session
+runs. A plugin's adapter installs at the plugin's `upstream_pin`.
+
 ## POST /api/sessions
 
 Create a session. The web dashboard uses this endpoint for the new-session
