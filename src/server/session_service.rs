@@ -4638,8 +4638,6 @@ fn pane_accepts_automatic_input(
             Some((None, crate::session::PANE_UNREADABLE_RULE)) => {
                 return Err(TerminalPromptBlocker::PaneUnreadable.into());
             }
-            // The rules never saw the pane, so a later pass reads it again.
-            Some((None, crate::session::CAPTURE_FAILED_RULE)) if plugin_rules => return Ok(false),
             _ => {}
         }
     }
