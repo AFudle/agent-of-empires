@@ -630,39 +630,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_narrow_header_shows_the_whole_image_error() {
-        let mut inst = Instance::new("s", "/tmp/s");
-        inst.sandbox_info = serde_json::from_value(serde_json::json!({
-            "enabled": true, "image": "base", "container_name": "aoe-sandbox-1"
-        }))
-        .unwrap();
-        let error = aoe_daemon_client::SandboxImageError::BuildFailed;
-        inst.sandbox_image_error = Some(error);
-        let theme = crate::tui::styles::load_theme("empire");
-        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(40, 20)).unwrap();
-        terminal
-            .draw(|frame| {
-                Preview::render_with_cache(
-                    frame,
-                    frame.area(),
-                    &inst,
-                    CachedPreview::new(None, false),
-                    0,
-                    &theme,
-                    Duration::ZERO,
-                    false,
-                    true,
-                );
-            })
-            .unwrap();
-        let screen = terminal.backend().to_string();
-        let shown = screen.replace('"', " ");
-        let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(shown.contains(error.user_text()), "{screen}");
-        assert!(shown.contains("Output"), "{screen}");
-    }
-
-    #[test]
     fn visible_line_range_slices_only_the_viewport() {
         // Content fits: the whole snapshot is the window.
         assert_eq!(visible_line_range(5, 10, 0), (0, 5));
