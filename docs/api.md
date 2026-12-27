@@ -1174,7 +1174,10 @@ agent is ready. Structured sessions deliver it once the worker is live and
 retry until it lands. A terminal session running an agent with a ready marker
 waits up to 60 seconds for that marker, then reads the agent's status rules and
 hook: a dialog or question refuses the prompt, and a busy or failed agent holds
-it, with no time limit, until a later check about every 2 seconds passes. A
+it, checked again every few seconds. An agent still busy or failed after a
+further 60 seconds gets nothing typed, and the row carries `initial_prompt_error`
+without a code. That time covers every check of one launch, with or without a
+ready marker; a Daemon restart or a relaunch starts it again. A
 terminal session that has not been launched (`aoe add` without `--launch`, status `stopped`) keeps its prompt until the agent starts. An agent
 without a ready marker has none to wait for: it gets a full 5 seconds to start,
 then is typed into. Its status rules are still read before typing, so a dialog

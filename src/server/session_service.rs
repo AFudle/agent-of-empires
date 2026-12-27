@@ -2308,6 +2308,10 @@ impl SessionService {
     /// disk write succeeds; if it does not, only memory is errored and a
     /// daemon restart retries the turn from disk. An errored turn is never
     /// retried; the user's next terminal send discards it.
+    ///
+    /// A ready agent that reads as busy or failed holds the prompt. One drain keeps rechecking it
+    /// under one claim, so the time it has been held survives every attempt, and the turn fails
+    /// once that passes the budget.
     pub(crate) async fn drain_terminal_initial_turn(self: &Arc<Self>, id: &str) {
         self.drain_terminal_initial_turn_within(id, TERMINAL_INITIAL_TURN_READY_BUDGET)
             .await;
@@ -2324,9 +2328,10 @@ impl SessionService {
         {}
     }
 
-    /// One drain attempt; `true` when the launch was replaced during a failed
-    /// wait and the new launch's turn needs its own attempt, now the claim is
-    /// free. A launch replaced during a successful wait returns `false`: the
+    /// One drain, until the turn is typed, failed or let go; `true` when the
+    /// launch was replaced during a failed wait and the new launch's turn needs
+    /// its own drain, now the claim is free. A launch replaced during a
+    /// successful wait returns `false` when nothing held the turn: the
     /// reconciler's next pass picks up the new launch.
     async fn drain_terminal_initial_turn_once(
         self: &Arc<Self>,
@@ -2336,8 +2341,35 @@ impl SessionService {
         let Some(_claim) = self.claim_pending_drain(id) else {
             return false;
         };
+        let mut hold = None;
+        loop {
+            match self
+                .attempt_terminal_initial_turn(id, ready_budget, &mut hold)
+                .await
+            {
+                TurnAttempt::Finished => return false,
+                TurnAttempt::Replaced => return true,
+                // Without a hold there is no time to keep, so the reconciler retries.
+                TurnAttempt::Deferred if hold.is_none() => return false,
+                TurnAttempt::Deferred | TurnAttempt::Held => {}
+            }
+            tokio::select! {
+                _ = self.work.shutdown.cancelled() => return false,
+                _ = tokio::time::sleep(HELD_TURN_RECHECK.min(ready_budget)) => {}
+            }
+        }
+    }
+
+    /// One wait and one read of the pane. `hold` is when the agent was first ready but held the
+    /// prompt, for the launch and turn it was read on.
+    async fn attempt_terminal_initial_turn(
+        self: &Arc<Self>,
+        id: &str,
+        ready_budget: std::time::Duration,
+        hold: &mut Option<((u64, String), std::time::Instant)>,
+    ) -> TurnAttempt {
         let Some((instance, turn)) = self.undelivered_terminal_turn(id).await else {
-            return false;
+            return TurnAttempt::Finished;
         };
         let text = turn.text.clone();
         let probe = instance.clone();
@@ -2352,10 +2384,10 @@ impl SessionService {
                     if same_terminal_turn(&current, &current_turn.text, &instance, &text) =>
                 {
                     self.report_undelivered_turn(&instance, &text, &error).await;
-                    false
+                    TurnAttempt::Finished
                 }
-                Some(_) => true,
-                None => false,
+                Some(_) => TurnAttempt::Replaced,
+                None => TurnAttempt::Finished,
             };
         }
 
@@ -2367,19 +2399,19 @@ impl SessionService {
             Err(_) => None,
         };
         let Some(_submission) = self.prompt_submission_for_session(id).await else {
-            return false;
+            return TurnAttempt::Finished;
         };
         let lock = self.instance_lock(id).await;
         let _guard = lock.lock().await;
         // The wait released every guard; type only into the same turn of the
         // same launch.
         let Some((current, current_turn)) = self.undelivered_terminal_turn(id).await else {
-            return false;
+            return TurnAttempt::Finished;
         };
         if current.lifecycle_reservation.is_some()
             || !same_terminal_turn(&current, &current_turn.text, &instance, &text)
         {
-            return false;
+            return TurnAttempt::Deferred;
         }
         let turn_key = current_turn.key();
         {
@@ -2393,7 +2425,7 @@ impl SessionService {
         let mut target = current.clone();
         let probed = (current.lifecycle_generation, current.title.clone());
         let native_state = self.native_state().ok();
-        let delivered = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+        let delivered = tokio::task::spawn_blocking(move || -> anyhow::Result<TurnAttempt> {
             // The cached row can predate an archive, trash or relaunch another
             // process wrote to disk. The lifecycle locks and a reload decide
             // ownership, and stay held until the text is typed.
@@ -2412,7 +2444,7 @@ impl SessionService {
                             session = %target.id,
                             "terminal initial turn held back: {error:#}"
                         );
-                        return Ok(false);
+                        return Ok(TurnAttempt::Deferred);
                     }
                 }
                 if (target.lifecycle_generation, &target.title) != (probed.0, &probed.1)
@@ -2422,7 +2454,7 @@ impl SessionService {
                         .as_ref()
                         .is_some_and(|turn| turn.error.is_none() && turn.text == typed)
                 {
-                    return Ok(false);
+                    return Ok(TurnAttempt::Deferred);
                 }
             }
             let pane = crate::server::api::sessions::ready_agent_pane_for_automatic_input(&target)?
@@ -2432,7 +2464,7 @@ impl SessionService {
             let tmux = target.tmux_session()?;
             let receipt = tmux.observe_input_pane(&pane)?;
             if !pane_accepts_automatic_input(&target, &tmux, &pane)? {
-                return Ok(false);
+                return Ok(TurnAttempt::Held);
             }
             crate::tmux::Session::send_keys_to_observed_pane(
                 &receipt,
@@ -2440,20 +2472,39 @@ impl SessionService {
                 target.send_keys_enter_delay(),
                 || {},
             )?;
-            Ok(true)
+            Ok(TurnAttempt::Finished)
         })
         .await
         .map_err(anyhow::Error::from)
         .and_then(|result| result);
-        match delivered {
-            Ok(true) => {
-                self.clear_pending_initial_turn(id).await;
+        let delivered = delivered.and_then(|attempt| {
+            if attempt == TurnAttempt::Held {
+                let held = (current.lifecycle_generation, turn_key.clone());
+                let since = match hold {
+                    Some((of, since)) if *of == held => *since,
+                    _ => hold.insert((held, std::time::Instant::now())).1,
+                };
+                anyhow::ensure!(
+                    since.elapsed() < ready_budget,
+                    "The agent was not free to take the prompt for over {} seconds, so it was not \
+                     typed. The agent may be busy or showing an error. Check the session's \
+                     terminal, then send the prompt yourself.",
+                    ready_budget.as_secs()
+                );
             }
-            Ok(false) => {
+            Ok(attempt)
+        });
+        match delivered {
+            Ok(TurnAttempt::Finished) => {
+                self.clear_pending_initial_turn(id).await;
+                TurnAttempt::Finished
+            }
+            Ok(attempt) => {
                 let mut instances = self.instances.write().await;
                 if let Some(inst) = instances.iter_mut().find(|i| i.id == id) {
                     inst.abandon_first_turn_handoff(&turn_key);
                 }
+                attempt
             }
             Err(error) => {
                 {
@@ -2463,9 +2514,9 @@ impl SessionService {
                     }
                 }
                 self.report_undelivered_turn(&current, &text, &error).await;
+                TurnAttempt::Finished
             }
         }
-        false
     }
 
     /// The row and text of a terminal session's pending turn that has not
@@ -4462,6 +4513,22 @@ impl SessionService {
 
 const TERMINAL_INITIAL_TURN_READY_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How long a held first prompt waits before the pane is read again.
+const HELD_TURN_RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What one attempt to type a terminal initial prompt came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnAttempt {
+    /// Typed, failed with its error recorded, or no longer this drain's to type.
+    Finished,
+    /// The launch was replaced during a failed wait.
+    Replaced,
+    /// Another operation owns the row, or changed it during the wait.
+    Deferred,
+    /// The agent is ready but reads as busy or failed.
+    Held,
+}
+
 /// What holds a terminal initial prompt back: a one-time Claude Code dialog, never accepted
 /// on the user's behalf, or a person's draft in the input box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4616,7 +4683,17 @@ fn pane_accepts_automatic_input(
             Some((Some(crate::session::Status::Waiting), _)) => {
                 return Err(TerminalPromptBlocker::AgentWaiting.into());
             }
-            Some((Some(crate::session::Status::Running | crate::session::Status::Error), _)) => {
+            Some((
+                Some(status @ (crate::session::Status::Running | crate::session::Status::Error)),
+                rule,
+            )) => {
+                tracing::debug!(
+                    target: "tmux.command",
+                    session = %instance.id,
+                    ?status,
+                    rule,
+                    "initial prompt held"
+                );
                 return Ok(false);
             }
             Some((None, crate::session::PANE_UNREADABLE_RULE)) => {
@@ -8221,6 +8298,45 @@ ready_markers = ["shift+tab to cycle"]
             }
             crate::hooks::cleanup_hook_status_dir(&inst.id);
         }
+    }
+
+    /// A ready agent whose status never stops holding the prompt fails the turn once the budget
+    /// has passed, however many times the pane was read meanwhile.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_first_prompt_held_past_the_budget_fails_with_an_error() {
+        if !crate::tmux::is_tmux_available() {
+            crate::test_require::skip_or_fail("tmux not available");
+            return;
+        }
+        let _app_dir = crate::session::test_support::isolate_app_dir();
+        let mut inst = terminal_turn_instance("sess-held", "term-held", "must-not-type");
+        inst.tool = "claude".into();
+        let footer = "bypass permissions on (shift+tab to cycle)";
+        let pane = start_terminal_pane(&inst, &format!("echo '{footer}'; exec cat"), false);
+        wait_for_pane(&pane, |screen| screen.contains(footer));
+        let hook = crate::hooks::ensure_instance_dir_path(&inst.id).unwrap();
+        std::fs::write(hook.join("status"), "error").unwrap();
+        let service = crate::server::test_support::build_test_app_state(vec![inst.clone()])
+            .session_service
+            .clone();
+
+        let budget = std::time::Duration::from_secs(3);
+        let started = std::time::Instant::now();
+        service
+            .drain_terminal_initial_turn_within(&inst.id, budget)
+            .await;
+        crate::hooks::cleanup_hook_status_dir(&inst.id);
+
+        let error = pending_turn(&service, &inst.id).await.unwrap().error;
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|error| error.contains("not free to take the prompt")),
+            "{error:?}"
+        );
+        assert!(started.elapsed() >= budget, "the hold was cut short");
+        assert!(!pane_text(&pane).contains("must-not-type"));
     }
 
     /// A plugin launch stores its declared command, so the automatic-input probe
