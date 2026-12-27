@@ -2515,7 +2515,8 @@ const AGENT_PANE_MARKERS_MAX: usize = 16;
 const AGENT_PANE_MARKER_WRAP_MAX: usize = 8;
 
 /// Rule ids core compares, which a plugin's rule must not pass for.
-const AGENT_PANE_RESERVED_IDS: [&str; 7] = [
+const AGENT_PANE_RESERVED_IDS: [&str; 8] = [
+    "hook",
     "ready_prompt",
     "live_prompt_box",
     "no_rule",
@@ -2632,8 +2633,10 @@ fn validate_agent_pane_rules(
     }
     if let Some(input_box) = &detection.input_box {
         check(
-            regex::Regex::new(&input_box.prompt).is_ok_and(|prompt| !prompt.is_match("")),
-            format!("{at}.input_box.prompt must not match an empty line"),
+            // The host compiles it wrapped, anchored at the line start.
+            regex::Regex::new(&format!("^(?:{})", input_box.prompt))
+                .is_ok_and(|prompt| !prompt.is_match("")),
+            format!("{at}.input_box.prompt must be a regex that does not match an empty line"),
         );
         patterns.push((format!("{at}.input_box.prompt"), &input_box.prompt, true));
         for chrome in &input_box.chrome {
@@ -4225,6 +4228,8 @@ mod tests {
             ("contains = \"a\"", "exactly one of status or keep_status"),
             ("status = \"idle\"\nkeep_status = true\ncontains = \"a\"", "exactly one of status or keep_status"),
             ("status = \"idle\"\ncontains = \"a\"\nid = \"ready_prompt\"", "id must be"),
+            ("status = \"idle\"\ncontains = \"a\"\nid = \"hook\"", "id must be"),
+            ("status = \"idle\"\ncontains = \"a\"\n[agent_integrations.detection.input_box]\nprompt = '(?x)> # c'", "input_box.prompt must be"),
             ("status = \"idle\"\ncontains = \"a\"\nextends = \"spinner\"", "unknown field"),
             ("status = \"idle\"\ncontains = \"a\"\nregion = \"hook\"", "region is unknown"),
             ("status = \"idle\"\ncontains = \"a\"\nregion = \"prompt_box_body\"", "not declared"),
