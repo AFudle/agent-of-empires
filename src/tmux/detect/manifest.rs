@@ -272,6 +272,16 @@ impl Matcher {
                 .any(Matcher::uses_input_box)
     }
 
+    fn reads_title(&self) -> bool {
+        matches!(self.region, Some(Region::OscTitle))
+            || self
+                .any
+                .iter()
+                .chain(&self.all)
+                .chain(&self.not)
+                .any(Matcher::reads_title)
+    }
+
     fn matches(&self, text: &str, lower: &str, ctx: &MatchContext) -> bool {
         match self.region {
             Some(region) => {
@@ -591,6 +601,7 @@ impl Manifest {
                 && !rule.skip_state_update
                 && !rule.reads_hook()
                 && !matches!(rule.region, Region::OscTitle)
+                && !rule.matcher.reads_title()
         })
     }
 

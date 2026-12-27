@@ -144,6 +144,13 @@ mod tests {
         .unwrap();
         let hooked = compile("hooked-idle", &hooked).unwrap();
         assert!(!hooked.screen_can_read_idle(), "it needs a hook too");
+        let titled = toml::from_str(
+            "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"idle\"\ncontains = \"done\"\n\
+             not = [{ region = \"osc_title\", contains = \"busy\" }]\n",
+        )
+        .unwrap();
+        let titled = compile("titled-idle", &titled).unwrap();
+        assert!(!titled.screen_can_read_idle(), "it needs the title too");
         install(Vec::new());
         assert!(detector("declared-agent").is_none());
     }
