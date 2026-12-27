@@ -145,18 +145,26 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
     r#"--prefix "$p" "$2""#,
 );
 
-/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path>`, with `package.json` on the first line
-/// of stdin and `package-lock.json` after it. The previous install stays until npm succeeds. The
-/// container's shell outlives a killed `exec`, so past the Daemon's timeout it publishes nothing.
-const CONTAINER_LOCK_INSTALL_SCRIPT: &str = concat!(
+/// Builds a plugin's adapter in a directory of its own, which nothing runs yet:
+/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path> <version dir>`, with `package.json` on
+/// the first line of stdin and `package-lock.json` after it.
+const CONTAINER_STAGE_SCRIPT: &str = concat!(
     container_prefix!(),
-    r#"t="$p/lib/aoe-plugin-adapters/$2"; set -e; e=$(($(date +%s) + 170)); mkdir -p "${t%/*}" "$p/bin"; "#,
-    r#"n=$(mktemp -d "$t.XXXXXX"); trap 'rm -rf "$n"' EXIT; chmod 755 "$n"; cd "$n"; "#,
+    r#"case ":$PATH:" in *":$p/bin:"*) ;; *) echo "$p/bin is not on PATH" >&2; exit 1;; esac; "#,
+    r#"set -e; n="$p/lib/aoe-plugin-adapters/$2/$4"; mkdir -p "$n"; cd "$n"; "#,
     r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
-    r#"npm ci --ignore-scripts --no-audit --no-fund; chmod +x "$3"; "#,
-    r#"[ "$(date +%s)" -lt "$e" ] || { echo "npm took too long" >&2; exit 1; }; "#,
-    r#"cd /; rm -rf "$t"; mv "$n" "$t"; ln -sfn "$t/$3" "$p/bin/$1"; "#,
-    r#"command -v "$1" >/dev/null || { echo "$p/bin is not on PATH" >&2; exit 1; }"#,
+    r#"npm ci --ignore-scripts --no-audit --no-fund && chmod +x "$3" "#,
+    r#"|| { cd /; rm -rf "$n"; exit 1; }"#,
+);
+
+/// Switches PATH to the staged version, with the same arguments. A rename moves the link, so an
+/// interruption leaves the old version or the new one. A shell that outlives its `exec` or the
+/// Daemon only ever staged: this step runs on its own, once the approval is checked again.
+const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
+    container_prefix!(),
+    r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$4"; [ -x "$t/$4/$3" ]; "#,
+    r#"mkdir -p "$p/bin"; ln -s "$t/$4/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
+    r#"for o in "$t"/*; do [ "$o" = "$t/$4" ] || rm -rf "$o" || :; done"#,
 );
 
 /// The npm install of a session's adapter.
@@ -215,73 +223,110 @@ impl NpmInstall {
         }))
     }
 
-    /// The command to run inside the container.
-    fn argv(&self) -> Vec<String> {
-        let (script, rest) = match &self.plugin {
-            Some(lock) => (
-                CONTAINER_LOCK_INSTALL_SCRIPT,
-                vec![lock.key.as_str(), lock.bin.as_str()],
-            ),
-            None => (CONTAINER_INSTALL_SCRIPT, vec![self.package.as_str()]),
+    /// The commands to run inside the container, in order. `version` names a plugin
+    /// adapter's new directory.
+    fn steps(&self, version: &str) -> Vec<Vec<String>> {
+        let step = |script: &str, args: &[&str]| {
+            ["sh", "-c", script, "sh", &self.binary]
+                .iter()
+                .chain(args)
+                .map(|arg| arg.to_string())
+                .collect()
         };
-        ["sh", "-c", script, "sh", &self.binary]
-            .into_iter()
-            .chain(rest)
-            .map(str::to_string)
-            .collect()
-    }
-
-    /// The command `install-agent` runs for a sandboxed session.
-    fn exec_argv(&self, session_id: &str) -> Vec<String> {
-        [crate::containers::runtime_binary(), "exec"]
-            .into_iter()
-            .chain(self.plugin.is_some().then_some("-i"))
-            .map(str::to_string)
-            .chain([crate::containers::DockerContainer::generate_name(
-                session_id,
-            )])
-            .chain(self.argv())
-            .collect()
+        match &self.plugin {
+            Some(lock) => [CONTAINER_STAGE_SCRIPT, CONTAINER_PUBLISH_SCRIPT]
+                .map(|script| step(script, &[&lock.key, &lock.bin, version]))
+                .into(),
+            None => vec![step(CONTAINER_INSTALL_SCRIPT, &[&self.package])],
+        }
     }
 
     /// The same install as a shell command to run by hand where the Daemon runs.
     fn by_hand(&self, session_id: &str) -> String {
-        let exec = shell_words::join(self.exec_argv(session_id));
         let Some(lock) = &self.plugin else {
-            return exec;
+            return shell_words::join(exec_argv(session_id, false, &self.steps("")[0]));
         };
         let file = |name| shell_words::quote(&lock.dir.join(name).to_string_lossy()).into_owned();
+        // Each run needs a version dir of its own, so the shell names it.
+        let steps = self.steps("");
+        let exec = |step: &[String], stdin| {
+            let argv = exec_argv(session_id, stdin, &step[..step.len() - 1]);
+            format!(r#"{} "$v""#, shell_words::join(argv))
+        };
         format!(
-            r"{{ tr -d '\n' < {}; echo; cat {}; }} | {exec}",
+            r"v=$(date +%s); {{ tr -d '\n' < {}; echo; cat {}; }} | {} && {}",
             file("package.json"),
             file("package-lock.json"),
+            exec(&steps[0], true),
+            exec(&steps[1], false),
         )
     }
+}
+
+/// `<runtime> exec` of `command` in the session's container.
+fn exec_argv(session_id: &str, stdin: bool, command: &[String]) -> Vec<String> {
+    [crate::containers::runtime_binary(), "exec"]
+        .into_iter()
+        .chain(stdin.then_some("-i"))
+        .map(str::to_string)
+        .chain([crate::containers::DockerContainer::generate_name(
+            session_id,
+        )])
+        .chain(command.iter().cloned())
+        .collect()
 }
 
 /// Install inside the session's running sandbox container via `<runtime> exec`.
 async fn install_in_container(
     session_id: &str,
     install: &NpmInstall,
+    owner: Option<&AdapterRef>,
 ) -> Result<std::process::Output, Response> {
     if !container_running(session_id).await {
         return Err(refusal(InstallBlock::ContainerNotRunning, None));
     }
-
-    let argv = install.exec_argv(session_id);
-    let runtime_bin = &argv[0];
-    let mut command = tokio::process::Command::new(runtime_bin);
-    command.args(&argv[1..]);
-    run_install(
-        command,
-        install.plugin.as_ref().map(|lock| lock.stdin.as_slice()),
-        (
-            "exec_start_failed",
-            format!("`{runtime_bin} exec` failed to start"),
-        ),
-        "npm did not finish the install in the sandbox within 180s.",
-    )
-    .await
+    let exec = |step: &[String], stdin: Option<&[u8]>| {
+        let argv = exec_argv(session_id, stdin.is_some(), step);
+        let mut command = tokio::process::Command::new(&argv[0]);
+        command.args(&argv[1..]);
+        let failed = format!("`{} exec` failed to start", argv[0]);
+        let stdin = stdin.map(<[u8]>::to_vec);
+        async move {
+            run_install(
+                command,
+                stdin.as_deref(),
+                ("exec_start_failed", failed),
+                "npm did not finish the install in the sandbox within 180s.",
+            )
+            .await
+        }
+    };
+    let steps = install.steps(&uuid::Uuid::new_v4().simple().to_string());
+    let stdin = install.plugin.as_ref().map(|lock| lock.stdin.as_slice());
+    let staged = exec(&steps[0], stdin).await?;
+    let (Some(publish), Some(AdapterRef::Plugin(adapter))) = (steps.get(1), owner) else {
+        return Ok(staged);
+    };
+    if !staged.status.success() {
+        return Ok(staged);
+    }
+    // Held through the switch, so an update or a revoked approval can't land in between.
+    let adapter = adapter.clone();
+    let approval = tokio::task::spawn_blocking(move || adapter.hold_approval()).await;
+    let Ok(Ok(_approval)) = approval else {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "adapter_changed",
+            "The plugin or its approval changed during the install, so the connector was not replaced. Try again.",
+        ));
+    };
+    let published = exec(publish, None).await?;
+    // npm's output is the first step's.
+    Ok(if published.status.success() {
+        staged
+    } else {
+        published
+    })
 }
 
 /// The agent a session's Structured view spawns as, and its adapter binary and owner.
@@ -295,7 +340,11 @@ async fn session_adapter(
     let agent = pick_agent(state, instance, instance.agent_name.as_deref()).await;
     let adapter = state
         .acp_supervisor
-        .resolve_agent(&agent)
+        .resolve_agent(
+            &agent,
+            &instance.source_profile,
+            instance.repo_config_path(),
+        )
         .await
         .map(|spec| {
             let owner = spec.adapter_ref();
@@ -550,7 +599,7 @@ pub async fn install_agent(
     };
 
     let installed = if instance.is_sandboxed() {
-        install_in_container(&id, &install).await
+        install_in_container(&id, &install, owner.as_ref()).await
     } else {
         install_on_host(&install.package).await
     };
@@ -558,17 +607,6 @@ pub async fn install_agent(
         Ok(output) => output,
         Err(resp) => return resp,
     };
-
-    if output.status.success() && install.plugin.is_some() {
-        let now = session_adapter(&state, &instance).await.1;
-        if !now.is_ok_and(|(_, now)| now == owner) {
-            return api_error(
-                StatusCode::CONFLICT,
-                "adapter_changed",
-                "The plugin or its approval changed during the install. Try again.",
-            );
-        }
-    }
 
     // A host install updates the shared global prefix, so other host sessions
     // parked on this binary can recover. The client respawns this one.
@@ -767,7 +805,7 @@ package_dir = "adapter"
         let command = body["container_install_command"].as_str().unwrap();
         for part in [
             format!("cat {}; }} | podman exec -i ", lock_path.display()),
-            " sh claude-agent-acp acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js"
+            " sh claude-agent-acp acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js \"$v\" && podman exec "
                 .to_string(),
         ] {
             assert!(command.contains(&part), "{part}: {command}");
@@ -778,6 +816,16 @@ package_dir = "adapter"
         assert_eq!(body["container_install_command"], serde_json::json!(null));
         let refused = body["install_refused"].as_str().unwrap();
         assert!(refused.contains("lock"), "{refused}");
+        // A custom command launches instead of the plugin's row, so nothing here is the plugin's.
+        crate::session::config::update_config(|c| {
+            c.session
+                .agent_acp_cmd
+                .insert("zeta".into(), "claude-agent-acp --mine".into());
+        })
+        .unwrap();
+        let (_, body) = get("plugin").await;
+        assert_eq!(body["npm_installable"], false, "custom command: {body}");
+        assert_eq!(body["install_refused"], serde_json::json!(null));
 
         // Where aoe can't install its copy itself, the screen names the manual step.
         crate::session::config::update_config(|c| c.acp.auto_install_adapters = false).unwrap();
@@ -1012,20 +1060,25 @@ package_dir = "adapter"
                 String::from_utf8(output.stdout).unwrap()
             };
             assert_eq!(
-                run(&core.argv()[1..], b"", true),
+                run(&core.steps("")[0][1..], b"", true),
                 format!(
                     "install -g --force --globalconfig npmrc --prefix {} pkg@1.0.0\n",
                     at(want).display()
                 ),
                 "{layout}"
             );
-            // Twice, so the second install replaces the first.
-            for _ in 0..2 {
-                run(
-                    &plugin.argv()[1..],
-                    &plugin.plugin.as_ref().unwrap().stdin,
-                    found,
-                );
+            // The second install replaces the first.
+            let stdin = &plugin.plugin.as_ref().unwrap().stdin;
+            let mut before = std::fs::read_link(at(want).join("bin/zeta")).ok();
+            for version in ["v1", "v2"] {
+                let steps = plugin.steps(version);
+                run(&steps[0][1..], stdin, found);
+                let link = || std::fs::read_link(at(want).join("bin/zeta")).ok();
+                assert_eq!(link(), before, "{layout}: staging replaces nothing");
+                if found {
+                    run(&steps[1][1..], b"", true);
+                    before = link();
+                }
             }
             if !found {
                 continue;
@@ -1036,7 +1089,9 @@ package_dir = "adapter"
                 format!("{}\nran\n", at(want).join("bin/zeta").display()),
                 "{layout}"
             );
-            let dir = at(want).join("lib/aoe-plugin-adapters/acme.zeta/zeta");
+            let versions = at(want).join("lib/aoe-plugin-adapters/acme.zeta/zeta");
+            assert_eq!(std::fs::read_dir(&versions).unwrap().count(), 1, "{layout}");
+            let dir = versions.join("v2");
             let file = |name| std::fs::read_to_string(dir.join(name)).unwrap();
             assert_eq!(
                 file("package.json"),

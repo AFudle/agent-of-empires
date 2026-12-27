@@ -370,6 +370,22 @@ impl PluginAdapter {
         Ok(inputs)
     }
 
+    /// Locks the plugin's grant while it still approves this adapter's lock, for a caller that
+    /// publishes an install under it.
+    pub fn hold_approval(&self) -> Result<StorageFlock, AdapterError> {
+        let grant = crate::session::get_app_dir()
+            .and_then(|app_dir| lock_grant(&app_dir))
+            .map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+        if self.granted_digest.is_none()
+            || approved_digest(&self.plugin_id, &self.agent_id) != self.granted_digest
+        {
+            return Err(AdapterError::LockMismatch(
+                "the plugin's approval changed during the install".into(),
+            ));
+        }
+        Ok(grant)
+    }
+
     /// The approved files for an install in a Linux container, and the path of the pinned
     /// package's bin beneath the install. Optional packages stay in: nothing points a
     /// sandboxed adapter at a CLI outside its package.
@@ -1180,10 +1196,19 @@ fn remove_unused_versions(parent: &Path, current: &Path) {
     }
 }
 
-/// Remove the installs of `plugin_id`'s adapters that it no longer declares, all of them once it
-/// is uninstalled. A version a runner leases and a binary dir an install is using stay for a
-/// later sweep.
-pub fn remove_undeclared_plugin_adapters(app_dir: &Path, plugin_id: &str) {
+/// Remove an uninstalled plugin's adapters. A version a runner leases and a binary dir an install
+/// is using stay for a later sweep.
+pub fn remove_uninstalled_plugin_adapters(app_dir: &Path, plugin_id: &str) {
+    remove_plugin_adapters_unless(app_dir, plugin_id, |agent_id, binary| {
+        adapter_is_declared(app_dir, plugin_id, agent_id, binary)
+    });
+}
+
+fn remove_plugin_adapters_unless(
+    app_dir: &Path,
+    plugin_id: &str,
+    keep: impl Fn(&std::ffi::OsStr, &std::ffi::OsStr) -> bool,
+) {
     let Some(root) = plugin_adapters_dir(app_dir, plugin_id) else {
         return;
     };
@@ -1206,12 +1231,7 @@ pub fn remove_undeclared_plugin_adapters(app_dir: &Path, plugin_id: &str) {
                     break;
                 };
                 if install_lock.try_lock().is_err()
-                    || adapter_is_declared(
-                        app_dir,
-                        plugin_id,
-                        &agent.file_name(),
-                        &entry.file_name(),
-                    )
+                    || keep(&agent.file_name(), &entry.file_name())
                     || clean_locked_binary_dir(&parent, &install_lock)
                 {
                     break;
@@ -1225,8 +1245,8 @@ pub fn remove_undeclared_plugin_adapters(app_dir: &Path, plugin_id: &str) {
 
 /// Whether the installed `plugin_id` declares `binary` as `agent_id`'s adapter. Read from disk:
 /// the registry leaves out disabled plugins, and another process may have updated this one.
-/// Every adapter counts as declared during an update, which can still roll back to the old
-/// manifest, and without a readable manifest while config lists the plugin.
+/// Every adapter counts as declared while an update, also an interrupted one, can still roll back
+/// to the old manifest, and without a readable manifest while config lists the plugin.
 fn adapter_is_declared(
     app_dir: &Path,
     plugin_id: &str,
@@ -1234,19 +1254,14 @@ fn adapter_is_declared(
     binary: &std::ffi::OsStr,
 ) -> bool {
     let plugins = crate::plugin::plugins_dir_in(app_dir);
-    // Checked around the read, since a rollback can end meanwhile. `<id>.bak` can also be an
-    // installed plugin of its own.
+    // `<id>.bak` can also be an installed plugin of its own.
     let backup = format!("{plugin_id}.bak");
-    let updating = || plugins.join(&backup).exists() && !plugin_is_listed(&backup);
-    if updating() {
+    if plugins.join(&backup).exists() && !plugin_is_listed(&backup) {
         return true;
     }
     let manifest = std::fs::read_to_string(plugins.join(plugin_id).join("aoe-plugin.toml"))
         .ok()
         .and_then(|text| aoe_plugin_api::PluginManifest::from_toml_str(&text).ok());
-    if updating() {
-        return true;
-    }
     let Some(manifest) = manifest else {
         return plugin_is_listed(plugin_id);
     };
@@ -1279,13 +1294,22 @@ fn clean_locked_binary_dir(parent: &Path, lock: &std::fs::File) -> bool {
 }
 
 /// Remove the adapter installs no plugin declares any more, which an update or an uninstall left.
+/// Each decision holds the plugin operation lock, so it never reads a manifest that a running
+/// update can take back; while one runs, everything stays for a later sweep.
 pub fn sweep_orphaned_plugin_adapters(app_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(app_dir.join("acp-worker").join("plugin-adapters")) else {
         return;
     };
     for entry in entries.flatten() {
         if let Some(id) = entry.file_name().to_str() {
-            remove_undeclared_plugin_adapters(app_dir, id);
+            remove_plugin_adapters_unless(app_dir, id, |agent_id, binary| {
+                let operation = crate::session::try_acquire_storage_flock(
+                    app_dir,
+                    crate::plugin::install::OPERATION_LOCK,
+                );
+                !matches!(operation, Ok(Some(_)))
+                    || adapter_is_declared(app_dir, id, agent_id, binary)
+            });
         }
     }
 }
@@ -1916,11 +1940,11 @@ mod tests {
         std::fs::write(parent.join(".install.lock"), b"").unwrap();
         let lease = hold_version_lease(&leased).unwrap();
 
-        remove_undeclared_plugin_adapters(&app_dir, "acme");
+        remove_uninstalled_plugin_adapters(&app_dir, "acme");
         assert!(leased.exists() && !unused.exists());
 
         drop(lease);
-        remove_undeclared_plugin_adapters(&app_dir, "acme");
+        remove_uninstalled_plugin_adapters(&app_dir, "acme");
         assert!(!root.exists());
     }
 
@@ -2002,6 +2026,15 @@ mod tests {
         sweep_orphaned_plugin_adapters(&app_dir);
         assert!(declared.exists(), "the update can still roll back");
         std::fs::remove_dir(&backup).unwrap();
+        let operation = crate::session::try_acquire_storage_flock(
+            &app_dir,
+            crate::plugin::install::OPERATION_LOCK,
+        )
+        .unwrap();
+        assert!(operation.is_some());
+        sweep_orphaned_plugin_adapters(&app_dir);
+        assert!(declared.exists(), "a running plugin operation");
+        drop(operation);
         sweep_orphaned_plugin_adapters(&app_dir);
         assert!(!gone.exists() && !declared.exists() && updating.exists());
     }

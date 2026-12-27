@@ -19,12 +19,29 @@ fn missing_agent(name: &str) -> SupervisorError {
 }
 
 impl<S: BroadcastSink> Supervisor<S> {
-    pub async fn resolve_agent(&self, name: &str) -> Result<AgentSpec, SupervisorError> {
-        self.registry_snapshot()
-            .await
-            .get(name)
-            .cloned()
-            .ok_or_else(|| missing_agent(name))
+    /// The registry row a session launches as `name`, by the precedence of
+    /// [`AgentRegistry::resolve_spec`]. A custom command is refused: aoe can't install it.
+    pub async fn resolve_agent(
+        &self,
+        name: &str,
+        profile: &str,
+        project_path: &Path,
+    ) -> Result<AgentSpec, SupervisorError> {
+        let registry = self.registry_snapshot().await;
+        let agent = name.to_string();
+        let launch = with_resolved_config(profile, project_path, move |cfg| {
+            registry.resolve_spec(&agent, &cfg.session)
+        })
+        .await
+        .unwrap_or(Ok(None))
+        .map_err(SupervisorError::InvalidAgentCommand)?
+        .ok_or_else(|| missing_agent(name))?;
+        if !launch.from_registry {
+            return Err(SupervisorError::InvalidAgentCommand(
+                "session.agent_acp_cmd sets its command, which aoe does not install".into(),
+            ));
+        }
+        Ok(launch.spec)
     }
 
     /// Pick the agent name to spawn for an instance's tool.

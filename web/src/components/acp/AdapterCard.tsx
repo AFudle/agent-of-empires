@@ -547,7 +547,9 @@ export function AdapterCard({
                       ) : refused ? (
                         <>
                           <Step n={1} title="Fix why AoE can't install this connector">
-                            <span data-testid="startup-error-refused">{refused}.</span>
+                            <span className="[overflow-wrap:anywhere]" data-testid="startup-error-refused">
+                              {refused}.
+                            </span>
                           </Step>
                           {!observer && <Step n={2} title="Click Check again" />}
                         </>
