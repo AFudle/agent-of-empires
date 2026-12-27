@@ -2282,7 +2282,7 @@ pub fn approve_installed(
     {
         bail!("{id} or its effective approval policy changed since disclosure; review it again");
     }
-    let _grant = crate::acp::adapters::lock_grant(&crate::session::get_app_dir()?)?;
+    let _grant = crate::acp::adapters::try_lock_grant(&crate::session::get_app_dir()?)?;
     update_config(|config| {
         let Some(entry) = config.plugins.get_mut(id) else {
             bail!("{id} is not an installed external plugin");
@@ -2412,6 +2412,8 @@ fn is_installed_external(id: &str) -> Result<bool> {
 
 /// Drop the plugin's directory, config entry and lock entry.
 fn remove_external(id: &str) -> Result<()> {
+    // Before anything is removed, so a refusal leaves the plugin whole.
+    let grant = crate::acp::adapters::try_lock_grant(&crate::session::get_app_dir()?)?;
     // Outside the daemon the store is not ours to write: only the obligation is
     // recorded, first so an interruption cannot lose it. The daemon clears the
     // rows once no worker of this plugin runs, now or at its next start.
@@ -2428,10 +2430,8 @@ fn remove_external(id: &str) -> Result<()> {
     }
     let dir = super::plugins_dir()?.join(id);
     remove_owned_tree(&dir).with_context(|| format!("removing {}", dir.display()))?;
-    {
-        let _grant = crate::acp::adapters::lock_grant(&crate::session::get_app_dir()?)?;
-        update_config(|config| config.plugins.remove(id))?;
-    }
+    update_config(|config| config.plugins.remove(id))?;
+    drop(grant);
     if let Ok(app_dir) = crate::session::get_app_dir() {
         crate::acp::adapters::remove_uninstalled_plugin_adapters(&app_dir, id);
     }
@@ -5710,6 +5710,16 @@ primitive_schema_version = 3
             );
         })
         .unwrap();
+        // A connector switch in a sandbox refuses the uninstall before anything is removed.
+        let tree = plugins.join("acme.thing");
+        std::fs::create_dir_all(&tree).unwrap();
+        let switching =
+            crate::acp::adapters::lock_grant(&crate::session::get_app_dir().unwrap()).unwrap();
+        let err = uninstall("acme.thing").unwrap_err().to_string();
+        assert!(err.contains("Try again"), "{err}");
+        assert!(tree.exists() && Config::load().unwrap().plugins.contains_key("acme.thing"));
+        drop(switching);
+        std::fs::remove_dir(&tree).unwrap();
         uninstall("acme.thing").unwrap();
         assert!(!Config::load().unwrap().plugins.contains_key("acme.thing"));
     }

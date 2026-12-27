@@ -787,6 +787,25 @@ pub(crate) fn lock_grant(app_dir: &Path) -> anyhow::Result<StorageFlock> {
         .with_context(|| format!("locking {}", app_dir.join(GRANT_LOCK).display()))
 }
 
+/// [`lock_grant`] for a change that must not wait out a sandbox's switch to a new adapter. A
+/// host publish holds the lock for one rename, so it gets two seconds.
+pub(crate) fn try_lock_grant(app_dir: &Path) -> anyhow::Result<StorageFlock> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Some(grant) = crate::session::try_acquire_storage_flock(app_dir, GRANT_LOCK)
+            .with_context(|| format!("locking {}", app_dir.join(GRANT_LOCK).display()))?
+        {
+            return Ok(grant);
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!(
+                "Another plugin change or connector install is finishing, so this plugin was not changed. Try again in a minute."
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Lock `parent/.install.lock`. An uninstall unlinks the file, so after locking, check the
 /// held file is still the one at the path; otherwise reopen and retry.
 fn lock_install(parent: &Path) -> std::io::Result<std::fs::File> {
