@@ -121,6 +121,12 @@ pub async fn follow_stored() {
 
 fn store(keys: &[&str], path: &Path, bytes: &[u8]) -> Result<()> {
     let fetched = verify(keys, bytes)?;
+    // The Daemon and a CLI command may store at the same time; the older list must not win.
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
     if let Some(current) = read(keys, path) {
         if fetched.serial < current.serial {
             bail!(

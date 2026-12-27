@@ -473,6 +473,7 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     write_featured_versions(base.path(), id, source, &[("1.0.0", v1_hash.as_str())]);
     let too_new = manifest("2.0.0").replace("api_version = 2", "api_version = 4")
         + "aoe_version = \">=999.0.0\"\n";
+    let unknown_access = manifest("3.0.0") + "capabilities = [\"future.permission\"]\n";
     let server = spawn_raw_manifests(
         "agent-of-empires",
         "pinned",
@@ -480,6 +481,7 @@ async fn outdated_advertises_only_featured_pinned_releases() {
             ("v1.0.0", manifest("1.0.0")),
             ("v1.1.0", manifest("1.1.0")),
             ("v2.0.0", too_new),
+            ("v3.0.0", unknown_access),
         ],
     )
     .await;
@@ -500,12 +502,13 @@ async fn outdated_advertises_only_featured_pinned_releases() {
         "a newer unpinned release is not an update: {status:?}"
     );
 
-    // Once pinned it is an update, below a pin that needs a newer aoe.
+    // Once pinned it is an update, below pins that need a newer aoe.
     write_featured_versions(
         base.path(),
         id,
         source,
         &[
+            ("3.0.0", "sha256:unused"),
             ("2.0.0", "sha256:unused"),
             ("1.1.0", v2_hash.as_str()),
             ("1.0.0", v1_hash.as_str()),

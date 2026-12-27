@@ -720,12 +720,13 @@ async fn newest_runnable_pin(
             }
             let manifest = response.error_for_status()?.text().await?;
             let runs = PluginManifest::from_toml_str(&manifest).is_ok_and(|m| {
-                m.version == version && m.host_compat(env!("CARGO_PKG_VERSION")).is_ok()
+                m.version == version
+                    && m.host_compat(env!("CARGO_PKG_VERSION")).is_ok()
+                    && m.capabilities.iter().all(|c| c.is_known())
             });
             if runs {
                 return Ok(tag);
             }
-            break;
         }
     }
     bail!(
