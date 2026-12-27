@@ -15,7 +15,8 @@ use crate::server::acp_reconciler::{
 };
 use crate::server::api::find_instance;
 use crate::server::api::sessions::{
-    stop_structured_with_commit, worker_stop_refused, StructuredStopTarget,
+    cityhall_block_non_structured, stop_structured_with_commit, worker_stop_refused,
+    StructuredStopTarget,
 };
 
 use super::*;
@@ -1266,6 +1267,9 @@ pub async fn list_acp_agents(
     let mut launched = None;
     let session = match query.session_id {
         Some(id) => {
+            if let Some(response) = cityhall_block_non_structured(&state, &id).await {
+                return response;
+            }
             let Some(instance) = find_instance(&state, &id).await else {
                 return session_not_found();
             };
@@ -2091,6 +2095,18 @@ mod tests {
             let found = zeta["aliases"].as_array().map_or(0, Vec::len);
             assert_eq!(found, aliases, "{zeta}");
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn agent_list_refuses_a_terminal_session_in_cityhall() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        let row = crate::session::Instance::new("terminal", "/tmp/aoe-terminal");
+        let session_id = Some(row.id.clone());
+        let state = crate::server::test_support::build_test_app_state_cityhall(vec![row]);
+        let query = axum::extract::Query(AcpAgentsQuery { session_id });
+        let response = list_acp_agents(State(state), query).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     async fn durable_stop_state(row: crate::session::Instance) -> Arc<AppState> {
