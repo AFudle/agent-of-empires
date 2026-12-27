@@ -1376,6 +1376,11 @@ fn over_limit(limit: u64) -> std::io::Error {
     )
 }
 
+/// Never `NotFound`, which callers read as a missing program.
+fn setup_error(error: std::io::Error) -> std::io::Error {
+    std::io::Error::other(format!("could not capture command output: {error}"))
+}
+
 fn run_with_timeout_inner(
     cmd: &mut Command,
     timeout: Duration,
@@ -1390,10 +1395,10 @@ fn run_with_timeout_inner(
     if cancelled() {
         return Ok(None);
     }
-    let mut stdout = StreamCapture::new()?;
-    let mut stderr = StreamCapture::new()?;
-    cmd.stdout(stdout.stdio()?);
-    cmd.stderr(stderr.stdio()?);
+    let mut stdout = StreamCapture::new().map_err(setup_error)?;
+    let mut stderr = StreamCapture::new().map_err(setup_error)?;
+    cmd.stdout(stdout.stdio().map_err(setup_error)?);
+    cmd.stderr(stderr.stdio().map_err(setup_error)?);
     if cancelled() {
         return Ok(None);
     }
@@ -4631,6 +4636,16 @@ mod tests {
             "output capture must not wait on a descendant that still holds the handle"
         );
         assert!(output.status.success());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[serial_test::serial]
+    fn a_missing_temp_dir_does_not_read_as_a_missing_program() {
+        let gone = tempfile::tempdir().unwrap().path().join("gone");
+        let _env = crate::session::test_support::EnvGuard::set(&[("TMPDIR", &gone)]);
+        let error = run_with_timeout(&mut Command::new("true"), Duration::from_secs(5));
+        assert_ne!(error.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]
