@@ -4648,6 +4648,34 @@ mod tests {
         assert_ne!(error.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
+    /// Asks the system directly, so a broken `platform::free_range` can't pass for no support.
+    #[cfg(unix)]
+    fn temp_dir_punches_holes() -> bool {
+        const LEN: i64 = 64 * 1024;
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &[b'x'; 2 * LEN as usize]).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use nix::fcntl::{fallocate, FallocateFlags};
+            let flags = FallocateFlags::FALLOC_FL_PUNCH_HOLE | FallocateFlags::FALLOC_FL_KEEP_SIZE;
+            fallocate(&file, flags, 0, LEN).is_ok()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            let hole = libc::fpunchhole_t {
+                fp_flags: 0,
+                reserved: 0,
+                fp_offset: 0,
+                fp_length: LEN,
+            };
+            // SAFETY: the descriptor is open and `hole` outlives the call.
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &hole) == 0 }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        false
+    }
+
     #[test]
     #[cfg(unix)]
     fn captured_output_is_bounded_while_the_child_runs() {
@@ -4671,7 +4699,8 @@ mod tests {
         std::io::Write::write_all(&mut child, &noise).unwrap();
         capture.enforce(Retain::Tail).unwrap();
         // A filesystem that cannot punch holes keeps the prefix.
-        if capture.freed > 0 {
+        if temp_dir_punches_holes() {
+            assert!(capture.freed > 0);
             assert_eq!(capture.read_from(0, 1).unwrap(), [0], "the disk is freed");
         }
         std::io::Write::write_all(&mut child, b"no space left").unwrap();
