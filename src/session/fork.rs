@@ -341,13 +341,21 @@ pub fn own_command_fork_hint(
     )
     .session;
     let registry = crate::acp::AgentRegistry::with_defaults();
-    (structured_fork_capable(bundled_name(&registry, resolved), None)
-        && session.agent_acp_cmd.contains_key(resolved))
-        .then(|| {
+    let cmd = session
+        .agent_acp_cmd
+        .get(resolved)
+        .filter(|_| structured_fork_capable(bundled_name(&registry, resolved), None))?;
+    Some(
+        if crate::acp::AgentSpec::from_acp_cmd(resolved, cmd).is_err() {
             format!(
-                "This session runs your own Structured view command for {resolved}, so AoE can't tell whether it can fork. In Settings, under Agents, set Run as to claude and Settings folder to the folder that command uses, then try again."
-            )
-        })
+            "Your Structured view command for {resolved} is empty or has an unclosed quote. In Settings, under Agents, fix Use in Structured view, then try again."
+        )
+        } else {
+            format!(
+            "This session runs your own Structured view command for {resolved}, so AoE can't tell whether it can fork. In Settings, under Agents, set Run as to claude and Settings folder to the folder that command uses, then try again."
+        )
+        },
+    )
 }
 
 /// Whether a canonical native agent supports terminal forking. An agent that
@@ -753,6 +761,15 @@ mod tests {
         assert!(!forks() && !forks_elsewhere());
         assert!(own_command_fork_hint("default", path, "claude", None).is_some());
         assert!(own_command_fork_hint("default", path, "codex", None).is_none());
+        crate::session::config::update_config(|config| {
+            config
+                .session
+                .agent_acp_cmd
+                .insert("claude".into(), "'my-claude".into());
+        })
+        .unwrap();
+        let hint = own_command_fork_hint("default", path, "claude", None).unwrap();
+        assert!(hint.contains("unclosed quote"), "{hint}");
         // A second claim drops both takeovers, so the bundled adapter launches again.
         crate::session::test_support::install_acp_agent_plugin("aoe.rival", "claude");
         assert!(forks() && forks_elsewhere());
