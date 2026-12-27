@@ -127,8 +127,13 @@ async fn github_available(
     };
     let index = FeaturedIndex::load().map_err(|e| format!("{e:#}"))?;
     let withdrawal = index.withdrawal(&target.id, &locked.version, Some(&target.source));
-    if let (Some(_), Some(withdrawal)) = (reference, &withdrawal) {
-        return Err(withdrawal.clone());
+    let replaced = index
+        .get(&target.id)
+        .is_some_and(|e| !e.versions.is_empty());
+    if let Some(withdrawal) = &withdrawal {
+        if reference.is_some() || !replaced {
+            return Err(withdrawal.clone());
+        }
     }
     // The manifest version is authoritative, so a release tag only serves as
     // the ref to fetch; never decode it as a version.

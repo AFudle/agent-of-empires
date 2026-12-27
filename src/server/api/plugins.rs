@@ -816,7 +816,7 @@ fn annotate_entry_plugin_names(body: &mut serde_json::Value) {
 /// available. An explicit, on-demand network check (the dashboard "Check for
 /// updates" button), kept off the always-on `GET /api/plugins` list path so a
 /// settings render never blocks on git/network. Allowed in read-only mode: it
-/// reads remote state and mutates nothing.
+/// reads remote state and stores only the signed featured list.
 pub async fn plugin_updates(State(state): State<std::sync::Arc<AppState>>) -> Response {
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
