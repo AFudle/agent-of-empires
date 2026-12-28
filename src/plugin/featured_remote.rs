@@ -103,21 +103,26 @@ pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Reloads the registry when the stored list is not the one `applied` names. Any aoe process
 /// may have stored it, also before this one loaded its registry, so start with `None`.
+/// While the config cannot be read, only the withdrawals apply, and the reload stays due.
 pub async fn apply_stored(applied: &mut Option<u64>) -> Option<Arc<super::PluginRegistry>> {
     let stored = cached_serial();
     if stored == *applied {
         return None;
     }
-    let registry = reload().await?;
-    *applied = stored;
-    Some(registry)
+    if let Some(registry) = reload().await {
+        *applied = stored;
+        return Some(registry);
+    }
+    tokio::task::spawn_blocking(super::withdraw_from_registry)
+        .await
+        .ok()?
 }
 
 pub(super) async fn reload() -> Option<Arc<super::PluginRegistry>> {
     match tokio::task::spawn_blocking(super::reload_registry_if_config_reads).await {
         Ok(Ok(registry)) => Some(registry),
         Ok(Err(e)) => {
-            tracing::warn!(target: "plugin.host", "the plugin list stays as it was until the config is readable: {e:#}");
+            tracing::warn!(target: "plugin.host", "the plugins are not reloaded until the config is readable: {e:#}");
             None
         }
         Err(e) => {

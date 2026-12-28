@@ -209,6 +209,7 @@ pub(super) fn grant_covers(
 }
 
 /// A previously approved sandbox filter that does not run.
+#[derive(Clone)]
 struct PausedRewrite {
     id: String,
     validation: ValidationState,
@@ -349,13 +350,7 @@ impl PluginRegistry {
             .collect();
         // A stale copy sorts after the installed one.
         withdrawn.dedup_by(|b, a| a.id() == b.id());
-        let withdrawal_notices = withdrawn
-            .iter()
-            .filter_map(|p| {
-                let (name, version) = (&p.manifest.name, &p.manifest.version);
-                featured.withdrawal_notice(p.id(), name, version, p.source.as_deref())
-            })
-            .collect();
+        let withdrawal_notices = withdrawal_notices(&featured, &withdrawn);
         let mut registry = Self {
             edited,
             withdrawn,
@@ -401,6 +396,46 @@ impl PluginRegistry {
                 .retain(|(plugin, _), _| plugin != &id);
         }
         registry
+    }
+
+    /// This registry with the loaded versions that `featured` withdraws moved out; `None` when
+    /// there are none.
+    pub(super) fn without_withdrawn(&self, featured: &FeaturedIndex) -> Option<Self> {
+        let (gone, plugins): (Vec<_>, Vec<_>) = self.plugins.iter().cloned().partition(|p| {
+            p.validation != ValidationState::Dev && featured.is_revoked(p.id(), &p.manifest.version)
+        });
+        if gone.is_empty() {
+            return None;
+        }
+        let mut paused_sandbox_rewrites = self.paused_sandbox_rewrites.clone();
+        paused_sandbox_rewrites.extend(
+            gone.iter()
+                .filter(|p| p.enabled && p.granted)
+                .filter(|p| super::mcp_rewrite::declares_rewrite(&p.manifest))
+                .map(|p| PausedRewrite {
+                    id: p.id().to_string(),
+                    validation: p.validation,
+                    skipped: true,
+                }),
+        );
+        let withdrawn = [self.withdrawn.clone(), gone].concat();
+        // The listed page folders stay: they were read with the release the pin checked.
+        let page_folders = self
+            .page_folders
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        Some(Self {
+            plugins,
+            edited: self.edited.clone(),
+            withdrawal_notices: withdrawal_notices(featured, &withdrawn),
+            withdrawn,
+            load_errors: self.load_errors.clone(),
+            paused_sandbox_rewrites,
+            page_revisions: self.page_revisions.clone(),
+            page_folders: page_folders.into(),
+            adapter_grants: self.adapter_grants.clone(),
+        })
     }
 
     pub fn all(&self) -> &[LoadedPlugin] {
@@ -497,6 +532,16 @@ impl PluginRegistry {
             })
             .clone()
     }
+}
+
+fn withdrawal_notices(featured: &FeaturedIndex, withdrawn: &[LoadedPlugin]) -> Vec<String> {
+    withdrawn
+        .iter()
+        .filter_map(|p| {
+            let (name, version) = (&p.manifest.name, &p.manifest.version);
+            featured.withdrawal_notice(p.id(), name, version, p.source.as_deref())
+        })
+        .collect()
 }
 
 /// Whether the loader loads the external plugin directory `dir` as `id`, and whether the

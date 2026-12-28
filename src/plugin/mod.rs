@@ -240,8 +240,23 @@ pub fn reload_registry_if_config_reads() -> anyhow::Result<Arc<PluginRegistry>> 
     Ok(publish_registry(&crate::session::Config::load()?))
 }
 
+/// Takes withdrawn versions out of the live registry without reading the config, and keeps every
+/// other plugin as it is. `None` when none is loaded.
+fn withdraw_from_registry() -> Option<Arc<PluginRegistry>> {
+    let _reload = REGISTRY_RELOAD
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let live = REGISTRY.read_safe().clone()?;
+    let featured = featured::FeaturedIndex::load().ok()?;
+    Some(publish(live.without_withdrawn(&featured)?))
+}
+
 fn publish_registry(config: &crate::session::Config) -> Arc<PluginRegistry> {
-    let reg = Arc::new(PluginRegistry::load(config));
+    publish(PluginRegistry::load(config))
+}
+
+fn publish(registry: PluginRegistry) -> Arc<PluginRegistry> {
+    let reg = Arc::new(registry);
     *REGISTRY.write_safe() = Some(reg.clone());
     agent_integration::install_pane_rules(&reg);
     bump_registry_revision();

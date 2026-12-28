@@ -323,38 +323,41 @@ async fn follow_featured_list(
             _ = featured_remote::stored() => false,
             _ = follow.tick() => false,
         };
-        match crate::session::Config::load() {
-            Ok(config) => {
-                let checks = !read_only && config.updates.update_check_mode.is_enabled();
+        // Not the defaults: they could fetch against the user's choice, or drop a due sweep.
+        let config = crate::session::Config::load()
+            .inspect_err(|e| {
                 if hour {
-                    if checks {
-                        featured_remote::refresh().await;
-                    }
-                    sweep_due |= std::mem::take(&mut retry_due);
+                    tracing::warn!(target: "plugin.host", "plugin updates wait for a readable config: {e:#}");
                 }
-                if featured_remote::apply_stored(&mut applied).await.is_some() {
-                    if let Some(host) = &host {
-                        host.reconcile().await;
-                    }
-                    sweep_due = !read_only;
-                }
-                if sweep_due && sweep.is_empty() {
-                    sweep_due = false;
-                    let notifier = host
-                        .clone()
-                        .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
-                    sweep.spawn(async move {
-                        let done = auto_update::run_if_enabled(&config, notifier).await;
-                        // With checks off, nothing asks GitHub again unprompted.
-                        !done && checks
-                    });
-                }
+            })
+            .ok();
+        let checks = !read_only
+            && config
+                .as_ref()
+                .is_some_and(|c| c.updates.update_check_mode.is_enabled());
+        if hour && config.is_some() {
+            if checks {
+                featured_remote::refresh().await;
             }
-            // The defaults could fetch against the user's choice, or drop a due sweep.
-            Err(e) if hour => {
-                tracing::warn!(target: "plugin.host", "plugin updates wait for a readable config: {e:#}");
+            sweep_due |= std::mem::take(&mut retry_due);
+        }
+        // Also without a readable config, so that a withdrawn plugin's worker stops.
+        if featured_remote::apply_stored(&mut applied).await.is_some() {
+            if let Some(host) = &host {
+                host.reconcile().await;
             }
-            Err(_) => {}
+            sweep_due = !read_only;
+        }
+        if let Some(config) = config.filter(|_| sweep_due && sweep.is_empty()) {
+            sweep_due = false;
+            let notifier = host
+                .clone()
+                .map(|h| h as Arc<dyn auto_update::UpdateNotifier>);
+            sweep.spawn(async move {
+                let done = auto_update::run_if_enabled(&config, notifier).await;
+                // With checks off, nothing asks GitHub again unprompted.
+                !done && checks
+            });
         }
         if sweep.is_empty() {
             if let Some(done) = first_sweep_done.take() {

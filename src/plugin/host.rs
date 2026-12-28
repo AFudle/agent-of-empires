@@ -3987,6 +3987,52 @@ variables = []
         host.shutdown().await;
     }
 
+    /// A withdrawal stops its worker while the config cannot be read, and no other worker.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_withdrawal_applies_while_the_config_is_unreadable() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let home = crate::session::test_support::isolate_app_dir();
+        let index = home.path().join("featured.toml");
+        let entry = "[plugins.\"acme.gone\"]\nsource = \"gh:acme/gone\"\nversions = {}\n";
+        std::fs::write(&index, entry).unwrap();
+        let _featured =
+            crate::session::test_support::EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
+        for id in ["acme.gone", "acme.kept"] {
+            install_sleeper(id);
+        }
+        let host = PluginHost::new(
+            &home.path().join("host"),
+            "default",
+            None,
+            Arc::new(crate::runtime_work::RuntimeWork::default()),
+        )
+        .unwrap();
+        host.start(&crate::plugin::reload_registry()).await;
+        wait_until("both workers", || async {
+            worker_pid(&host, "acme.gone").await.is_some()
+                && worker_pid(&host, "acme.kept").await.is_some()
+        })
+        .await;
+        let kept = worker_pid(&host, "acme.kept").await;
+
+        std::fs::write(&index, format!("{entry}revoked = [\"1.0.0\"]\n")).unwrap();
+        let config = crate::session::get_app_dir().unwrap().join("config.toml");
+        std::fs::write(config, "not toml").unwrap();
+        assert!(crate::session::Config::load().is_err());
+
+        let mut applied = Some(1);
+        let apply = crate::plugin::featured_remote::apply_stored;
+        assert!(apply(&mut applied).await.is_some());
+        host.reconcile().await;
+        assert_eq!(worker_pid(&host, "acme.gone").await, None);
+        assert_eq!(worker_pid(&host, "acme.kept").await, kept);
+        assert_eq!(applied, Some(1), "the full reload stays due");
+        assert!(apply(&mut applied).await.is_none(), "nothing left to stop");
+        host.shutdown().await;
+    }
+
     /// A daemon that starts with a persisted marker clears the old publication
     /// before any worker launches.
     #[cfg(unix)]
