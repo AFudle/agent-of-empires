@@ -1312,8 +1312,15 @@ impl Instance {
     /// Legacy route markers follow current launch configuration so alias changes stay visible.
     pub fn selected_claude_store_pin(&self) -> Option<crate::session::capture::ClaudeStorePin> {
         let execution = self.selected_store_execution()?;
-        let store = crate::session::capture::store::declared_store(&execution.agent)?;
         let mut pin = crate::session::capture::ClaudeStorePin::of(execution)?;
+        let Some(store) = crate::session::capture::store::declared_store(&execution.agent) else {
+            // A plugin that drops its store keeps the pin, so the structured launch refuses
+            // rather than opening another folder.
+            let native = crate::session::capture::store::native_name(&execution.agent);
+            return crate::agents::native_definition(native)
+                .is_none()
+                .then_some(pin);
+        };
         if pin.exported_default_store.is_none() {
             let host_env = self.resolved_host_environment();
             let declared = self.declared_agent_config_dir_for(&self.tool);

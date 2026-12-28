@@ -730,6 +730,16 @@ impl<S: BroadcastSink> Supervisor<S> {
                 && store_agent.map(crate::session::capture::store::native_name)
                     == Some(pin.agent.as_str())
         });
+        if let Some(pin) = claude_store_pin
+            .as_ref()
+            .filter(|pin| crate::session::capture::store::declared_store(&pin.agent).is_none())
+        {
+            return Err(SupervisorError::InvalidAgentCommand(format!(
+                "The {} plugin no longer says how to open the folder this conversation is saved in, {}. The files are still there. Use a plugin version that declares its store, then start the session again, or switch this session to another agent.",
+                pin.agent,
+                pin.store.display(),
+            )));
+        }
         let (target, native) = launch_keys(&req.agent, &wrapper_substitution);
         let claude_config_dir =
             apply_claude_store_pin(&mut host_environment, claude_store_pin.as_ref()).or_else(
@@ -3268,7 +3278,7 @@ time.sleep(60)
     async fn a_structured_conversation_keeps_its_own_recorded_store() {
         let (_home, temp) = isolate_home();
         let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
-        let _registry = install_zeta(temp.path(), true);
+        let registry = install_zeta(temp.path(), true);
         let recorded = temp.path().join("recorded");
         let execution = |store: PathBuf| crate::session::ExecutionBinding {
             agent: "zeta".into(),
@@ -3307,6 +3317,15 @@ time.sleep(60)
         request.claude_store_pin.as_mut().unwrap().agent = "claude".into();
         let (config, ..) = supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(zeta_home(&config), Some(temp.path().join(".zeta")));
+
+        // A start after the plugin drops its store is refused, not moved to the default folder.
+        drop(registry);
+        let _registry = install_zeta_with(temp.path(), "");
+        request.claude_store_pin = row.selected_claude_store_pin();
+        let Err(refused) = supervisor.spawn_config(&request, 1).await else {
+            panic!("the start was not refused");
+        };
+        assert!(refused.to_string().contains("recorded"), "{refused}");
     }
 
     /// Neither the configured environment nor the request moves a conversation off the default

@@ -426,7 +426,7 @@ pin_per_conversation = true
 - `export_default` (default `false`) sets `config_dir_env` even for an implicit default store. Leave it off for an agent that reads other files from that directory once the variable is set.
 - `pin_per_conversation` (default `true`) must be `true`: a recorded conversation keeps its store when configuration later moves it.
 
-A host launch, terminal or structured, takes the store the conversation recorded, else `session.agent_config_dir`, else the ambient `config_dir_env`, else `<home>/<default_dir>`. The launch exports `config_dir_env` unless the store is the default one, left implicit, and `export_default` is off. A sandboxed launch always exports its isolated store. A custom agent that runs the plugin's ACP adapter through `agent_detect_as` does not use the declared store in the structured view.
+A host launch, terminal or structured, takes the store the conversation recorded, else `session.agent_config_dir`, else the ambient `config_dir_env`, else `<home>/<default_dir>`. The launch exports `config_dir_env` unless the store is the default one, left implicit, and `export_default` is off. A sandboxed launch always exports its isolated store. A custom agent that runs the plugin's ACP adapter through `agent_detect_as` does not use the declared store in the structured view. If an update removes `store`, a structured session with a recorded folder does not start until the plugin declares one again or the session switches to another agent.
 
 ### Report and reply files
 
