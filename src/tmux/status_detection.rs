@@ -307,7 +307,8 @@ impl<'a> DetectionPlan<'a> {
     /// For an owned plan, what core's detector reads from the `visible` rows for an input check:
     /// a dialog it reads as waiting whatever the declared status or observation, or, when the
     /// declared read is `idle`, its prompt-box or title rule under the captured `observation`
-    /// (ADR 0008).
+    /// (ADR 0008). Without a core manifest the declared rules stand in for it, and those are only
+    /// true to their order under the captured `observation`.
     pub fn owned_input_read(
         &self,
         visible: &str,
@@ -317,9 +318,13 @@ impl<'a> DetectionPlan<'a> {
         if !self.owned {
             return None;
         }
+        let unread = Observation::new("", None).without_title();
+        let independent = self
+            .detector
+            .is_none_or(|declared| !std::ptr::eq(declared, self.mode_detector));
         let dialog = self
             .mode_detector
-            .detect(visible, &Observation::new("", None).without_title());
+            .detect(visible, if independent { &unread } else { observation });
         if dialog.status == Some(Status::Waiting)
             || (self.legacy_omp_undecided && dialog.rule == Detection::idle_by_default().rule)
         {
@@ -673,9 +678,10 @@ mod tests {
         );
     }
 
-    /// For a tool with no built-in manifest, the declared rules are also the dialog check.
+    /// Core's own rules look for a dialog without the title, which must not hide one. Declared
+    /// rules standing in for core keep their order under the title that was read.
     #[test]
-    fn an_unread_title_does_not_hide_a_dialog_from_the_input_check() {
+    fn the_input_check_drops_the_title_only_for_cores_own_rules() {
         let rules = toml::from_str(
             r#"
 mode = "native_or_pane"
@@ -693,16 +699,47 @@ contains = "proceed?"
 "#,
         )
         .unwrap();
-        let rules = super::super::detect::compile_declared("titled", &rules).unwrap();
-        let plan = DetectionPlan::takeover(rules, rules);
+        let compile = || super::super::detect::compile_declared("titled", &rules).unwrap();
+        let (declared, core) = (compile(), compile());
         let observation = Observation::new("busy", None);
-        let declared = plan.detect("proceed?", &observation).status;
-        assert_eq!(declared, Some(Status::Running));
-        assert_eq!(
-            plan.owned_input_read("proceed?", false, &observation)
-                .map(|read| read.0),
-            Some(Status::Waiting)
-        );
+        for (core, expected) in [(core, Some(Status::Waiting)), (declared, None)] {
+            let plan = DetectionPlan::takeover(declared, core);
+            let status = plan.detect("proceed?", &observation).status;
+            assert_eq!(status, Some(Status::Running));
+            let input = plan.owned_input_read("proceed?", false, &observation);
+            assert_eq!(input.map(|read| read.0), expected);
+        }
+    }
+
+    /// An idle rule that needs the hook still outranks a later, wider waiting rule.
+    #[test]
+    fn a_declared_idle_match_on_the_hook_is_not_refused_as_a_dialog() {
+        let rules = toml::from_str(
+            r#"
+mode = "native_or_pane"
+[[pane]]
+status = "idle"
+contains = "proceed?"
+hook = { status = "idle" }
+[[pane]]
+status = "waiting"
+contains = "proceed?"
+"#,
+        )
+        .unwrap();
+        let rules = super::super::detect::compile_declared("hooked", &rules).unwrap();
+        let plan = DetectionPlan::takeover(rules, rules);
+        for (hook, expected) in [
+            (Status::Idle, Status::Idle),
+            (Status::Waiting, Status::Waiting),
+        ] {
+            let hook = HookObservation {
+                status: hook,
+                age: None,
+            };
+            let input = plan.owned_input_read("proceed?", true, &Observation::new("", Some(hook)));
+            assert_eq!(input.map(|read| read.0), Some(expected), "{hook:?}");
+        }
     }
 
     #[test]
