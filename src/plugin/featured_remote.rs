@@ -14,7 +14,11 @@ use serde::Deserialize;
 
 /// Keys whose signature this build accepts, as PEM. To rotate, ship the new key next to
 /// the old one before the workflow signs with it. The workflow reads this file too.
-const PUBLIC_KEYS: &[&str] = &[];
+const PUBLIC_KEYS: &[&str] = &["-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzg+0WBv/5cFr0oP9QhpOg6z6omZz
+EDuWyaeWLl6maRgVb0sCy1yBQgd8BPLs+ORiUqWHWcVB4po8ZDpnEJSPgg==
+-----END PUBLIC KEY-----
+"];
 
 const ASSET: &str = "featured-index-v1.json";
 const RELEASE_URL: &str =
