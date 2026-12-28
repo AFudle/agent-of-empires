@@ -461,7 +461,7 @@ pub(super) async fn resolve_canonical_fork_seed(
             return Err(api_error(
                 StatusCode::CONFLICT,
                 "fork_unsupported",
-                FORK_PROFILE_MISMATCH,
+                fork_mismatch(source),
             ));
         }
         source.acp_session_id.as_deref()
@@ -581,9 +581,22 @@ pub(super) fn structured_fork_agent_name(
             sandboxed,
         )
     }) {
-        return Err(FORK_PROFILE_MISMATCH);
+        return Err(fork_mismatch(parent));
     }
     Ok(agent_name)
+}
+
+/// The message for a fork of `source` the profile and project guard refused.
+fn fork_mismatch(source: &crate::session::Instance) -> &'static str {
+    crate::session::fork::structured_fork_source_refusal(
+        &crate::acp::AgentRegistry::with_defaults(),
+        &source.source_profile,
+        source.repo_config_path(),
+        &source.tool,
+        source.agent_name.as_deref(),
+        source.is_sandboxed(),
+    )
+    .unwrap_or(FORK_PROFILE_MISMATCH)
 }
 
 const FORK_AGENT_MISMATCH: &str = "A structured fork must run the agent of the session it forks";

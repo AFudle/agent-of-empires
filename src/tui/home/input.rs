@@ -4129,6 +4129,15 @@ impl HomeView {
                     inst.agent_name.as_deref(),
                 )
                 .is_none())
+                && crate::session::fork::structured_fork_source_refusal(
+                    &crate::acp::AgentRegistry::with_defaults(),
+                    &inst.source_profile,
+                    inst.repo_config_path(),
+                    &inst.tool,
+                    inst.agent_name.as_deref(),
+                    inst.is_sandboxed(),
+                )
+                .is_none()
         } else {
             let sandboxed = inst.is_sandboxed();
             inst.fork_parent_ref().ok().flatten().is_some_and(|parent| {
@@ -4358,6 +4367,18 @@ impl HomeView {
                 )
             })
             .flatten();
+        let source_refusal = parent_is_structured
+            .then(|| {
+                crate::session::fork::structured_fork_source_refusal(
+                    &crate::acp::AgentRegistry::with_defaults(),
+                    &parent.source_profile,
+                    parent.repo_config_path(),
+                    &tool,
+                    parent.agent_name.as_deref(),
+                    parent_sandboxed,
+                )
+            })
+            .flatten();
 
         let seed = if parent_is_structured {
             // A structured parent forks via the ACP `session/fork` handshake rather than
@@ -4376,7 +4397,7 @@ impl HomeView {
                 self.info_dialog = Some(InfoDialog::new("Fork not supported", &message));
                 return;
             }
-            if let Some(reason) = sandbox_refusal {
+            if let Some(reason) = sandbox_refusal.or(source_refusal) {
                 self.info_dialog = Some(InfoDialog::new("Fork not supported", reason));
                 return;
             }

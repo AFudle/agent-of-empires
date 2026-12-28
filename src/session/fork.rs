@@ -399,35 +399,7 @@ pub fn structured_fork_profile_compatible(
         let launched = registry.launched_row(&name, &config.session);
         let row = launched.map(|row| row.id.clone());
         let command = config.session.agent_acp_cmd.get(&name).cloned();
-        // The stores compared are those config sets: what the adapter inherits underneath
-        // follows the row and `inherit_host_environment`, both compared too.
-        let mut env =
-            crate::session::environment::resolve_host_environment_pairs(&config.environment);
-        crate::acp::supervisor::apply_declared_config_dir(&mut env, &config, tool, &name, &name);
-        const KEYS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "HOME"];
-        let folders = KEYS.map(|key| {
-            env.iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| std::path::PathBuf::from(value))
-        });
-        // A relative folder is unknown from the adapter's defaults or the Daemon too.
-        let defaults = launched.and_then(|row| row.spec.plugin_env.as_ref());
-        let inherited = KEYS.iter().flat_map(|&key| {
-            let default = defaults.and_then(|env| env.defaults.get(key));
-            [default.cloned(), std::env::var(key).ok()]
-        });
-        let unknown = !config.host_hooks.before_session.is_empty()
-            || folders
-                .iter()
-                .cloned()
-                .chain(
-                    inherited
-                        .flatten()
-                        .filter(|value| !value.is_empty())
-                        .map(|value| Some(value.into())),
-                )
-                .flatten()
-                .any(|dir: std::path::PathBuf| dir.is_relative());
+        let (folders, unknown) = host_store(&config, launched, tool, &name);
         let store = (
             folders.map(|dir| {
                 dir.map(|dir| {
@@ -451,6 +423,72 @@ pub fn structured_fork_profile_compatible(
         && (builtin_row || (same_launch && to.0 .0 == row && comparable))
 }
 
+const STORE_UNKNOWN_FORK: &str = "AoE can't fork this session, because a before_session hook or a relative settings folder decides its Claude folder when the agent starts. Start a new session instead.";
+
+/// The Claude folder and `HOME` that `config` sets for a launch of `tool` under `name`, and
+/// whether they leave the store unknown until the agent starts.
+fn host_store(
+    config: &crate::session::Config,
+    launched: Option<&crate::acp::resolved_agent::ResolvedAcpAgent>,
+    tool: &str,
+    name: &str,
+) -> ([Option<std::path::PathBuf>; 2], bool) {
+    // The stores compared are those config sets: what the adapter inherits underneath
+    // follows the row and `inherit_host_environment`, both compared too.
+    let mut env = crate::session::environment::resolve_host_environment_pairs(&config.environment);
+    crate::acp::supervisor::apply_declared_config_dir(&mut env, config, tool, name, name);
+    const KEYS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "HOME"];
+    let folders = KEYS.map(|key| {
+        env.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| std::path::PathBuf::from(value))
+    });
+    // A relative folder is unknown from the adapter's defaults or the Daemon too.
+    let defaults = launched.and_then(|row| row.spec.plugin_env.as_ref());
+    let inherited = KEYS.iter().flat_map(|&key| {
+        let default = defaults.and_then(|env| env.defaults.get(key));
+        [default.cloned(), std::env::var(key).ok()]
+    });
+    let unknown = !config.host_hooks.before_session.is_empty()
+        || folders
+            .iter()
+            .cloned()
+            .chain(
+                inherited
+                    .flatten()
+                    .filter(|value| !value.is_empty())
+                    .map(|value| Some(value.into())),
+            )
+            .flatten()
+            .any(|dir: std::path::PathBuf| dir.is_relative());
+    (folders, unknown)
+}
+
+/// Why no destination admits a fork of this source: a host session whose name is no
+/// built-in's and no own command, with a store config can't name. The create guard refuses
+/// it everywhere, so Clients don't offer it.
+pub fn structured_fork_source_refusal(
+    registry: &crate::acp::AgentRegistry,
+    profile: &str,
+    project_path: &std::path::Path,
+    tool: &str,
+    agent_name: Option<&str>,
+    sandboxed: bool,
+) -> Option<&'static str> {
+    if sandboxed || structured_fork_capable(tool, agent_name) {
+        return None;
+    }
+    let config = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
+        profile,
+        project_path,
+    );
+    let name = spawn_name(registry, &config.session, tool, agent_name);
+    let launched = registry.launched_row(&name, &config.session);
+    (!config.session.agent_acp_cmd.contains_key(&name)
+        && host_store(&config, launched, tool, &name).1)
+        .then_some(STORE_UNKNOWN_FORK)
+}
+
 /// Whether Fork is offered on the Structured `instance`, on the terms the create guard sets.
 pub fn offers_structured_fork(
     registry: &crate::acp::AgentRegistry,
@@ -462,6 +500,19 @@ pub fn offers_structured_fork(
         && structured_fork_capable_with(registry, tool, agent_name, session)
         && (!instance.is_sandboxed()
             || sandbox_fork_refusal_for(registry, tool, agent_name, session).is_none())
+        // Only a name with no own command reads the full config, once the static terms pass.
+        && (session
+            .agent_acp_cmd
+            .contains_key(agent_name.filter(|s| !s.is_empty()).unwrap_or(tool))
+            || structured_fork_source_refusal(
+                registry,
+                &instance.source_profile,
+                instance.repo_config_path(),
+                tool,
+                agent_name,
+                instance.is_sandboxed(),
+            )
+            .is_none())
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
@@ -1020,6 +1071,24 @@ mod tests {
                 )
             };
             assert!(!in_place(alias) && in_place(None), "{unknown}");
+            // Clients offer what the guard admits in place.
+            let offered = |agent_name: Option<&str>, sandboxed: bool| {
+                let mut row = crate::session::Instance::new("t", "/nonexistent");
+                row.tool = "claude".into();
+                row.agent_name = agent_name.map(str::to_string);
+                row.source_profile = "other".into();
+                row.view = crate::session::View::Structured;
+                if sandboxed {
+                    row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+                }
+                offers_structured_fork(
+                    &crate::acp::AgentRegistry::with_defaults(),
+                    &row,
+                    &Default::default(),
+                )
+            };
+            assert!(!offered(alias, false), "{unknown}");
+            assert!(offered(None, false) && offered(alias, true), "{unknown}");
             // A sandbox copies the source's own store, so neither one matters there.
             assert!(
                 structured_fork_profile_compatible(
