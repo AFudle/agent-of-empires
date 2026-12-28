@@ -3880,10 +3880,11 @@ time.sleep(60)
         )
         .await;
         assert!(out.servers.is_empty());
-        assert!(matches!(
-            out.notices().as_slice(),
-            [Event::SessionNotice { title, .. }] if title == "Agent MCP servers not loaded"
-        ));
+        // The unstored session also posts a toggles notice.
+        assert!(out.notices().iter().any(|notice| matches!(
+            notice,
+            Event::SessionNotice { title, .. } if title == "Agent MCP servers not loaded"
+        )));
     }
 
     async fn launch_names(session: &str, repo: &std::path::Path) -> (Vec<String>, Option<String>) {
