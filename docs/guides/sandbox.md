@@ -226,7 +226,10 @@ instead of being copied. Claude's plugin `.in_use` markers, which only track
 host processes, are skipped too. The agent's config directory can be a symlink, for example into a
 dotfiles folder. AoE refuses to start the session when a symlink on the way to the store is in, or
 leads to, a folder that a sandboxed session mounts writable (its project, its repositories or
-`extra_volumes`). Sessions in the trash do not count. Make that symlink a real folder. If the symlink
+`extra_volumes`). Sessions in the trash do not count. Make that symlink a real folder and move the files of the old
+folder into it, `sandbox-v2` included; symlinks to single files in it are fine. AoE then prepares each
+store again on the next start and carries its conversations over as described below. An empty folder
+starts every sandboxed session of that agent without its conversations. If the symlink
 itself is outside those folders, you can also point it at a folder no sandboxed session mounts. The container mounts the
 store at the agent's usual config path, so credentials, hooks and conversation
 history belong to one session and `aoe` can resume the right conversation.

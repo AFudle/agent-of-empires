@@ -284,8 +284,11 @@ export function StartupErrorBanner({
       unreadableConfigRemediation(cause.path, cause.repair)
     ) : cause?.kind === "sandbox_store_linked" ? (
       <>
-        <Code>{cause.link}</Code> is a symlink, and a sandboxed Session can write to <Code>{cause.folder}</Code>, which
-        it is in or leads to. Nothing was deleted. Make <Code>{cause.link}</Code> a real folder, then Retry.
+        <Code>{cause.link}</Code> is a symlink, and{" "}
+        {cause.session ? `the sandboxed Session ${cause.session}` : "this Session"} can change{" "}
+        <Code>{cause.folder}</Code>, where the link is or points. Nothing was deleted. Make <Code>{cause.link}</Code> a
+        real folder that holds the files of <Code>{cause.target}</Code> (symlinks to single files are fine), then Retry.
+        An empty folder would start this agent's sandboxed Sessions without their conversations.
       </>
     ) : null;
   const specific = loginCase

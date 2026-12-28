@@ -4483,7 +4483,9 @@ mod tests {
 
             if refused {
                 let error = built.err().expect(&case);
-                assert!(error.is::<SandboxStoreLinked>(), "{case}: {error:#}");
+                let linked = error.downcast_ref::<SandboxStoreLinked>().expect(&case);
+                let named = (!target.starts_with(&project)).then_some("\"other\"");
+                assert_eq!(linked.session.as_deref(), named, "{case}");
                 assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{case}");
                 // A restart is refused before it stops the agent or discards its container.
                 for refusal in [launch.test_launchable_strict(), launch.test_launchable()] {

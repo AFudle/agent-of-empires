@@ -412,9 +412,15 @@ pub enum StartupCause {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repair: Option<String>,
     },
-    /// `link`, on the way to the sandbox's store, is in or leads to `folder`, which a sandbox can
-    /// write.
-    SandboxStoreLinked { link: String, folder: String },
+    /// `link`, on the way to the sandbox's store, leads to `target`. It is in or leads to
+    /// `folder`, which `session` can write; without a name that is this session.
+    SandboxStoreLinked {
+        link: String,
+        target: String,
+        folder: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+    },
     /// aoe could not install its pinned copy of the adapter. `repair` is the Daemon's
     /// `doctor --fix` line for it; a cause stored before it existed has none.
     AdapterSetupFailed {
@@ -476,7 +482,9 @@ impl StartupCause {
         if let Some(linked) = error.downcast_ref::<crate::session::SandboxStoreLinked>() {
             return Some(Self::SandboxStoreLinked {
                 link: linked.link.to_string_lossy().into_owned(),
+                target: linked.target.to_string_lossy().into_owned(),
                 folder: linked.folder.to_string_lossy().into_owned(),
+                session: linked.session.clone(),
             });
         }
         error
@@ -530,9 +538,9 @@ impl StartupCause {
             Self::SandboxConfigUnreadable { path, repair: None } => Some(format!(
                 "Give the Daemon's user access to {path}, then Retry"
             )),
-            Self::SandboxStoreLinked { link, .. } => {
-                Some(format!("Make {link} a real folder, then Retry"))
-            }
+            Self::SandboxStoreLinked { link, target, .. } => Some(format!(
+                "Make {link} a real folder that holds the files of {target}, then Retry"
+            )),
             Self::AuthRequired => Some("Sign in to the agent where it runs, then Retry".into()),
             Self::SandboxLoginRequired { tool: None, .. }
             | Self::ContainerMissing

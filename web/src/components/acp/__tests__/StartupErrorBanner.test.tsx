@@ -316,12 +316,19 @@ describe("StartupErrorBanner cause", () => {
 
   it("names a refused sandbox symlink, not the connector", async () => {
     stubApi({ info: json(claude({ display_name: "Claude Beta", sandboxed: true, install_allowed: true })) });
-    const cause = { kind: "sandbox_store_linked", link: "/home/u/.claude", folder: "/home/u/dotfiles" } as const;
+    const cause = {
+      kind: "sandbox_store_linked",
+      link: "/home/u/.claude",
+      target: "/home/u/dotfiles/claude",
+      folder: "/home/u/dotfiles",
+      session: '"Dotfiles"',
+    } as const;
     const { container, queryByTestId, findByText } = renderBanner({ cause });
     // Named from the install info, so this waits for it.
     await findByText("Claude Beta couldn't start in Structured view");
     expect(container.textContent).toContain("Make /home/u/.claude a real folder");
-    expect(container.textContent).toContain("/home/u/dotfiles");
+    expect(container.textContent).toContain('the sandboxed Session "Dotfiles" can change /home/u/dotfiles,');
+    expect(container.textContent).toContain("holds the files of /home/u/dotfiles/claude");
     expect(container.textContent).not.toMatch(/connector.*didn't start|isn't installed/i);
     expect(queryByTestId("startup-error-banner-install")).toBeNull();
   });

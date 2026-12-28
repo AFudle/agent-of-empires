@@ -6234,6 +6234,8 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
     let generic = ("create_failed", "Failed to create session".to_string());
     let linked = crate::session::SandboxStoreLinked {
         link: "/home/u/.claude".into(),
+        target: "/home/u/dotfiles/claude".into(),
+        session: None,
         folder: "/home/u/dotfiles".into(),
     };
     let rows: Vec<(&str, anyhow::Error, (&str, String))> = vec![

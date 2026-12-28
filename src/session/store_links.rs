@@ -11,13 +11,20 @@ use crate::containers::VolumeMount;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "{} is a symlink, and a sandboxed Session can write to {}, which it is in or leads to. \
-     Nothing was deleted. Make {} a real folder, then try again.",
-    .link.display(), .folder.display(), .link.display()
+    "{link} is a symlink, and {} can change {folder}, where the link is or points. Nothing was \
+     deleted. Make {link} a real folder that holds the files of {target} (symlinks to single \
+     files are fine), then try again. An empty folder would start this agent's sandboxed \
+     Sessions without their conversations.",
+    .session.as_ref().map_or("this Session".into(), |name| format!("the sandboxed Session {name}")),
+    link = .link.display(), folder = .folder.display(), target = .target.display()
 )]
 pub struct SandboxStoreLinked {
     pub link: PathBuf,
+    /// Where `link` leads.
+    pub target: PathBuf,
     pub folder: PathBuf,
+    /// The session that can write to `folder`, quoted; `None` is the one being started.
+    pub session: Option<String>,
 }
 
 /// Both paths are free of symlinks, except `path`'s last component.
@@ -116,12 +123,12 @@ pub(crate) fn ensure_safe_links(
     if links.is_empty() {
         return Ok(());
     }
-    let mut mounts = own()?;
+    let mut mounts: Vec<_> = own()?.into_iter().map(|mount| (None, mount)).collect();
     mounts.extend(
         crate::migrations::v033_isolate_sandbox_content::sandbox_mounts(&super::get_app_dir()?)?,
     );
     let read_only_holds = crate::containers::get_container_runtime().supports_read_only_volumes();
-    for mount in mounts {
+    for (session, mount) in mounts {
         if mount.read_only && read_only_holds {
             continue;
         }
@@ -136,7 +143,9 @@ pub(crate) fn ensure_safe_links(
         }) {
             return Err(SandboxStoreLinked {
                 link: link.path.clone(),
+                target: link.target.clone(),
                 folder,
+                session,
             }
             .into());
         }

@@ -1275,9 +1275,11 @@ impl Exposure {
     }
 }
 
-/// What the sandbox of every stored session can mount. A trashed session has none until it is
-/// restored.
-pub(crate) fn sandbox_mounts(app: &Path) -> Result<Vec<crate::containers::VolumeMount>> {
+/// What the sandbox of every stored session can mount, with the quoted name of the session. A
+/// trashed session has none until it is restored.
+pub(crate) fn sandbox_mounts(
+    app: &Path,
+) -> Result<Vec<(Option<String>, crate::containers::VolumeMount)>> {
     use crate::session::store_links::{host_mount, planned_mounts};
     let mut mounts = Vec::new();
     for (path, registry) in read_registries(app)? {
@@ -1311,7 +1313,7 @@ pub(crate) fn sandbox_mounts(app: &Path) -> Result<Vec<crate::containers::Volume
                 .map_err(anyhow::Error::from)
                 .and_then(|workspace| planned_mounts(project, workspace.as_ref(), extra_volumes));
             // One session whose project cannot be read must not stop every other launch.
-            mounts.extend(planned.unwrap_or_else(|error| {
+            let planned = planned.unwrap_or_else(|error| {
                 tracing::warn!(target: "session.store", %error, "using a sandboxed session's project path as its only project mount");
                 extra_volumes
                     .iter()
@@ -1323,7 +1325,11 @@ pub(crate) fn sandbox_mounts(app: &Path) -> Result<Vec<crate::containers::Volume
                     }])
                     .filter_map(host_mount)
                     .collect()
-            }));
+            });
+            let title = row.get("title").and_then(Value::as_str).unwrap_or(project);
+            let archived = row.get("archived_at").is_some_and(|at| !at.is_null());
+            let name = format!("\"{title}\"{}", if archived { " (archived)" } else { "" });
+            mounts.extend(planned.into_iter().map(|mount| (Some(name.clone()), mount)));
         }
     }
     Ok(mounts)
@@ -4006,6 +4012,14 @@ mod tests {
         .unwrap();
         fs::write(root.join("history.jsonl"), b"HOST_IMPORTABLE_HISTORY").unwrap();
         fs::write(root.join("settings.json"), b"{}").unwrap();
+        // The store was certified behind a symlink that is a real folder now, as
+        // `SandboxStoreLinked` advises.
+        let agent = home.join(".claude");
+        fs::rename(&agent, home.join("linked")).unwrap();
+        std::os::unix::fs::symlink("linked", &agent).unwrap();
+        certify_owned_test_root(&app, &instance.id, &root.canonicalize().unwrap()).unwrap();
+        fs::remove_file(&agent).unwrap();
+        fs::rename(home.join("linked"), &agent).unwrap();
         // A link out of the carried tree must not smuggle the retired history back.
         std::os::unix::fs::symlink("../history.jsonl", root.join("projects/leak")).unwrap();
         let mut row = serde_json::to_value(&instance).unwrap();
