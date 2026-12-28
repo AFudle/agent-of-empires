@@ -312,7 +312,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
       "Could not save skill.",
       async () => {
         setDetail((current) => (current ? { ...current, content: draft } : current));
-        setNotice("Skill saved.");
+        setNotice("Skill saved. Share it to update the copies agents have.");
         await reload();
       },
     );
@@ -329,7 +329,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
       "Could not delete skill.",
       async () => {
         setDetail(null);
-        setNotice("Managed skill deleted.");
+        setNotice("Managed skill deleted. Share with all agents to remove the copies they have.");
         await load();
       },
     );
@@ -426,6 +426,16 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
           </div>
         )}
       </div>
+
+      {data?.rootsUnavailable && (
+        <div
+          role="status"
+          className="rounded border border-surface-700 bg-surface-800 px-3 py-2 text-[12px] md:text-meta text-text-secondary"
+        >
+          The other agents&apos; skills folders did not answer in time, so only the skills AoE manages are listed. You
+          can still edit and delete them.
+        </div>
+      )}
 
       {notice && (
         <div

@@ -395,9 +395,13 @@ same directory name remain separate source-qualified entries.
       "primaryAgent": "claude",
       "legacy": false
     }
-  ]
+  ],
+  "rootsUnavailable": false
 }
 ```
+
+When the external roots do not answer within five seconds, `rootsUnavailable` is
+true, `roots` is empty, and `skills` holds only the managed skills.
 
 `location` is the physical directory behind the root, with symlinks resolved. It
 changes when the store moves. Send it back with an adopt or a sync that replaces,
@@ -421,7 +425,9 @@ Creates a managed skill and scaffolds its `SKILL.md`.
 ### PUT /api/skills/{directory}
 
 Replaces a managed skill's `SKILL.md` after validating its frontmatter and
-1 MiB size limit.
+1 MiB size limit. Neither this nor a delete looks at an external root: the
+copies agents have change with the next sync. A skill AoE does not manage
+answers `404 skill_not_found`.
 
 ```json
 { "content": "---\nname: release-check\ndescription: Validate a release candidate\n---\n" }

@@ -400,8 +400,6 @@ pub enum SkillError {
     NotFound(String),
     /// The managed destination already exists; the operation never overwrites.
     Collision(String),
-    /// The target is a host-discovered (read-only) skill; adopt it first.
-    ReadOnly(String),
     /// The root is no longer the directory the user reviewed.
     Moved(String),
     /// A filesystem failure the caller cannot fix.
@@ -617,24 +615,20 @@ pub fn create_skill(
     result
 }
 
-/// Overwrite a managed skill's `SKILL.md` with validated content.
-pub fn edit_skill(
-    roots: &[SkillRoot],
-    app_dir: &Path,
-    directory: &str,
-    content: &str,
-) -> Result<(), SkillError> {
+/// Overwrite a managed skill's `SKILL.md` with validated content. Like [`delete_skill`], never
+/// looks at a host root, which may not answer.
+pub fn edit_skill(app_dir: &Path, directory: &str, content: &str) -> Result<(), SkillError> {
     validate_dir_name(directory)?;
     let managed_root = app_dir.join("skills");
     if !managed_root.join(directory).exists() {
-        return Err(absent_write_target(roots, directory));
+        return Err(not_managed(directory));
     }
     // The managed dir exists: confirm it is a real, in-store directory (not a
     // symlink pointing at a host path) before writing SKILL.md into it.
     let managed_dir = open_skill(&managed_root, directory)?;
     let managed_md = managed_dir.path().join("SKILL.md");
     if !managed_md.is_file() {
-        return Err(absent_write_target(roots, directory));
+        return Err(not_managed(directory));
     }
     if content.len() as u64 > MAX_SKILL_MD_BYTES {
         return Err(SkillError::InvalidInput(
@@ -647,16 +641,12 @@ pub fn edit_skill(
 }
 
 /// Delete a managed skill directory.
-pub fn delete_skill(
-    roots: &[SkillRoot],
-    app_dir: &Path,
-    directory: &str,
-) -> Result<(), SkillError> {
+pub fn delete_skill(app_dir: &Path, directory: &str) -> Result<(), SkillError> {
     validate_dir_name(directory)?;
     let managed_root = app_dir.join("skills");
     let managed = match open_skill(&managed_root, directory) {
         Ok(managed) => managed,
-        Err(SkillError::NotFound(_)) => return Err(absent_write_target(roots, directory)),
+        Err(SkillError::NotFound(_)) => return Err(not_managed(directory)),
         Err(error) => return Err(error),
     };
     validate_skill_md_at(&managed, directory)?;
@@ -1324,7 +1314,6 @@ fn describe(error: SkillError) -> String {
         SkillError::InvalidInput(m)
         | SkillError::NotFound(m)
         | SkillError::Collision(m)
-        | SkillError::ReadOnly(m)
         | SkillError::Moved(m) => m,
         SkillError::Io(e) => format!("{e:#}"),
     }
@@ -1530,17 +1519,11 @@ fn validate_skill_md_at(dir: &AnchoredDir, directory: &str) -> Result<(), SkillE
     Ok(())
 }
 
-/// Classify a write whose managed target does not exist: a host-discovered skill of the same
-/// directory is read-only (adopt first), otherwise it is simply absent.
-fn absent_write_target(roots: &[SkillRoot], directory: &str) -> SkillError {
-    for root in roots {
-        if root.dir.join(directory).join("SKILL.md").is_file() {
-            return SkillError::ReadOnly(format!(
-                "skill {directory:?} is host-discovered and read-only; adopt it first"
-            ));
-        }
-    }
-    SkillError::NotFound(directory.to_string())
+fn not_managed(directory: &str) -> SkillError {
+    SkillError::NotFound(format!(
+        "AoE does not manage a skill named {directory:?}. If another agent has it, adopt it into \
+         AoE first."
+    ))
 }
 
 /// A fresh, uniquely named staging dir under `parent`, created empty.
@@ -1774,7 +1757,7 @@ mod tests {
             |var| (var == "CLAUDE_CONFIG_DIR").then(|| moved.display().to_string()),
         );
         let changed = "---\nname: mine\ndescription: d2\n---\n\nnew\n";
-        edit_skill(&roots, &app, "mine", changed).unwrap();
+        edit_skill(&app, "mine", changed).unwrap();
         let outcomes = sync_all_roots(&roots, &app, &SyncOptions::default());
         let status = |id: &str| outcomes.iter().find(|o| o.root == id).unwrap().status;
         assert_eq!(status("opencode-claude"), SyncStatus::Updated);
@@ -1859,7 +1842,7 @@ mod tests {
 
         create_skill(&app, "s", None).unwrap();
         let diverging = "---\nname: other\ndescription: d\n---\n\nbody\n";
-        edit_skill(&roots_in(tmp.path()), &app, "s", diverging).unwrap();
+        edit_skill(&app, "s", diverging).unwrap();
         assert_eq!(
             read_skill(
                 &roots_in(tmp.path()),
@@ -1872,7 +1855,7 @@ mod tests {
             "other"
         );
         assert!(matches!(
-            edit_skill(&roots_in(tmp.path()), &app, "s", "not frontmatter"),
+            edit_skill(&app, "s", "not frontmatter"),
             Err(SkillError::InvalidInput(_))
         ));
 
@@ -1913,7 +1896,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&src).unwrap(), before);
 
         edit_skill(
-            &roots_in(&home),
             &app,
             "review",
             "---\nname: review\ndescription: d2\n---\n\nb\n",
@@ -1922,12 +1904,11 @@ mod tests {
         std::fs::remove_dir_all(app.join("skills/review")).unwrap();
         assert!(matches!(
             edit_skill(
-                &roots_in(&home),
                 &app,
                 "review",
                 "---\nname: review\ndescription: d\n---\n\nb\n"
             ),
-            Err(SkillError::ReadOnly(_))
+            Err(SkillError::NotFound(_))
         ));
 
         // A managed source is not adoptable, and adoption never overwrites a managed skill.
@@ -1983,7 +1964,6 @@ mod tests {
         assert_eq!(status_of(&second, "shared"), SyncStatus::Unchanged);
 
         edit_skill(
-            &roots_in(&home),
             &app,
             "shared",
             "---\nname: shared\ndescription: d2\n---\n\nnew body\n",
@@ -2042,7 +2022,6 @@ mod tests {
         )
         .unwrap();
         edit_skill(
-            &roots_in(&home),
             &app,
             "edited",
             "---\nname: edited\ndescription: d3\n---\n\nupstream\n",
@@ -2058,7 +2037,7 @@ mod tests {
         assert!(std::fs::read_to_string(target.join("edited/SKILL.md"))
             .unwrap()
             .contains("my edits"));
-        delete_skill(&roots_in(&home), &app, "edited").unwrap();
+        delete_skill(&app, "edited").unwrap();
         assert_eq!(sync_edited(), (SyncStatus::Conflict, false));
         assert!(target.join("edited/SKILL.md").is_file());
     }
@@ -2255,7 +2234,7 @@ mod tests {
         write_skill(&target, "mine", "mine", "hand written");
         sync_skills_into(&target, &app, "gemini-user", &SyncOptions::default());
         assert!(target.join("doomed/SKILL.md").is_file());
-        delete_skill(&roots_in(&home), &app, "doomed").unwrap();
+        delete_skill(&app, "doomed").unwrap();
 
         let out = sync_skills_into(&target, &app, "gemini-user", &SyncOptions::only("wanted"));
         assert_eq!(
@@ -2281,23 +2260,23 @@ mod tests {
         let home = tmp.path().join("home");
         let app = tmp.path().join("app");
         create_skill(&app, "gone", None).unwrap();
-        delete_skill(&roots_in(&home), &app, "gone").unwrap();
+        delete_skill(&app, "gone").unwrap();
         assert!(!app.join("skills/gone").exists());
 
         write_skill(&home.join(".claude/skills"), "hostonly", "hostonly", "d");
         assert!(matches!(
-            delete_skill(&roots_in(&home), &app, "hostonly"),
-            Err(SkillError::ReadOnly(_))
+            delete_skill(&app, "hostonly"),
+            Err(SkillError::NotFound(_))
         ));
         assert!(matches!(
-            delete_skill(&roots_in(&home), &app, "nope"),
+            delete_skill(&app, "nope"),
             Err(SkillError::NotFound(_))
         ));
 
         let malformed = app.join("skills/not-a-skill");
         std::fs::create_dir_all(&malformed).unwrap();
         assert!(matches!(
-            delete_skill(&roots_in(&home), &app, "not-a-skill"),
+            delete_skill(&app, "not-a-skill"),
             Err(SkillError::NotFound(_))
         ));
         assert!(malformed.exists());
@@ -2319,12 +2298,7 @@ mod tests {
         symlink(outside.join("target"), managed.join("evil")).unwrap();
 
         assert!(matches!(
-            edit_skill(
-                &roots_in(&home),
-                &app,
-                "evil",
-                "---\nname: evil\ndescription: d\n---\n"
-            ),
+            edit_skill(&app, "evil", "---\nname: evil\ndescription: d\n---\n"),
             Err(SkillError::InvalidInput(_))
         ));
         assert_eq!(

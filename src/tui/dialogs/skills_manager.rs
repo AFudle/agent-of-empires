@@ -31,8 +31,16 @@ struct RootsRequest {
 
 struct ResolvedRoots {
     roots: Vec<SkillRoot>,
+    /// The host skills in `roots`.
+    host_rows: Vec<DiscoveredSkill>,
     /// `None` when nothing was shared.
     outcomes: Option<Vec<SyncOutcome>>,
+}
+
+fn host_rows(roots: &[SkillRoot], app_dir: &std::path::Path) -> Vec<DiscoveredSkill> {
+    let mut rows = skills_model::discover(roots, app_dir);
+    rows.retain(|row| !row.provenance.is_writable());
+    rows
 }
 
 fn resolve_roots(request: RootsRequest) -> ResolvedRoots {
@@ -44,7 +52,11 @@ fn resolve_roots(request: RootsRequest) -> ResolvedRoots {
             &skills_model::SyncOptions::default(),
         )
     });
-    ResolvedRoots { roots, outcomes }
+    ResolvedRoots {
+        host_rows: host_rows(&roots, &request.app_dir),
+        roots,
+        outcomes,
+    }
 }
 
 /// The floating popup owning the keyboard; at most one at a time.
@@ -68,13 +80,15 @@ enum Popup {
     },
 }
 
+const LOADING_HOST_ROWS: &str = "Loading other agents' skills...";
+
 pub struct SkillsManagerDialog {
     rows: Vec<DiscoveredSkill>,
     selected: usize,
     info: Option<String>,
     popup: Option<Popup>,
     profile: String,
-    /// The roots `rows` were read from, replaced only together with them.
+    /// The roots the host rows were read from, replaced only together with them.
     roots: Vec<SkillRoot>,
     app_dir: PathBuf,
     worker: Worker<RootsRequest, ResolvedRoots>,
@@ -91,7 +105,6 @@ fn describe_skill_error(error: SkillError) -> String {
         SkillError::InvalidInput(m)
         | SkillError::NotFound(m)
         | SkillError::Collision(m)
-        | SkillError::ReadOnly(m)
         | SkillError::Moved(m) => m,
         SkillError::Io(e) => format!("{e:#}"),
     }
@@ -135,10 +148,10 @@ fn summarize_sync(outcomes: &[SyncOutcome]) -> String {
 impl SkillsManagerDialog {
     pub fn new(profile: &str) -> Self {
         let app_dir = crate::session::get_app_dir().unwrap_or_default();
-        let dialog = Self {
+        let mut dialog = Self {
             rows: Vec::new(),
             selected: 0,
-            info: None,
+            info: Some(LOADING_HOST_ROWS.to_string()),
             popup: None,
             profile: profile.to_string(),
             roots: Vec::new(),
@@ -149,6 +162,7 @@ impl SkillsManagerDialog {
             mouse: RefCell::default(),
             view_scroll_max: Cell::default(),
         };
+        dialog.reload();
         dialog.request_roots(false);
         dialog
     }
@@ -164,7 +178,7 @@ impl SkillsManagerDialog {
         };
         let selected = self.rows.get(self.selected).cloned();
         self.roots = resolved.roots;
-        self.reload();
+        self.show(resolved.host_rows);
         // The next key acts on the same skill, not on whichever took its place.
         if let Some(index) = selected.and_then(|old| {
             let same = |row: &DiscoveredSkill| {
@@ -179,6 +193,8 @@ impl SkillsManagerDialog {
             self.info = Some(summarize_sync(&outcomes));
         } else if !self.loading {
             self.info = Some("Refreshed.".to_string());
+        } else if self.info.as_deref() == Some(LOADING_HOST_ROWS) {
+            self.info = None;
         }
         self.loading = false;
         true
@@ -192,8 +208,16 @@ impl SkillsManagerDialog {
         });
     }
 
+    /// Re-read the managed skills. Only the worker reads a host root, which may not answer.
     fn reload(&mut self) {
-        self.rows = skills_model::discover(&self.roots, &self.app_dir);
+        let mut host_rows = std::mem::take(&mut self.rows);
+        host_rows.retain(|row| !row.provenance.is_writable());
+        self.show(host_rows);
+    }
+
+    fn show(&mut self, host_rows: Vec<DiscoveredSkill>) {
+        self.rows = skills_model::discover(&[], &self.app_dir);
+        self.rows.extend(host_rows);
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
         }
@@ -341,8 +365,10 @@ impl SkillsManagerDialog {
             KeyCode::Esc => {}
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 let content = text_area.lines().join("\n");
-                match skills_model::edit_skill(&self.roots, &self.app_dir, &directory, &content) {
-                    Ok(()) => self.reload_after(format!("Saved {directory}.")),
+                match skills_model::edit_skill(&self.app_dir, &directory, &content) {
+                    Ok(()) => self.reload_after(format!(
+                        "Saved {directory}. Press s to update the copies agents have."
+                    )),
                     Err(e) => {
                         self.info = Some(describe_skill_error(e));
                         self.popup = Some(Popup::Edit {
@@ -404,8 +430,10 @@ impl SkillsManagerDialog {
     fn handle_confirm_delete_key(&mut self, key: KeyEvent, directory: String) -> DialogResult<()> {
         match key.code {
             KeyCode::Char('y') | KeyCode::Enter => {
-                match skills_model::delete_skill(&self.roots, &self.app_dir, &directory) {
-                    Ok(()) => self.reload_after(format!("Deleted {directory}.")),
+                match skills_model::delete_skill(&self.app_dir, &directory) {
+                    Ok(()) => self.reload_after(format!(
+                        "Deleted {directory}. Press s to remove the copies agents have."
+                    )),
                     Err(e) => self.info = Some(describe_skill_error(e)),
                 }
             }
@@ -867,7 +895,7 @@ mod tests {
         write_host_skill(&tmp.path().join("home"), "host1");
         let mut dialog = dialog_in(tmp.path());
         skills_model::create_skill(&dialog.app_dir, "managed1", Some("d")).unwrap();
-        dialog.reload();
+        dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
         dialog.selected = dialog
             .rows
             .iter()
@@ -907,6 +935,21 @@ mod tests {
     }
 
     #[test]
+    fn a_managed_skill_can_be_deleted_before_the_roots_arrive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dialog = dialog_in(tmp.path());
+        dialog.loading = true;
+        dialog.roots.clear();
+        skills_model::create_skill(&dialog.app_dir, "managed1", Some("d")).unwrap();
+        dialog.reload();
+
+        dialog.handle_key(key(KeyCode::Char('x')));
+        dialog.handle_key(key(KeyCode::Char('y')));
+        assert!(dialog.rows.is_empty());
+        assert!(!dialog.app_dir.join("skills/managed1").exists());
+    }
+
+    #[test]
     fn adopt_copies_the_listed_skill_until_moved_roots_are_shown() {
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
@@ -924,7 +967,7 @@ mod tests {
             "---\nname: other\ndescription: d\n---\n",
         )
         .unwrap();
-        dialog.reload();
+        dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
 
         let repoint = |to: &std::path::Path| {
             std::fs::remove_file(home.join(".claude")).unwrap();
@@ -935,10 +978,12 @@ mod tests {
         assert!(!dialog.app_dir.join("skills").exists());
         repoint(&store);
 
+        let roots = skills_model::skill_roots(&moved, |_| None, |_| None);
         dialog.worker = Worker::seeded_for_test(
             "aoe-skills-roots-test",
             ResolvedRoots {
-                roots: skills_model::skill_roots(&moved, |_| None, |_| None),
+                host_rows: host_rows(&roots, &dialog.app_dir),
+                roots,
                 outcomes: None,
             },
         );

@@ -23,9 +23,6 @@ fn skill_error(error: SkillError) -> Response {
             api_error(StatusCode::NOT_FOUND, "skill_not_found", message)
         }
         SkillError::Collision(message) => api_error(StatusCode::CONFLICT, "skill_exists", message),
-        SkillError::ReadOnly(message) => {
-            api_error(StatusCode::FORBIDDEN, "skill_read_only", message)
-        }
         SkillError::Moved(message) => api_error(StatusCode::CONFLICT, "skill_root_moved", message),
         SkillError::Io(error) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -53,6 +50,9 @@ fn source_provenance(roots: &[SkillRoot], source: &str) -> Result<SkillProvenanc
         })
         .ok_or_else(|| format!("Unknown skill source {source:?}"))
 }
+
+/// How long a skills list waits for the host roots, one of which may be on a hung mount.
+const HOST_ROOTS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn host_roots(state: &AppState) -> Result<Vec<SkillRoot>, Response> {
     host_roots_of(state, None).await
@@ -89,20 +89,27 @@ async fn host_roots_of(
     }
 }
 
-/// `GET /api/skills`: discover skills across every supported host root.
+/// `GET /api/skills`: discover skills across every supported host root. The managed skills are
+/// listed even when a host root does not answer.
 pub async fn list_skills(State(state): State<Arc<AppState>>) -> Response {
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    let roots = match host_roots(&state).await {
-        Ok(roots) => roots,
-        Err(response) => return response,
+    let discover = |roots: Vec<SkillRoot>| {
+        tokio::task::spawn_blocking(move || {
+            let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
+            anyhow::Ok((skills, roots))
+        })
     };
-    let result = tokio::task::spawn_blocking(move || {
-        let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
-        anyhow::Ok((skills, roots))
-    })
-    .await;
+    let all = async { Ok(discover(host_roots(&state).await?).await) };
+    let (result, unanswered) = match tokio::time::timeout(HOST_ROOTS_WAIT, all).await {
+        Ok(Ok(result)) => (result, false),
+        Ok(Err(response)) => return response,
+        Err(_) => {
+            tracing::warn!(target: "session.skills", "host skills folders did not answer in time");
+            (discover(Vec::new()).await, true)
+        }
+    };
     match result {
         Ok(Ok((skills, roots))) => Json(json!({
             "skills": skills.into_iter().map(|skill| {
@@ -118,6 +125,7 @@ pub async fn list_skills(State(state): State<Arc<AppState>>) -> Response {
                 })
             }).collect::<Vec<_>>(),
             "roots": roots,
+            "rootsUnavailable": unanswered,
         }))
         .into_response(),
         Ok(Err(error)) => skill_error(SkillError::Io(error)),
@@ -133,9 +141,13 @@ pub async fn read_skill(
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    let roots = match host_roots(&state).await {
-        Ok(roots) => roots,
-        Err(response) => return response,
+    let roots = if source == "aoe-managed" {
+        Vec::new()
+    } else {
+        match host_roots(&state).await {
+            Ok(roots) => roots,
+            Err(response) => return response,
+        }
     };
     let provenance = match source_provenance(&roots, &source) {
         Ok(value) => value,
@@ -182,18 +194,13 @@ pub struct EditSkillBody {
 /// `PUT /api/skills/{directory}`: edit an AoE-managed skill.
 pub async fn edit_skill(
     _guard: ElevatedMutationGuard,
-    State(state): State<Arc<AppState>>,
     Path(directory): Path<String>,
     Json(body): Json<EditSkillBody>,
 ) -> Response {
     let edited = directory.clone();
-    let roots = match host_roots(&state).await {
-        Ok(roots) => roots,
-        Err(response) => return response,
-    };
     let result = tokio::task::spawn_blocking(move || {
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
-        skills_model::edit_skill(&roots, &app_dir, &directory, &body.content)
+        skills_model::edit_skill(&app_dir, &directory, &body.content)
     })
     .await;
     mutation_response(result, "skill updated", &edited, false)
@@ -202,17 +209,12 @@ pub async fn edit_skill(
 /// `DELETE /api/skills/{directory}`: delete an AoE-managed skill.
 pub async fn delete_skill(
     _guard: ElevatedMutationGuard,
-    State(state): State<Arc<AppState>>,
     Path(directory): Path<String>,
 ) -> Response {
     let removed = directory.clone();
-    let roots = match host_roots(&state).await {
-        Ok(roots) => roots,
-        Err(response) => return response,
-    };
     let result = tokio::task::spawn_blocking(move || {
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
-        skills_model::delete_skill(&roots, &app_dir, &directory)
+        skills_model::delete_skill(&app_dir, &directory)
     })
     .await;
     mutation_response(result, "skill removed", &removed, false)
@@ -454,5 +456,39 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(skill).unwrap(), own);
         assert!(!app_dir.join("skills/copy").exists());
+    }
+
+    /// A held namespace stands in for host roots that never resolve.
+    #[tokio::test(start_paused = true)]
+    #[serial_test::serial]
+    async fn managed_skills_do_not_wait_for_the_host_roots() {
+        let _guard = crate::session::test_support::isolate_app_dir();
+        let state = crate::server::test_support::build_test_app_state(Vec::new());
+        let app_dir = crate::session::get_app_dir().unwrap();
+        skills_model::create_skill(&app_dir, "mine", None).unwrap();
+        let _held = state.profile_namespace.write().await;
+
+        let listed = list_skills(State(state.clone())).await;
+        let body = axum::body::to_bytes(listed.into_body(), 8192)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["skills"][0]["directory"], "mine");
+        assert_eq!(body["rootsUnavailable"], true);
+
+        let path = || Path("mine".to_string());
+        let read = read_skill(
+            State(state.clone()),
+            Path(("aoe-managed".into(), "mine".into())),
+        )
+        .await;
+        assert_eq!(read.status(), StatusCode::OK);
+        let content = "---\nname: mine\ndescription: d\n---\n".to_string();
+        let body = Json(EditSkillBody { content });
+        let edited = edit_skill(ElevatedMutationGuard, path(), body).await;
+        assert_eq!(edited.status(), StatusCode::OK);
+        let deleted = delete_skill(ElevatedMutationGuard, path()).await;
+        assert_eq!(deleted.status(), StatusCode::OK);
+        assert!(!app_dir.join("skills/mine").exists());
     }
 }

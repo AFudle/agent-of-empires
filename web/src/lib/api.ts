@@ -4519,6 +4519,8 @@ export interface SkillRoot {
 export interface SkillsResponse {
   skills: SkillSummary[];
   roots: SkillRoot[];
+  /** The other agents' folders did not answer in time, so `skills` holds only managed skills. */
+  rootsUnavailable?: boolean;
 }
 
 export interface SkillMutationResult {

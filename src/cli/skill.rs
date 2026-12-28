@@ -190,6 +190,12 @@ async fn list(profile: &str, local: bool, args: SkillListArgs) -> Result<()> {
         Some(mut reply) => {
             // Typed, so the endpoint's extra fields stay out of `--json`.
             let skills = serde_json::from_value(reply["skills"].take())?;
+            if reply["rootsUnavailable"] == true {
+                eprintln!(
+                    "note: the other agents' skills folders did not answer in time, so only \
+                     AoE-managed skills are listed"
+                );
+            }
             (skills, reply["roots"].take())
         }
         None => {
@@ -239,7 +245,11 @@ async fn view(profile: &str, local: bool, args: SkillViewArgs) -> Result<()> {
     let skill: ReadSkill = match reply {
         Some(reply) => serde_json::from_value(reply)?,
         None => {
-            let roots = skills_model::host_skill_roots(profile)?;
+            let roots = if args.source == "aoe-managed" {
+                Vec::new()
+            } else {
+                skills_model::host_skill_roots(profile)?
+            };
             let provenance = parse_source(&roots, &args.source)?;
             let app_dir = crate::session::get_app_dir()?;
             skills_model::read_skill(&roots, &app_dir, &provenance, &args.directory)
@@ -298,7 +308,10 @@ async fn edit(args: SkillEditArgs) -> Result<()> {
     client
         .mutate(Method::PUT, &format!("/api/skills/{segment}"), Some(body))
         .await?;
-    println!("Updated managed skill {}.", args.directory);
+    println!(
+        "Updated managed skill {}. To update the copies agents have, run: aoe skill sync",
+        args.directory
+    );
     Ok(())
 }
 
@@ -369,7 +382,10 @@ async fn remove(args: SkillRemoveArgs) -> Result<()> {
         .await?
         .mutate(Method::DELETE, &path, None)
         .await?;
-    println!("Removed managed skill {}.", args.directory);
+    println!(
+        "Removed managed skill {}. To remove the copies agents have, run: aoe skill sync",
+        args.directory
+    );
     Ok(())
 }
 
@@ -472,7 +488,6 @@ fn skill_error(error: SkillError) -> anyhow::Error {
         SkillError::InvalidInput(message)
         | SkillError::NotFound(message)
         | SkillError::Collision(message)
-        | SkillError::ReadOnly(message)
         | SkillError::Moved(message) => anyhow::anyhow!("{message}"),
         SkillError::Io(error) => error,
     }
