@@ -2492,18 +2492,21 @@ pub(crate) async fn create_session_with(
                             parent_session_id, ..
                         } = &mut seed
                         {
-                            // Children come from the row whose sandbox is copied.
-                            *parent_session_id = match &sandboxed_source {
-                                Some((.., (id, profile))) => {
-                                    (profile == validation_profile).then(|| id.clone())
-                                }
-                                None => unique_structured_fork_source(
-                                    parent_id,
-                                    validation_profile,
-                                    &rows,
-                                )
-                                .map(|row| row.id.clone()),
-                            };
+                            // Children come from the row whose sandbox is copied, when it is
+                            // in this profile.
+                            *parent_session_id = sandboxed_source
+                                .as_ref()
+                                .map(|(.., row)| row)
+                                .filter(|(_, profile)| profile == validation_profile)
+                                .map(|(id, _)| id.clone())
+                                .or_else(|| {
+                                    unique_structured_fork_source(
+                                        parent_id,
+                                        validation_profile,
+                                        &rows,
+                                    )
+                                    .map(|row| row.id.clone())
+                                });
                             if parent_session_id.is_none() {
                                 tracing::warn!(
                                     target: "session.create",

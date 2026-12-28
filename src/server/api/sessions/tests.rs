@@ -5158,7 +5158,13 @@ async fn a_structured_fork_create_hands_the_parents_subagents_to_the_launch() {
         let ids = config.fork_children.iter().map(|c| c.session_id.clone());
         ids.collect::<Vec<_>>()
     });
-    let state = support::build_test_app_state_with_launcher(parents.to_vec(), launcher);
+    // Another profile's row has the lowest id, so its store is picked; the children still
+    // come from this profile's one row.
+    let mut foreign = fork_source("a-foreign", &boxed, true);
+    foreign.source_profile = "other".into();
+    let mut loaded = parents.to_vec();
+    loaded.push(foreign);
+    let state = support::build_test_app_state_with_launcher(loaded, launcher);
     support::refresh_canonical_metadata_for_test(&state).await;
     for (sandboxed, parent_id, acp_id, child) in cases {
         let subagent = serde_json::from_value(serde_json::json!({
