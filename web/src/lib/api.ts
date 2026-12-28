@@ -4284,7 +4284,7 @@ export interface McpServersResponse {
   driftPaused: boolean;
   /** The plugin that failed to read the agent's own servers, which are then missing. */
   nativePluginFailed?: string | null;
-  /** The native config file the drift is about; keep, drop and resolve send it back. */
+  /** Names the config file and reader the drift is about; keep, drop and resolve send it back. */
   nativeStore: string;
 }
 

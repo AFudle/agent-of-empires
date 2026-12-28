@@ -2,7 +2,7 @@
 //!
 //! AoE keeps no live daemon state for MCP servers, so "what AoE last knew about
 //! a server" must be persisted. `<app_dir>/mcp_state.json` records, per agent
-//! and native config file, the last-seen definition of every server read from
+//! and native config file (and the plugin that lists it, if one does), the last-seen definition of every server read from
 //! it. On each surface open, the current native config is reconciled against
 //! this snapshot to detect drift:
 //!
@@ -39,7 +39,7 @@ type Snapshot = BTreeMap<String, ProjectMcpServer>;
 /// On-disk shape of `<app_dir>/mcp_state.json`. A missing file is an empty state.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct McpState {
-    /// Last-seen native snapshot: agent key -> native config file -> server name.
+    /// Last-seen native snapshot: agent key -> [`NativeRead::store`] -> server name.
     #[serde(default)]
     store_snapshots: BTreeMap<String, BTreeMap<String, Snapshot>>,
     /// Kept on write, so state a migration could not move is not lost.
@@ -74,7 +74,7 @@ impl McpState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpConflict {
     pub agent: String,
-    /// The native config file both sides belong to.
+    /// The [`NativeRead::store`] both sides belong to.
     pub store: String,
     /// AoE's last-seen definition (the snapshot side).
     pub previous: ProjectMcpServer,

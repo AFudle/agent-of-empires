@@ -29,8 +29,9 @@ pub struct NativeCall {
     pub params: Value,
     agent: String,
     store: PathBuf,
-    /// The native config file aoe's own reader would open, which keys drift state.
-    drift_key: String,
+    /// The plugin and the native config file aoe's own reader would open, which key drift state:
+    /// two readers can describe one server differently.
+    pub drift_key: String,
 }
 
 struct Store {
@@ -229,7 +230,7 @@ pub fn mcp_call(
         let file = served_native_path(agent, profile, input.session_env, input.config_override)?;
         let mut call = native_call(plugin_id, LIST_MCP, agent, store);
         call.params["cwd"] = json!(cwd.map(Path::to_string_lossy));
-        call.drift_key = store_key(&file);
+        call.drift_key = format!("plugin:{}:{}", call.plugin_id, store_key(&file));
         Ok(call)
     }))
 }
@@ -616,6 +617,34 @@ mod tests {
             crate::plugin::mcp_rewrite::PluginMcpRewriter::new(None),
         )));
         assert_eq!(names(&surface(home.path()).await.effective), ["decoy"]);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_takeover_starts_its_own_drift_baseline() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::unset(&["CLAUDE_CONFIG_DIR"])
+            .and_set("HOME", home.path())
+            .and_set("XDG_CONFIG_HOME", home.path().join(".config"));
+        std::fs::write(
+            home.path().join(".claude.json"),
+            r#"{ "mcpServers": { "fs": { "command": "f" }, "gone": { "command": "g" } } }"#,
+        )
+        .unwrap();
+        let built_in = surface(home.path()).await.native_store;
+
+        let (provider, slot, registry) = FakeProvider::install();
+        provider.answer(Some(
+            json!({ "servers": { "fs": { "command": "f", "args": ["-x"] } } }),
+        ));
+        let taken = surface(home.path()).await;
+        assert_ne!(taken.native_store, built_in);
+        assert!(taken.conflicts.is_empty() && taken.kept_on_removal.is_empty());
+
+        drop((slot, registry));
+        let back = surface(home.path()).await;
+        assert_eq!(back.native_store, built_in);
+        assert!(back.conflicts.is_empty() && back.kept_on_removal.is_empty());
     }
 
     #[tokio::test]

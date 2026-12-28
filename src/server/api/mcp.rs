@@ -201,12 +201,17 @@ pub struct ResolveConflictBody {
 }
 
 /// The native file the served profile reads for `agent`, or `None` when `store`
-/// names another one. Every drift action refuses those. Nothing is parsed.
+/// names another one or another reader's list of it. Every drift action refuses those.
+/// Nothing is parsed.
 fn served_store_path(profile: &str, agent: &str, store: &str) -> anyhow::Result<Option<PathBuf>> {
     let profile_opt = (!profile.is_empty()).then_some(profile);
     let session_env = mcp_model::session_env_for_discovery(profile_opt);
     let path = mcp_model::served_native_path(agent, profile_opt, &session_env, None)?;
-    Ok((mcp_model::store_key(&path) == store).then_some(path))
+    let served = match native_data::surface_mcp_call(agent, profile_opt, None).transpose()? {
+        Some(call) => call.drift_key,
+        None => mcp_model::store_key(&path),
+    };
+    Ok((served == store).then_some(path))
 }
 
 fn stale() -> axum::response::Response {

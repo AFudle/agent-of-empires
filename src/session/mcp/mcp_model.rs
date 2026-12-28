@@ -309,7 +309,7 @@ pub struct McpSurfaceView {
     pub kept_on_removal: Vec<ResolvedMcpServer>,
     pub disabled: Vec<ResolvedMcpServer>,
     pub conflicts: Vec<super::mcp_state::McpConflict>,
-    /// The native config file the drift below is about.
+    /// The [`NativeRead::store`] the drift below is about.
     pub native_store: String,
     /// Drift detection paused because the native config was not read in full; `kept_on_removal` and `conflicts` are empty.
     pub drift_paused: bool,
@@ -673,7 +673,8 @@ pub struct NativeRead {
     pub servers: Vec<ProjectMcpServer>,
     pub disabled_names: BTreeSet<String>,
     pub skipped: Vec<String>,
-    /// The config file read, which keys drift state. Empty for an unknown agent
+    /// The config file read, after the plugin that read it if one did, which keys drift
+    /// state. Empty for an unknown agent
     /// or a path that kept changing during the read; nothing is reconciled then.
     pub store: String,
 }
