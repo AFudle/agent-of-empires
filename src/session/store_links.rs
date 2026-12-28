@@ -7,7 +7,10 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use super::config::container_config::{planned_workspace_mounts, sandbox_store_dirs};
+use super::config::container_config::{
+    planned_workspace_mounts, sandbox_store_dirs, ssh_mount, with_extra_volumes,
+};
+use super::config::SandboxConfig;
 use super::{Instance, MAX_SYMLINK_HOPS};
 use crate::containers::VolumeMount;
 use crate::migrations::v033_isolate_sandbox_content::{
@@ -138,14 +141,27 @@ fn resolve(mut at: PathBuf, path: &Path, links: &mut Vec<Link>) -> Result<PathBu
 pub(crate) fn planned_mounts(
     project_path: &str,
     workspace: Option<&super::WorkspaceInfo>,
-    extra_volumes: &[String],
+    sandbox: &SandboxConfig,
 ) -> Result<Vec<VolumeMount>> {
-    let (mounts, _) = planned_workspace_mounts(project_path, workspace, extra_volumes)?;
+    let (mounts, _) = planned_workspace_mounts(project_path, workspace, &[])?;
+    effective_mounts(mounts, sandbox)
+}
+
+/// [`planned_mounts`] for project mounts that are already known.
+pub(crate) fn effective_mounts(
+    mut mounts: Vec<VolumeMount>,
+    sandbox: &SandboxConfig,
+) -> Result<Vec<VolumeMount>> {
+    if sandbox.mount_ssh {
+        let home = dirs::home_dir().context("Could not find home directory")?;
+        mounts.push(ssh_mount(&home));
+    }
+    let mounts = with_extra_volumes(mounts, &sandbox.extra_volumes);
     Ok(mounts.into_iter().filter_map(host_mount).collect())
 }
 
 /// `mount` with an absolute source, or `None` for a named volume.
-pub(crate) fn host_mount(mut mount: VolumeMount) -> Option<VolumeMount> {
+fn host_mount(mut mount: VolumeMount) -> Option<VolumeMount> {
     let source = crate::migrations::v033_isolate_sandbox_content::host_source(&mount.host_path)?;
     mount.host_path = source.to_string_lossy().into_owned();
     Some(mount)
@@ -216,9 +232,11 @@ fn ignores_case(dir: &Path) -> bool {
 }
 
 /// Refuses a symlink on the way to `paths` that is in, or leads to, a folder mounted writable in
-/// a sandboxed session. `own` lists the mounts of a session that may not be stored yet.
+/// a sandboxed session. `own` lists the mounts of the session being started, `own_id`: they stand
+/// in for those of its stored row, which can be about to change.
 pub(crate) fn ensure_safe_links(
     paths: &[PathBuf],
+    own_id: Option<&str>,
     own: impl FnOnce() -> Result<Vec<VolumeMount>>,
 ) -> Result<()> {
     let mut links = Vec::new();
@@ -230,8 +248,7 @@ pub(crate) fn ensure_safe_links(
     if links.is_empty() {
         return Ok(());
     }
-    let mut mounts: Vec<_> = own()?.into_iter().map(|mount| (None, mount)).collect();
-    mounts.extend(sandbox_mounts(&super::get_app_dir()?)?);
+    let mounts = sandbox_mounts(&super::get_app_dir()?, own_id, own()?)?;
     let read_only_holds = crate::containers::get_container_runtime().supports_read_only_volumes();
     for (owner, mount) in mounts {
         // The container keeps the runtime it was created on; the next launch uses the current one.
@@ -286,7 +303,7 @@ pub(crate) fn ensure_safe_agent_stores(
     let home = dirs::home_dir().context("Could not find home directory")?;
     let declared = session.agent_config_dir_for(tool, &home);
     let stores = sandbox_store_dirs(agent.name, &home, declared.as_deref(), instance_id)?;
-    ensure_safe_links(&stores, own)
+    ensure_safe_links(&stores, Some(instance_id), own)
 }
 
 /// [`ensure_safe_agent_stores`] for `instance`; a session without a sandbox has none.
@@ -306,7 +323,7 @@ pub(crate) fn ensure_safe_instance_stores(
             planned_mounts(
                 &instance.project_path,
                 instance.workspace_info.as_ref(),
-                &config.sandbox.extra_volumes,
+                &config.sandbox,
             )
         },
     )
@@ -336,20 +353,24 @@ mod tests {
         let app = crate::session::test_support::isolate_app_dir();
         let shared = tempfile::tempdir().unwrap();
         let entry = format!("{}:/shared:ro", shared.path().display());
-        crate::session::update_config(|config| {
-            config.sandbox.extra_volumes = vec![entry];
-            config.sandbox.mount_ssh = true;
-        })
-        .unwrap();
         let link = app.path().join(".claude");
         let ssh = app.path().join(".ssh");
-        for (folder, runtime, refused) in [
-            (shared.path(), None, false),
-            (shared.path(), Some(Runtime::Docker), false),
-            (shared.path(), Some(Runtime::AppleContainer), true),
-            (&ssh, Some(Runtime::Docker), false),
-            (&ssh, Some(Runtime::AppleContainer), true),
+        std::fs::create_dir(&ssh).unwrap();
+        // An `extra_volumes` entry at the container path of `~/.ssh` replaces that mount.
+        let replaced = "keys:/root/.ssh";
+        for (folder, runtime, extra, refused) in [
+            (shared.path(), None, entry.as_str(), false),
+            (shared.path(), Some(Runtime::Docker), &entry, false),
+            (shared.path(), Some(Runtime::AppleContainer), &entry, true),
+            (&ssh, Some(Runtime::Docker), &entry, false),
+            (&ssh, Some(Runtime::AppleContainer), &entry, true),
+            (&ssh, Some(Runtime::AppleContainer), replaced, false),
         ] {
+            crate::session::update_config(|config| {
+                config.sandbox.extra_volumes = vec![extra.into()];
+                config.sandbox.mount_ssh = true;
+            })
+            .unwrap();
             let _ = std::fs::remove_file(&link);
             std::os::unix::fs::symlink(folder.join("claude"), &link).unwrap();
             let mut row = Instance::new("other", "/nonexistent/other");
@@ -361,10 +382,46 @@ mod tests {
                 pin
             });
             let sessions = crate::session::get_app_dir().unwrap().join("sessions.json");
-            std::fs::write(sessions, serde_json::to_vec(&[row]).unwrap()).unwrap();
-            let checked = ensure_safe_links(&[link.join("sandbox-v2")], || Ok(Vec::new()));
-            assert_eq!(checked.is_err(), refused, "{runtime:?}: {checked:?}");
+            std::fs::write(sessions, serde_json::to_vec(&[&row]).unwrap()).unwrap();
+            let store = [link.join("sandbox-v2")];
+            let checked = ensure_safe_links(&store, None, || Ok(Vec::new()));
+            assert_eq!(
+                checked.is_err(),
+                refused,
+                "{runtime:?} {extra}: {checked:?}"
+            );
+            let sandbox = crate::session::Config::load().unwrap().sandbox;
+            let own = || planned_mounts(&row.project_path, None, &sandbox);
+            let restarted = ensure_safe_links(&store, Some(&row.id), own);
+            assert_eq!(
+                restarted.is_err(),
+                refused,
+                "{runtime:?} {extra}: {restarted:?}"
+            );
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_session_is_checked_as_it_will_be_and_not_as_it_is_stored() {
+        let app = crate::session::test_support::isolate_app_dir();
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        for dir in ["old", "new"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+        }
+        let mut row = Instance::new("moved", root.join("old").to_str().unwrap());
+        row.tool = "claude".into();
+        row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+        let sessions = crate::session::get_app_dir().unwrap().join("sessions.json");
+        std::fs::write(sessions, serde_json::to_vec(&[&row]).unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.join("old"), app.path().join(".claude")).unwrap();
+        assert!(ensure_safe_relaunch(&row).is_err());
+        row.project_path = root.join("new").to_string_lossy().into_owned();
+        ensure_safe_relaunch(&row).unwrap();
+        // Another session still sees the stored row.
+        row.id = "another".into();
+        assert!(ensure_safe_relaunch(&row).is_err());
     }
 
     /// macOS has `/tmp` and `/var` as symlinks, and some hosts have `/home` as one.
@@ -383,8 +440,8 @@ mod tests {
             ("real", true),
         ] {
             let project = root.join(project);
-            let own = || planned_mounts(project.to_str().unwrap(), None, &[]);
-            let checked = ensure_safe_links(std::slice::from_ref(&store), own);
+            let own = || planned_mounts(project.to_str().unwrap(), None, &SandboxConfig::default());
+            let checked = ensure_safe_links(std::slice::from_ref(&store), None, own);
             assert_eq!(checked.is_err(), refused, "{project:?}: {checked:?}");
         }
     }

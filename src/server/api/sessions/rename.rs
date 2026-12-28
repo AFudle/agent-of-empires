@@ -1375,7 +1375,7 @@ async fn quiesce_structured_worker(
     if let Some(refused) = crate::server::api::refuse_host_launch(row.is_sandboxed()) {
         return Err(refused);
     }
-    if let Some(refused) = crate::server::api::refuse_linked_store(row).await {
+    if let Some(refused) = crate::server::api::refuse_restart_of_linked_store(state, row).await {
         return Err(refused);
     }
     match state

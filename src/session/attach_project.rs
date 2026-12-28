@@ -2590,7 +2590,7 @@ mod tests {
         let mounts = crate::session::store_links::planned_mounts(
             &attached.project_path,
             attached.workspace_info.as_ref(),
-            &[],
+            &Default::default(),
         )
         .unwrap();
         let mount = mounts

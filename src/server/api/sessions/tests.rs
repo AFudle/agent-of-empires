@@ -6768,6 +6768,7 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
             moves_cwd: bool,
             // Whether the sandbox store leads to where the worktree goes.
             linked: bool,
+            worker: bool,
         }
         // The cwd-stable row's slug ("my-session") equals the existing leaf, so
         // the edit is a no-op move; the cwd-moving row's slug differs, forcing
@@ -6779,6 +6780,7 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
                 new_title: "My Session!",
                 moves_cwd: false,
                 linked: false,
+                worker: true,
             },
             Case {
                 id: "quiesce-cwd-moving",
@@ -6786,6 +6788,7 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
                 new_title: "A Brand New Name",
                 moves_cwd: true,
                 linked: false,
+                worker: true,
             },
             Case {
                 id: "quiesce-linked-store",
@@ -6793,6 +6796,16 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
                 new_title: "A Brand New Name",
                 moves_cwd: true,
                 linked: true,
+                worker: true,
+            },
+            // Nothing would restart, so the next launch shows the reason instead.
+            Case {
+                id: "stopped-linked-store",
+                leaf: "old-leaf",
+                new_title: "A Brand New Name",
+                moves_cwd: true,
+                linked: true,
+                worker: false,
             },
         ];
 
@@ -6812,6 +6825,7 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
             if case.linked {
                 inst.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
                 let target = paths.path().join("a-brand-new-name");
+                let _ = std::fs::remove_file(app_dir.path().join(".claude"));
                 std::os::unix::fs::symlink(target, app_dir.path().join(".claude")).unwrap();
             }
             inst.worktree_info = Some(worktree(
@@ -6825,7 +6839,9 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
             ));
 
             let (_storage, state) = build_rename_test_state(vec![inst.clone()], vec![inst]);
-            state.acp_supervisor.test_insert_worker(case.id).await;
+            if case.worker {
+                state.acp_supervisor.test_insert_worker(case.id).await;
+            }
 
             crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
             let response = rename_session(
@@ -6842,17 +6858,15 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
             )
             .await
             .into_response();
-            if case.linked {
-                assert_eq!(response.status(), StatusCode::CONFLICT);
-                assert_eq!(
-                    response.headers()[crate::daemon::ERROR_CODE_HEADER],
-                    "sandbox_store_linked"
-                );
-            }
+            let refused = response
+                .headers()
+                .get(crate::daemon::ERROR_CODE_HEADER)
+                .is_some_and(|code| code == "sandbox_store_linked");
+            assert_eq!(refused, case.linked && case.worker, "{}", case.id);
 
             assert_eq!(
                 state.acp_supervisor.is_running(case.id).await,
-                !case.moves_cwd || case.linked,
+                case.worker && (!case.moves_cwd || case.linked),
                 "{}: worker should be {} for moves_cwd={}",
                 case.id,
                 if case.moves_cwd {

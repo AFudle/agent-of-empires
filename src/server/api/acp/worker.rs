@@ -480,7 +480,9 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
     {
         return response;
     }
-    if let Some(refused) = refuse_restart_of_linked_store(&state, &preflight_instance).await {
+    if let Some(refused) =
+        crate::server::api::refuse_restart_of_linked_store(&state, &preflight_instance).await
+    {
         return refused;
     }
 
@@ -575,7 +577,9 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
     if let Some(refused) = crate::server::api::refuse_host_launch(instance.is_sandboxed()) {
         return refused;
     }
-    if let Some(refused) = refuse_restart_of_linked_store(&state, &instance).await {
+    if let Some(refused) =
+        crate::server::api::refuse_restart_of_linked_store(&state, &instance).await
+    {
         return refused;
     }
     // Running workers are stopped only after the submission barrier is held.
@@ -935,19 +939,6 @@ fn retry_origin(instance: &crate::session::Instance) -> RetryOrigin {
     } else {
         RetryOrigin::Error
     }
-}
-
-/// With no worker to keep, the launch itself refuses and publishes the cause.
-async fn refuse_restart_of_linked_store(
-    state: &AppState,
-    instance: &crate::session::Instance,
-) -> Option<Response> {
-    if state.acp_supervisor.worker_state(&instance.id).await
-        == crate::daemon::AcpWorkerState::Absent
-    {
-        return None;
-    }
-    crate::server::api::refuse_linked_store(instance).await
 }
 
 async fn validate_restart_agent(

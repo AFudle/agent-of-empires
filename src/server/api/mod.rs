@@ -351,6 +351,20 @@ pub(crate) async fn refuse_linked_store(instance: &crate::session::Instance) -> 
     }
 }
 
+/// [`refuse_linked_store`] for a session whose worker would restart. With no worker to keep, the
+/// launch itself refuses and publishes the cause.
+pub(crate) async fn refuse_restart_of_linked_store(
+    state: &AppState,
+    instance: &crate::session::Instance,
+) -> Option<Response> {
+    if state.acp_supervisor.worker_state(&instance.id).await
+        == crate::daemon::AcpWorkerState::Absent
+    {
+        return None;
+    }
+    refuse_linked_store(instance).await
+}
+
 /// 502 for a launch whose `host_hooks.before_start` hook produced no environment. The
 /// message is the error's fixed words, never the command or its output.
 pub(crate) fn before_start_hook_failed_response(

@@ -1359,11 +1359,14 @@ fn private_folders(
     folders
 }
 
-/// What the sandbox of every stored session can mount.
+/// What the sandbox of every stored session can mount. For `own_id`, the session being started,
+/// `own` replaces the mounts of its stored row, except the folders AoE keeps for it.
 pub(crate) fn sandbox_mounts(
     app: &Path,
+    own_id: Option<&str>,
+    mut own: Vec<crate::containers::VolumeMount>,
 ) -> Result<Vec<(Option<MountOwner>, crate::containers::VolumeMount)>> {
-    use crate::session::store_links::{host_mount, planned_mounts};
+    use crate::session::store_links::{effective_mounts, planned_mounts};
     let home = dirs::home_dir().context("Could not find home directory")?;
     let mut mounts = Vec::new();
     for (path, registry) in read_registries(app)? {
@@ -1383,8 +1386,24 @@ pub(crate) fn sandbox_mounts(
         }
         let profile = layout::profile_for_registry(app, &path);
         let config = crate::session::config::profile_config::resolve_config_or_warn(&profile);
-        let extra_volumes = &config.sandbox.extra_volumes;
         for row in sandboxed {
+            let id = row_id(row);
+            let private = private_folders(row, id, &home, &config)
+                .into_iter()
+                .map(|folder| crate::containers::VolumeMount {
+                    host_path: folder.to_string_lossy().into_owned(),
+                    container_path: String::new(),
+                    read_only: false,
+                });
+            let read_only_holds = recorded_pin(row)
+                .is_none_or(|pin| pin.is_ok_and(|pin| pin.runtime.supports_read_only_volumes()));
+            if own_id == Some(id) {
+                for mount in &mut own {
+                    mount.read_only &= read_only_holds;
+                }
+                own.extend(private);
+                continue;
+            }
             let Some(project) = row.get("project_path").and_then(Value::as_str) else {
                 continue;
             };
@@ -1394,21 +1413,17 @@ pub(crate) fn sandbox_mounts(
                 .map(|value| serde_json::from_value(value.clone()))
                 .transpose()
                 .map_err(anyhow::Error::from)
-                .and_then(|workspace| planned_mounts(project, workspace.as_ref(), extra_volumes));
+                .and_then(|workspace| planned_mounts(project, workspace.as_ref(), &config.sandbox));
             // One session whose project cannot be read must not stop every other launch.
-            let mut planned = planned.unwrap_or_else(|error| {
+            let mut planned = planned.or_else(|error| {
                 tracing::warn!(target: "session.store", %error, "using a sandboxed session's project path as its only project mount");
-                extra_volumes
-                    .iter()
-                    .filter_map(|entry| container_config::parse_extra_volume(entry))
-                    .chain([crate::containers::VolumeMount {
-                        host_path: project.to_owned(),
-                        container_path: String::new(),
-                        read_only: false,
-                    }])
-                    .filter_map(host_mount)
-                    .collect()
-            });
+                let project = crate::containers::VolumeMount {
+                    host_path: project.to_owned(),
+                    container_path: String::new(),
+                    read_only: false,
+                };
+                effective_mounts(vec![project], &config.sandbox)
+            })?;
             let title = row.get("title").and_then(Value::as_str).unwrap_or(project);
             let place = if is_trashed(row) {
                 " (in the trash)"
@@ -1417,29 +1432,11 @@ pub(crate) fn sandbox_mounts(
             } else {
                 ""
             };
-            let id = row_id(row);
-            planned.extend(
-                private_folders(row, id, &home, &config)
-                    .into_iter()
-                    .map(|folder| crate::containers::VolumeMount {
-                        host_path: folder.to_string_lossy().into_owned(),
-                        container_path: String::new(),
-                        read_only: false,
-                    }),
-            );
-            if config.sandbox.mount_ssh {
-                planned.push(crate::containers::VolumeMount {
-                    host_path: home.join(".ssh").to_string_lossy().into_owned(),
-                    container_path: String::new(),
-                    read_only: true,
-                });
-            }
+            planned.extend(private);
             let owner = MountOwner {
                 name: format!("\"{title}\"{place}"),
                 trashed: is_trashed(row).then(|| row.clone()),
-                read_only_holds: recorded_pin(row).is_none_or(|pin| {
-                    pin.is_ok_and(|pin| pin.runtime.supports_read_only_volumes())
-                }),
+                read_only_holds,
             };
             mounts.extend(
                 planned
@@ -1448,7 +1445,8 @@ pub(crate) fn sandbox_mounts(
             );
         }
     }
-    Ok(mounts)
+    let own = own.into_iter().map(|mount| (None, mount));
+    Ok(own.chain(mounts).collect())
 }
 
 /// What keeps the recovery namespace from being proven private. Callers that

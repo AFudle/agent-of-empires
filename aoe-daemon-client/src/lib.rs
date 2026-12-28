@@ -334,6 +334,10 @@ fn public_creation_failure(body: &str, local_owner: bool) -> String {
             | "agent_unavailable"
             | "default_agent_unresolved"
     );
+    if !local_owner && failure.error == ApiErrorCode::SandboxStoreLinked.as_str() {
+        // The message names host paths. Without it the code has its own sentence.
+        return String::new();
+    }
     if !public && !local_owner {
         return "Session creation refused; inspect the Daemon log".to_owned();
     }

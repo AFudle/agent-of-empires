@@ -175,6 +175,10 @@ fn a_linked_store_refusal_keeps_its_reason_on_every_path() {
         let shown = daemon_status_message(code.status(), Some(code), &body);
         assert_eq!(shown, "/u/.claude is a symlink");
     }
+    let code = ApiErrorCode::SandboxStoreLinked;
+    let remote = public_creation_failure(json, false);
+    let shown = daemon_status_message(code.status(), Some(code), &remote);
+    assert!(shown.starts_with("A symlink on the way"), "{shown}");
 }
 
 #[cfg(unix)]

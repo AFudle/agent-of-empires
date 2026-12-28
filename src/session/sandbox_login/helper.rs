@@ -426,6 +426,7 @@ impl LoginHelper {
                 }
                 crate::session::store_links::ensure_safe_links(
                     std::slice::from_ref(&target.credential),
+                    None,
                     || Ok(Vec::new()),
                 )?;
                 create_private_root(&target.credential)?;

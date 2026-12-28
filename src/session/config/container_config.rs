@@ -3521,18 +3521,26 @@ pub(crate) fn planned_workspace_mounts(
     extra_volumes: &[String],
 ) -> Result<(Vec<VolumeMount>, String)> {
     let project_path = Path::new(project_path_str);
-    let (mut volumes, working_dir) = if let Some(ws_info) = workspace_info {
+    let (volumes, working_dir) = if let Some(ws_info) = workspace_info {
         compute_workspace_volume_paths(project_path, ws_info)?
     } else {
         let (volumes, path, _) = compute_volume_paths_with_resolve(project_path, project_path_str)?;
         (volumes, path)
     };
+    Ok((with_extra_volumes(volumes, extra_volumes), working_dir))
+}
+
+/// `volumes` after the `extra_volumes` that replace a mount at the same container path. The last
+/// one wins, as in the launch's own deduplication.
+pub(crate) fn with_extra_volumes(
+    mut volumes: Vec<VolumeMount>,
+    extra_volumes: &[String],
+) -> Vec<VolumeMount> {
     volumes.extend(
         extra_volumes
             .iter()
             .filter_map(|entry| parse_extra_volume(entry)),
     );
-    // Last writer wins, as in the launch's own deduplication.
     let mut seen = std::collections::HashSet::new();
     let mut planned: Vec<VolumeMount> = volumes
         .into_iter()
@@ -3540,7 +3548,16 @@ pub(crate) fn planned_workspace_mounts(
         .filter(|volume| seen.insert(volume.container_path.clone()))
         .collect();
     planned.reverse();
-    Ok((planned, working_dir))
+    planned
+}
+
+/// The mount that shares `~/.ssh` with a sandbox.
+pub(crate) fn ssh_mount(home: &Path) -> VolumeMount {
+    VolumeMount {
+        host_path: home.join(".ssh").to_string_lossy().into_owned(),
+        container_path: format!("{CONTAINER_HOME}/.ssh"),
+        read_only: true,
+    }
 }
 
 fn home_seed_mountable(
@@ -3696,15 +3713,8 @@ pub(crate) fn build_container_config(
         });
     }
 
-    if sandbox_config.mount_ssh {
-        let ssh_dir = home.join(".ssh");
-        if ssh_dir.exists() {
-            volumes.push(VolumeMount {
-                host_path: ssh_dir.to_string_lossy().to_string(),
-                container_path: format!("{}/.ssh", CONTAINER_HOME),
-                read_only: true,
-            });
-        }
+    if sandbox_config.mount_ssh && home.join(".ssh").exists() {
+        volumes.push(ssh_mount(&home));
     }
 
     // Mount GCP credentials at the well-known ADC path for Claude+Vertex.
@@ -3763,7 +3773,7 @@ pub(crate) fn build_container_config(
             crate::session::store_links::planned_mounts(
                 project_path_str,
                 workspace_info,
-                &sandbox_config.extra_volumes,
+                sandbox_config,
             )
         },
     )?;
@@ -4618,7 +4628,11 @@ mod tests {
         let project = TempDir::new().unwrap();
         let path = project.path().to_str().unwrap();
         let mounts = |extra: &[String]| {
-            crate::session::store_links::planned_mounts(path, None, extra).unwrap()
+            let sandbox = crate::session::config::SandboxConfig {
+                extra_volumes: extra.to_vec(),
+                ..Default::default()
+            };
+            crate::session::store_links::planned_mounts(path, None, &sandbox).unwrap()
         };
         let [mount] = &mounts(&[])[..] else {
             panic!("one project mount");

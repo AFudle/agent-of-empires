@@ -1279,7 +1279,7 @@ pub fn copy_fork_conversation(
     session_id: &str,
 ) -> Result<()> {
     ensure_safe_stores(child)?;
-    crate::session::store_links::ensure_safe_links(&[source_store.to_path_buf()], || {
+    crate::session::store_links::ensure_safe_links(&[source_store.to_path_buf()], None, || {
         Ok(Vec::new())
     })?;
     try_copy_fork_conversation(source_store, child, session_id).map_err(|error| {
