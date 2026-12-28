@@ -261,6 +261,10 @@ impl DockerContainer {
         self.runtime.agent_tool_matches(&self.name, identity)
     }
 
+    pub fn agent_provider(&self) -> Result<Option<Option<String>>> {
+        self.runtime.agent_provider(&self.name)
+    }
+
     pub fn carries_agent_tool_label(&self) -> Result<Option<bool>> {
         self.runtime.carries_agent_tool_label(&self.name)
     }

@@ -827,6 +827,23 @@ impl ContainerRuntime {
         )
     }
 
+    /// The provider the container was built for (`Some(None)`: no pick), or `None` when no
+    /// label says: built before it existed, or on a runtime without labels.
+    pub fn agent_provider(&self, name: &str) -> Result<Option<Option<String>>> {
+        use crate::containers::container_interface::{AGENT_PROVIDER_LABEL, NO_AGENT_PROVIDER};
+        if !self.base.supports_labels {
+            return Ok(None);
+        }
+        let label = self.inspect_container_label(name, AGENT_PROVIDER_LABEL)?;
+        Ok(label.and_then(|label| match label.as_str() {
+            NO_AGENT_PROVIDER => Some(None),
+            pick if crate::session::environment::AGENT_PROVIDERS.contains(&pick) => {
+                Some(Some(label))
+            }
+            _ => None,
+        }))
+    }
+
     pub fn carries_agent_tool_label(&self, name: &str) -> Result<Option<bool>> {
         self.label_matches(
             name,

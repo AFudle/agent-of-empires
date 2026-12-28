@@ -434,7 +434,7 @@ case "$1" in
     exec) exit 1 ;;
     run)
         shift
-        name= workdir= generation= agent= fingerprint=
+        name= workdir= generation= agent= fingerprint= provider=
         while [ "$#" -gt 0 ]; do
             case "$1" in
                 --name) name=$2; shift 2 ;;
@@ -444,6 +444,7 @@ case "$1" in
                         com.agent-of-empires.sandbox-store-generation=*) generation=${2#*=} ;;
                         com.agent-of-empires.agent-tool=*) agent=${2#*=} ;;
                         com.agent-of-empires.mount-fingerprint=*) fingerprint=${2#*=} ;;
+                        com.agent-of-empires.agent-provider=*) provider=${2#*=} ;;
                         com.agent-of-empires.workspace-root=*) wsroot=${2#*=} ;;
                     esac
                     shift 2 ;;
@@ -464,6 +465,7 @@ case "$1" in
         printf '%s' "$generation" > "$resource/generation"
         printf '%s' "$agent" > "$resource/agent"
         printf '%s' "$fingerprint" > "$resource/fingerprint"
+        printf '%s' "$provider" > "$resource/provider"
         if [ -n "${wsroot+x}" ]; then printf '%s' "$wsroot" > "$resource/root"; fi
         if [ -e "$root/deny-run" ]; then
             # A failed start leaves the created container under its name.
@@ -495,6 +497,7 @@ case "$1" in
                 *sandbox-store-generation*) cat "$resource/generation" ;;
                 *agent-tool*) cat "$resource/agent" ;;
                 *mount-fingerprint*) cat "$resource/fingerprint" ;;
+                *agent-provider*) cat "$resource/provider" 2>/dev/null || true ;;
                 *shared-credential-mounts*) cat "$resource/shared" 2>/dev/null || true ;;
                 '{{json .Config.Labels}}')
                     if [ -e "$resource/root" ]; then
@@ -837,6 +840,65 @@ mod tests {
         assert!(!old.exists());
         assert!(runtime.path().join("resources/built-original").exists());
         assert_eq!(stored_provider().as_deref(), Some("vertex"));
+    }
+
+    /// The row still names the old provider when recording the rebuild failed.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    #[serial_test::serial(hook_base)]
+    async fn a_container_of_another_provider_is_replaced_when_its_rebuild_was_not_recorded() {
+        for view in [
+            crate::session::View::Structured,
+            crate::session::View::Terminal,
+        ] {
+            let _app = crate::session::test_support::isolate_app_dir();
+            crate::session::config::update_config(|config| {
+                config.sandbox.container_runtime = crate::session::ContainerRuntimeName::Docker;
+            })
+            .unwrap();
+            let (runtime, _path) = construction_runtime();
+            let project = runtime.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            let mut instance = construction_instance(&project);
+            instance.view = view;
+            let _hooks = ConstructionHookCleanup(instance.id.clone());
+            let start = |instance: Instance, id: &'static str| {
+                std::fs::write(runtime.path().join("next-id"), id).unwrap();
+                tokio::task::spawn_blocking(move || {
+                    let mut instance = instance;
+                    let store = crate::session::Storage::open_unwatched("default").unwrap();
+                    instance
+                        .ensure_container_reporting(
+                            &store,
+                            &CancellationToken::new(),
+                            None,
+                            Instance::mint_before_start_env,
+                            None,
+                        )
+                        .map(|(_, created)| created)
+                        .unwrap()
+                })
+            };
+            let seed = |instance: &Instance| {
+                crate::server::test_support::seed_instances_on_disk_for_test(
+                    "default",
+                    vec![instance.clone()],
+                );
+            };
+            let mut switched = instance.clone();
+            switched.agent_provider = Some("vertex".into());
+            seed(&switched);
+            assert!(start(switched.clone(), "vertex").await.unwrap());
+            let built = runtime.path().join("resources/vertex");
+            std::fs::write(built.join("running"), "false").unwrap();
+            assert!(!start(switched, "unused").await.unwrap(), "{view:?}");
+
+            std::fs::write(built.join("running"), "false").unwrap();
+            seed(&instance);
+            assert!(start(instance, "switched-back").await.unwrap(), "{view:?}");
+            assert!(!built.exists(), "{view:?}");
+        }
     }
 
     #[cfg(unix)]

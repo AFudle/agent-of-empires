@@ -592,7 +592,8 @@ impl RuntimeBase {
         };
         if self.supports_labels {
             use crate::containers::container_interface::{
-                AGENT_TOOL_LABEL, SHARED_CREDENTIAL_MOUNTS_LABEL, WORKSPACE_ROOT_LABEL,
+                AGENT_PROVIDER_LABEL, AGENT_TOOL_LABEL, NO_AGENT_PROVIDER,
+                SHARED_CREDENTIAL_MOUNTS_LABEL, WORKSPACE_ROOT_LABEL,
             };
             push(
                 "--label",
@@ -620,6 +621,14 @@ impl RuntimeBase {
                     format!("{AGENT_TOOL_LABEL}={}", config.agent_tool),
                 );
             }
+            let provider = config.agent_provider.as_deref();
+            push(
+                "--label",
+                format!(
+                    "{AGENT_PROVIDER_LABEL}={}",
+                    provider.unwrap_or(NO_AGENT_PROVIDER)
+                ),
+            );
             if let Some(root) = config.workspace_root_identity {
                 push(
                     "--label",
@@ -1887,7 +1896,7 @@ mod tests {
             labels.retain(|label| *label != cgroup_label);
             assert_eq!(labels[0], "com.agent-of-empires.sandbox-store-generation=2");
             assert!(labels[1].starts_with("com.agent-of-empires.mount-fingerprint="));
-            assert_eq!(labels.len(), 2);
+            assert_eq!(labels[2..], ["com.agent-of-empires.agent-provider=none"]);
             let shared_args = create_args(base, shared());
             let mut labels = values_of(&shared_args, "--label");
             labels.retain(|label| *label != cgroup_label);
@@ -1896,6 +1905,7 @@ mod tests {
                 [
                     "com.agent-of-empires.shared-credential-mounts=/root/.claude/.credentials.json",
                     "com.agent-of-empires.agent-tool=claude",
+                    "com.agent-of-empires.agent-provider=none",
                 ]
             );
         }

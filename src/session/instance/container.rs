@@ -497,6 +497,9 @@ impl Instance {
             let id = container.id()?;
             // The container's own record, read by the ID stored beside it.
             sandbox.workspace_root_identity = container.workspace_root_identity(&id)?;
+            if let Some(provider) = container.agent_provider()? {
+                sandbox.provider = provider;
+            }
             sandbox.container_id = Some(id);
         }
         Ok(())
@@ -593,8 +596,8 @@ impl Instance {
         )
     }
 
-    /// [`Self::ensure_container_with_hook_in`] for a launch of the agent: a Structured one also
-    /// replaces a container built for another provider. Tells `progress` about an image build.
+    /// [`Self::ensure_container_with_hook_in`] for a launch of the agent, which also replaces a
+    /// container built for another provider. Tells `progress` about an image build.
     pub fn ensure_container_reporting(
         &mut self,
         store: &dyn SessionStore,
@@ -610,7 +613,7 @@ impl Instance {
             launch_generation,
             run_hook,
             guard,
-            guard || self.terminal_destination_preflight,
+            true,
             progress,
         )
     }
@@ -708,10 +711,22 @@ impl Instance {
         // still permits reuse, never removal.
         if container.exists()? {
             let reloaded = self.try_reconcile_from_store(store);
-            let other_provider = for_provider && self.sandbox_provider_changed();
-            if other_provider
-                || container.agent_tool_matches(&self.container_agent_identity()?)? == Some(false)
-            {
+            // The container's own label decides: the row may miss a rebuild that was not recorded.
+            let labelled = container.agent_provider()?;
+            let other_provider = if acp_workspace_guard || self.terminal_destination_preflight {
+                match &labelled {
+                    Some(provider) => *provider != self.agent_provider,
+                    None => self.sandbox_provider_changed(),
+                }
+            } else {
+                // A pane may run in a Terminal session's container, so only a stopped one goes.
+                for_provider
+                    && labelled.is_some_and(|provider| provider != self.agent_provider)
+                    && !container.is_running()?
+            };
+            let other_tool =
+                container.agent_tool_matches(&self.container_agent_identity()?)? == Some(false);
+            if other_provider || other_tool {
                 reloaded.context(
                     "cannot confirm the session's tool before removing its sandbox container",
                 )?;
@@ -731,7 +746,9 @@ impl Instance {
                 if acp_workspace_guard {
                     self.ensure_planned_mount_is_project(&launch_config)?;
                 }
-                replaced = Some((container.id()?, true));
+                let may_run =
+                    other_tool || acp_workspace_guard || self.terminal_destination_preflight;
+                replaced = Some((container.id()?, may_run));
             } else if let Err(error) = reloaded {
                 tracing::warn!(
                     target: "session.store",
@@ -993,7 +1010,7 @@ impl Instance {
             &self.id,
         );
         // Stored with the new container, so until then a later start replaces the old one.
-        if let Some(sandbox) = self.sandbox_info.as_mut().filter(|_| for_provider) {
+        if let Some(sandbox) = self.sandbox_info.as_mut() {
             sandbox.provider = self.agent_provider.clone();
         }
         let mut config = self.build_container_config(&launch_config)?;
@@ -1023,8 +1040,14 @@ impl Instance {
             None => Ok(()),
         };
         let created = set_aside.and_then(|()| container.create(&config));
-        // After a timed-out create the new container may still come up: the next start settles.
-        if replaced.is_some() && !matches!(created, Ok((_, false))) {
+        // After a timed-out create the new container may still come up: the next start settles,
+        // and until then nothing may be recorded for a container that could be removed.
+        if replaced.is_some() && matches!(created, Ok((_, false))) && !container.is_running()? {
+            anyhow::bail!(
+                "The new sandbox took too long to start, so the start was stopped. Start the Session again."
+            );
+        }
+        if replaced.is_some() {
             if let Err(error) = container.settle_replaced() {
                 tracing::warn!(
                     target: "containers.runtime",
@@ -1133,7 +1156,7 @@ impl Instance {
         }
     }
 
-    /// Whether the session's provider is not the one its container was built for.
+    /// Whether the session's provider is not the one its container is recorded as built for.
     pub fn sandbox_provider_changed(&self) -> bool {
         self.sandbox_info
             .as_ref()
