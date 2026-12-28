@@ -557,19 +557,24 @@ async fn listen_to_acp_events(
         // Retain advertised options for settings without a live session.
         if let crate::acp::state::Event::ConfigOptionsUpdated { options } = frame.event.as_ref() {
             if !options.is_empty() {
-                let agent = state
-                    .instances
-                    .read()
-                    .await
-                    .iter()
-                    .find(|i| i.id == frame.session_id)
-                    .map(|i| {
-                        i.agent_name
-                            .as_deref()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(i.tool.as_str())
-                            .to_string()
-                    });
+                // The worker that advertised them may run another Agent than the row names.
+                let worker = state.acp_supervisor.pinned(&frame.session_id).await;
+                let agent = match worker {
+                    Some(pin) => Some(pin.agent),
+                    None => state
+                        .instances
+                        .read()
+                        .await
+                        .iter()
+                        .find(|i| i.id == frame.session_id)
+                        .map(|i| {
+                            i.agent_name
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(i.tool.as_str())
+                                .to_string()
+                        }),
+                };
                 if let Some(agent) = agent {
                     let options = options.clone();
                     let now = crate::time::Timestamp::now().to_rfc3339();
