@@ -177,25 +177,29 @@ fn is_within(path: &Path, folder: &Path) -> bool {
         })
 }
 
-/// Whether the filesystem finds `dir`, or the nearest folder above it with a letter in its name,
-/// under the other case.
+/// Whether `dir` finds its entries under the other case. Asked of `dir` itself, because a mount or
+/// a single folder can have its own rule. Without an entry to try, the answer is yes.
 fn ignores_case(dir: &Path) -> bool {
-    dir.ancestors()
-        .find_map(|dir| {
-            let name = dir.file_name()?.to_str()?;
+    // Not followed: a symlink that differs only in case is another file.
+    let id = |path: &Path| {
+        let found = std::fs::symlink_metadata(path).ok()?;
+        Some((found.dev(), found.ino()))
+    };
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
             let upper = name.to_ascii_uppercase();
             let other = if upper == name {
                 name.to_ascii_lowercase()
             } else {
                 upper
             };
-            (other != name).then(|| {
-                // Not followed: a symlink that differs only in case is another file.
-                std::fs::symlink_metadata(dir.with_file_name(other))
-                    .is_ok_and(|m| Some((m.dev(), m.ino())) == identity(dir))
-            })
+            (other != name).then(|| id(&dir.join(other)) == id(&entry.path()))
         })
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 /// Refuses a symlink on the way to `paths` that is in, or leads to, a folder mounted writable in
@@ -355,10 +359,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("probe")).unwrap();
         let ignores_case = root.path().join("PROBE").exists();
-        let _ = std::os::unix::fs::symlink("probe", root.path().join("PROBE"));
         let folder = root.path().join("probe/store");
         assert!(is_within(&root.path().join("probe/store/claude"), &folder));
         let other = root.path().join("probe/STORE/claude");
+        assert!(is_within(&other, &folder), "an empty folder does not tell");
+        std::fs::write(root.path().join("probe/entry"), "").unwrap();
+        let _ = std::os::unix::fs::symlink("entry", root.path().join("probe/ENTRY"));
         assert_eq!(is_within(&other, &folder), ignores_case);
         assert!(!is_within(&root.path().join("probe/stores"), &folder));
     }
