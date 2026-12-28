@@ -4248,18 +4248,6 @@ pub(crate) fn build_container_config(
         }
     }
     deduped.reverse();
-    // Under a mount, making the link would replace the user's own file on the host.
-    home_links.retain(|link: &ContainerLink| {
-        let covering = deduped
-            .iter()
-            .find(|volume| Path::new(&link.path).starts_with(&volume.container_path));
-        if let Some(volume) = covering {
-            tracing::warn!(target: "session.profile", path = %link.path, mount = %volume.container_path,
-                host = %volume.host_path,
-                "a mount covers this home file, so the agent uses the mount's file instead of the one AoE maintains");
-        }
-        covering.is_none()
-    });
     if file_mount_drops_directory {
         for (directory, file) in dropped_directory_mounts(&deduped) {
             tracing::warn!(target: "session.profile", host = %directory.host_path,
@@ -7581,26 +7569,6 @@ sandbox = "SANDBOX"
                     );
                 }
             }
-        }
-
-        // A link under the user's own mount would replace a file of theirs on the host.
-        for (container_path, linked) in [("/root/", false), ("/", false), ("/rootx", true)] {
-            crate::session::config::update_config(|config| {
-                config.sandbox.extra_volumes =
-                    vec![format!("{}:{container_path}", project.path().display())];
-            })
-            .unwrap();
-            let config = build_container_config(
-                project.path().to_str().unwrap(),
-                &sandbox_info,
-                ContainerAgentSelection::new("claude", None),
-                SandboxYolo::default(),
-                "home-link-under-extra-volume",
-                None,
-                "",
-            )
-            .unwrap();
-            assert_eq!(!config.home_links.is_empty(), linked, "{container_path}");
         }
     }
 

@@ -381,7 +381,18 @@ case "$1" in
   delete) rm -f inspect ;;
   stop) sed 's/"running"/"stopped"/' inspect > next && mv next inspect ;;
   start) sed 's/"stopped"/"running"/' inspect > next && mv next inspect ;;
-  run) echo new-container ;;
+  run)
+    mounts= labels=
+    while [ $# -gt 0 ]; do
+      case "$1 $2" in
+        -v\ *:*) mounts="$mounts,{\"type\":{\"virtiofs\":{}},\"source\":\"${2%%:*}\",\"destination\":\"${2#*:}\",\"options\":[]}" ;;
+        --label\ *) labels="$labels,\"${2%%=*}\":\"${2#*=}\"" ;;
+      esac
+      shift
+    done
+    printf '[{"id":"new-container","status":"running","configuration":{"mounts":[%s],"labels":{%s}}}]' \
+      "${mounts#,}" "${labels#,}" > inspect
+    echo new-container ;;
   exec)
     case "$*" in
       *mountinfo*) echo checked ;;
@@ -442,6 +453,11 @@ esac
 
     pub fn forget_calls(&self) {
         let _ = std::fs::remove_file(self.root.join("calls"));
+    }
+
+    /// Takes the container away.
+    pub fn remove(&self) {
+        let _ = std::fs::remove_file(self.root.join("inspect"));
     }
 }
 

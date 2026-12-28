@@ -98,7 +98,8 @@ fn home_link_script(created: bool) -> String {
 
 /// Make `config.home_links` in the container. A new container's image may ship the file, so
 /// its links replace whatever is there; a reused one keeps what it has, be it a mount or a
-/// file the agent put in the link's place.
+/// file the agent put in the link's place. None is made under a mount the container really has,
+/// whatever `config` says: there it would replace the user's own file on the host.
 fn link_home_files(
     container: &containers::DockerContainer,
     config: &crate::containers::ContainerConfig,
@@ -107,11 +108,25 @@ fn link_home_files(
     if config.home_links.is_empty() {
         return Ok(());
     }
-    let paths: Vec<_> = config
-        .home_links
-        .iter()
-        .flat_map(|link| [link.target.as_str(), link.path.as_str()])
-        .collect();
+    let mounts = container
+        .inspect()?
+        .context("the container runtime did not report the mounts")?
+        .bind_mounts;
+    let mut paths = Vec::new();
+    for link in &config.home_links {
+        match mounts
+            .iter()
+            .find(|mount| Path::new(&link.path).starts_with(&mount.container_path))
+        {
+            Some(mount) => tracing::warn!(target: "containers.runtime", name = %container.name,
+                path = %link.path, mount = %mount.container_path, host = %mount.host_path,
+                "a mount covers this home file, so the agent uses the mount's file instead of the one AoE maintains"),
+            None => paths.extend([link.target.as_str(), link.path.as_str()]),
+        }
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
     let output = run_container_script(container, &home_link_script(created), &paths)?;
     anyhow::ensure!(
         output.status.success(),
@@ -3304,6 +3319,52 @@ mod tests {
                 .unwrap();
             assert!(status.success());
             assert_eq!(path.is_symlink(), created);
+        }
+    }
+
+    /// A link under a mount would replace the user's file on the host. The container's own mounts
+    /// decide: the setting may be gone, and a run argument never was one.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_home_link_is_never_made_under_a_mount_the_container_has() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::session::test_support::isolate_app_dir_at(temp.path());
+        let runtime = crate::session::test_support::FakeAppleContainer::new(temp.path());
+        write_shared_credential(temp.path(), &usable_credential());
+        let bind = format!("{}:/root", temp.path().join("users-home").display());
+        let links = || {
+            let calls = runtime.calls("exec");
+            calls.iter().filter(|call| call.contains("ln -sfn")).count()
+        };
+        // (volumes, run arguments, links made for a new and for a reused container)
+        for (volumes, run_args, expected) in [
+            (vec![], vec![], [1, 1]),
+            (vec![bind.clone()], vec![], [0, 0]),
+            (vec![], vec!["-v".to_owned(), bind.clone()], [0, 0]),
+        ] {
+            let case = format!("{volumes:?} {run_args:?}");
+            let configure = |volumes: Vec<String>, run_args: Vec<String>| {
+                crate::session::config::update_config(|config| {
+                    config.sandbox.extra_volumes = volumes;
+                    config.sandbox.extra_run_args = run_args;
+                })
+                .unwrap();
+            };
+            configure(volumes, run_args);
+            let mut inst = sandboxed_instance("claude");
+            inst.project_path = crate::session::test_support::project_dir(temp.path());
+            inst.sandbox_store_generation = container_config::CURRENT_SANDBOX_STORE_GENERATION;
+            super::test_helpers::admit_sandbox_fixture(&inst);
+            let mut made = [0; 2];
+            for made in &mut made {
+                runtime.forget_calls();
+                inst.get_container_for_instance().expect(&case);
+                *made = links();
+                configure(vec![], vec![]);
+            }
+            assert_eq!(made, expected, "{case}");
+            runtime.remove();
         }
     }
 
