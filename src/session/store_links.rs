@@ -1,5 +1,6 @@
 //! Follows the symlinks on the way to a sandbox store, and refuses one a sandbox can redirect.
 
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -154,8 +155,9 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
-/// Whether `path` is `folder` or below it. Compares the identity of folders that exist and, on a
-/// filesystem that ignores case, the names of those that do not, because both have many spellings.
+/// Whether `path` is, or may be, `folder` or below it. Folders that exist are compared by identity
+/// and the others by name. Only the filesystem knows which names beyond ASCII are the same, so any
+/// two may be.
 fn is_within(path: &Path, folder: &Path) -> bool {
     if path.starts_with(folder) {
         return true;
@@ -167,13 +169,24 @@ fn is_within(path: &Path, folder: &Path) -> bool {
         return false;
     };
     let missing = folder.strip_prefix(base).unwrap_or(folder);
-    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let may_be_same = |a: &OsStr, b: &OsStr| {
+        a == b
+            || !(a.is_ascii() && b.is_ascii())
+            || (a.eq_ignore_ascii_case(b) && ignores_case(base))
+    };
     path.ancestors()
         .filter(|dir| identity(dir) == Some(base_id))
-        .filter_map(|dir| path.strip_prefix(dir).ok())
-        .any(|rest| {
-            rest.starts_with(missing)
-                || (lower(rest).starts_with(lower(missing)) && ignores_case(base))
+        .filter_map(|dir| Some((dir, path.strip_prefix(dir).ok()?)))
+        .any(|(dir, rest)| {
+            let mut names = rest.iter().peekable();
+            // A folder that exists is not one that is missing, whatever its name.
+            let exists = |name: &&OsStr| identity(&dir.join(name)).is_some();
+            if folder != base && names.peek().is_some_and(exists) {
+                return false;
+            }
+            missing
+                .iter()
+                .all(|name| names.next().is_some_and(|other| may_be_same(name, other)))
         })
 }
 
@@ -367,5 +380,10 @@ mod tests {
         let _ = std::os::unix::fs::symlink("entry", root.path().join("probe/ENTRY"));
         assert_eq!(is_within(&other, &folder), ignores_case);
         assert!(!is_within(&root.path().join("probe/stores"), &folder));
+        // Names beyond ASCII may be the same, unless one folder exists.
+        let accented = root.path().join("probe/\u{3a3}/claude");
+        assert!(is_within(&accented, &root.path().join("probe/\u{3c2}")));
+        std::fs::create_dir_all(&accented).unwrap();
+        assert!(!is_within(&accented, &folder));
     }
 }
