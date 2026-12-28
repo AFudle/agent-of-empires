@@ -319,35 +319,38 @@ async fn resolve_key(
         return Err(project_required(&server));
     }
     let explicit_profile = profile.is_some();
-    let (agent, profile, project_path, cwd, call) = state
-        .blocking_on_served_profile(move |served| {
-            let profile = non_empty(profile.unwrap_or_else(|| served.to_string()));
-            if let Some(name) = profile.as_deref().filter(|_| explicit_profile) {
-                require_listed_profile(name)?;
-            }
-            let project_path = project
-                .map(|path| registered_project(profile.as_deref(), &path))
-                .transpose()?
-                .map(|project| std::path::PathBuf::from(project.path));
-            let cwd = match &project_path {
-                Some(path) => path.clone(),
-                None => crate::session::get_app_dir().map_err(|_| internal_error())?,
-            };
-            let agent = resolve_agent(profile.as_deref().unwrap_or_default(), agent);
-            let call = native_data::surface_mcp_call(&agent, profile.as_deref(), Some(&cwd));
-            Ok((agent, profile, project_path, cwd, call))
-        })
-        .await
-        .map_err(|_| internal_error())??;
-    let provider = native_data::read_mcp(call).await;
+    let profile = non_empty(profile.unwrap_or_else(|| state.served_profile().to_string()));
+    // A profile renamed during the call must not resolve to a same-named global server.
+    let require_profile = move |name: Option<&str>, served: &str| match name {
+        Some(name) if explicit_profile => require_listed_profile(name),
+        Some(name) if name != served => Err(profile_not_found(name)),
+        _ => Ok(()),
+    };
+    let ((agent, project_path, cwd), provider) = native_data::read_mcp_settled(|| async {
+        let (profile, project, agent) = (profile.clone(), project.clone(), agent.clone());
+        state
+            .blocking_on_served_profile(move |served| {
+                let profile = profile.as_deref();
+                require_profile(profile, served)?;
+                let project_path = project
+                    .map(|path| registered_project(profile, &path))
+                    .transpose()?
+                    .map(|project| std::path::PathBuf::from(project.path));
+                let cwd = match &project_path {
+                    Some(path) => path.clone(),
+                    None => crate::session::get_app_dir().map_err(|_| internal_error())?,
+                };
+                let agent = resolve_agent(profile.unwrap_or_default(), agent);
+                let call = native_data::surface_mcp_call(&agent, profile, Some(&cwd));
+                Ok(((agent, project_path, cwd), call))
+            })
+            .await
+            .unwrap_or_else(|_| Err(internal_error()))
+    })
+    .await?;
     state
         .blocking_on_served_profile(move |served| {
-            // A profile renamed during the call must not resolve to a same-named global server.
-            match profile.as_deref() {
-                Some(name) if explicit_profile => require_listed_profile(name)?,
-                Some(name) if name != served => return Err(profile_not_found(name)),
-                _ => {}
-            }
+            require_profile(profile.as_deref(), served)?;
             let provider = provider.if_current(&agent, profile.as_deref(), Some(&cwd));
             let toggles = mcp_toggle::load_toggle_layers(
                 &McpToggles::new(),

@@ -280,6 +280,30 @@ impl ProviderRead {
     }
 }
 
+/// How often a plugin is asked while the settings that choose it keep changing.
+pub const ASKS: usize = 3;
+
+/// [`read_mcp`] of the call `ask` resolves, asked again when `ask` resolves another one by the
+/// time the plugin answered. Also returns what `ask` last resolved with the call.
+pub async fn read_mcp_settled<T, E, F>(ask: impl Fn() -> F) -> Result<(T, ProviderRead), E>
+where
+    F: std::future::Future<Output = Result<(T, Option<Result<NativeCall>>), E>>,
+{
+    let (mut target, mut call) = ask().await?;
+    for _ in 1..ASKS {
+        if !matches!(call, Some(Ok(_))) {
+            break;
+        }
+        let read = read_mcp(call).await;
+        (target, call) = ask().await?;
+        match &call {
+            Some(Ok(now)) if read.asked != Some(now.question()) => {}
+            _ => return Ok((target, read)),
+        }
+    }
+    Ok((target, read_mcp(call).await))
+}
+
 /// Asks the plugin from inside the daemon.
 pub async fn read_mcp(call: Option<Result<NativeCall>>) -> ProviderRead {
     match call {
@@ -558,6 +582,25 @@ mod tests {
         let stale = read.if_current("claude", None, None);
         assert!(stale.unwrap().err().unwrap().is::<SettingsChanged>());
         drop(moved);
+
+        // Asked again when the store moves during the call, so the answer is for the new one.
+        provider.params.lock().unwrap().clear();
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let settled = read_mcp_settled(|| {
+            let moved = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0;
+            let store = home.path().join(if moved { "new" } else { "old" });
+            let env = [("CLAUDE_CONFIG_DIR".to_string(), store.display().to_string())];
+            let input = NativeInput {
+                session_env: &env,
+                ..Default::default()
+            };
+            std::future::ready(anyhow::Ok(((), mcp_call("claude", None, None, &input))))
+        });
+        let read = settled.await.unwrap().1;
+        let params = std::mem::take(&mut *provider.params.lock().unwrap());
+        assert_eq!(params.len(), 2);
+        assert_eq!(read.asked.unwrap().1, params[1]);
+        assert_ne!(params[0], params[1]);
 
         let read = ask().await;
         drop(registry);

@@ -67,22 +67,24 @@ pub async fn get_mcp_servers(
     }
     let refresh = query.refresh.unwrap_or(false);
     let only = query.only.clone();
-    let requested = query.profile.clone();
-    let call = state
-        .blocking_on_served_profile(move |served| {
-            let profile = requested.as_deref().unwrap_or(served);
-            if requested.is_some() {
-                require_listed_profile(profile)?;
-            }
-            Ok(native_call(resolve_agent(profile, query.agent), profile))
-        })
-        .await;
-    let (agent, call) = match call {
-        Ok(Ok(target)) => target,
-        Ok(Err(refused)) => return refused,
-        Err(_) => return resolve_failed(),
+    let asked = native_data::read_mcp_settled(|| async {
+        let (requested, agent) = (query.profile.clone(), query.agent.clone());
+        state
+            .blocking_on_served_profile(move |served| {
+                let profile = requested.as_deref().unwrap_or(served);
+                if requested.is_some() {
+                    require_listed_profile(profile)?;
+                }
+                Ok(native_call(resolve_agent(profile, agent), profile))
+            })
+            .await
+            .unwrap_or_else(|_| Err(resolve_failed()))
+    })
+    .await;
+    let (agent, provider) = match asked {
+        Ok(asked) => asked,
+        Err(refused) => return refused,
     };
-    let provider = native_data::read_mcp(call).await;
     let result = state.blocking_on_served_profile(move |served| {
         let profile = query.profile.as_deref().unwrap_or(served);
         if query.profile.is_some() {
@@ -207,12 +209,14 @@ pub async fn resolve_mcp_conflict(
     };
 
     let (agent, winner_label, server) = (body.agent.clone(), body.winner.clone(), name.clone());
-    let native_agent = body.agent.clone();
-    let call = state
-        .blocking_on_served_profile(move |profile| native_call(native_agent, profile).1)
-        .await
-        .unwrap_or_else(|e| Some(Err(e.into())));
-    let provider = native_data::read_mcp(call).await;
+    let asked = native_data::read_mcp_settled(|| {
+        let agent = body.agent.clone();
+        state.blocking_on_served_profile(move |profile| native_call(agent, profile))
+    })
+    .await;
+    let Ok((_, provider)) = asked else {
+        return internal_error();
+    };
     let result = state
         .blocking_on_served_profile(move |profile| {
             // Re-resolve the current conflicts and find the one for `name`; the
@@ -381,11 +385,13 @@ async fn run_write<R: Send + 'static>(
         Err(e @ McpWriteError::NotFound(_)) => e,
         result => return result,
     };
-    let (agent, call) = state
-        .blocking_on_served_profile(|profile| native_call(resolve_agent(profile, None), profile))
-        .await
-        .map_err(io)?;
-    let provider = native_data::read_mcp(call).await;
+    let (agent, provider) = native_data::read_mcp_settled(|| {
+        state.blocking_on_served_profile(|profile| {
+            native_call(resolve_agent(profile, None), profile)
+        })
+    })
+    .await
+    .map_err(io)?;
     Err(state
         .blocking_on_served_profile(move |profile| {
             let profile = (!profile.is_empty()).then_some(profile);

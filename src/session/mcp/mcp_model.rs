@@ -473,24 +473,27 @@ async fn provided_rows(
     scope: ToggleScope,
     listings: Vec<PluginListing>,
 ) -> Result<Vec<ToggleRow>, tokio::task::JoinError> {
-    let (scope, switched_off, call) = tokio::task::spawn_blocking(move || {
-        let switched_off = !scope
-            .toggles
-            .enabled(crate::plugin::mcp_serve::AOE_SERVER_KEY)
-            || !resolve_disabled(scope.profile.as_deref(), &scope.toggles).is_empty();
-        let call = switched_off
-            .then(|| {
-                crate::plugin::native_data::surface_mcp_call(
-                    &scope.agent,
-                    scope.profile.as_deref(),
-                    scope.native_cwd(),
-                )
-            })
-            .flatten();
-        (scope, switched_off, call)
+    let scope = std::sync::Arc::new(scope);
+    let (switched_off, provider) = crate::plugin::native_data::read_mcp_settled(|| {
+        let scope = scope.clone();
+        tokio::task::spawn_blocking(move || {
+            let switched_off = !scope
+                .toggles
+                .enabled(crate::plugin::mcp_serve::AOE_SERVER_KEY)
+                || !resolve_disabled(scope.profile.as_deref(), &scope.toggles).is_empty();
+            let call = switched_off
+                .then(|| {
+                    crate::plugin::native_data::surface_mcp_call(
+                        &scope.agent,
+                        scope.profile.as_deref(),
+                        scope.native_cwd(),
+                    )
+                })
+                .flatten();
+            (switched_off, call)
+        })
     })
     .await?;
-    let provider = crate::plugin::native_data::read_mcp(call).await;
     tokio::task::spawn_blocking(move || {
         let provider = switched_off
             .then(|| {
