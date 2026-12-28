@@ -8,6 +8,10 @@ use serde_json::Value;
 use crate::plugin::host::PluginHost;
 use crate::plugin::worker_requests::{CallTicket, WorkerInput, WorkerRef, WorkerRequestError};
 
+/// How long a call waits for a worker that is not running yet, so a plugin whose worker is gone
+/// fails fast instead of holding the call for its whole timeout.
+pub const START_WAIT: Duration = Duration::from_secs(5);
+
 pub trait WorkerCall: Send + Sync {
     fn call<'a>(
         &'a self,

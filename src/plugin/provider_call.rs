@@ -6,7 +6,8 @@ use aoe_plugin_api::{PluginManifest, PROVIDER_CALL_METHOD_PREFIX};
 use serde_json::Value;
 
 use crate::daemon::ApiErrorCode;
-use crate::plugin::worker_call::WorkerCall;
+use crate::plugin::native_data;
+use crate::plugin::worker_call::{WorkerCall, START_WAIT};
 use crate::plugin::worker_requests::{WorkerRef, WorkerRequestError};
 
 #[derive(Debug)]
@@ -88,15 +89,22 @@ pub async fn call(
         return Err(ProviderCallError::RequestTooLarge);
     }
     let method = format!("{PROVIDER_CALL_METHOD_PREFIX}{name}");
+    let timeout = Duration::from_millis(decl.timeout_ms);
+    // Session starts and lists wait for these.
+    let native = [native_data::LIST_MCP, native_data::LIST_SESSIONS].contains(&name);
+    let start_wait = if native { START_WAIT } else { timeout };
+    let ticket = caller.new_ticket();
     let reply = caller
-        .call(
+        .call_as(
+            &ticket,
             WorkerRef {
                 plugin_id,
                 manifest_hash,
             },
             &method,
             params,
-            Duration::from_millis(decl.timeout_ms),
+            start_wait,
+            timeout,
         )
         .await
         .map_err(ProviderCallError::Worker)?;
@@ -123,6 +131,7 @@ mod tests {
     struct Fake {
         reply: Mutex<Option<Reply>>,
         calls: Mutex<Vec<(String, String, String, Value, Duration)>>,
+        start_wait: Mutex<Option<Duration>>,
     }
 
     impl Fake {
@@ -130,6 +139,7 @@ mod tests {
             Self {
                 reply: Mutex::new(Some(reply)),
                 calls: Mutex::default(),
+                start_wait: Mutex::default(),
             }
         }
     }
@@ -137,11 +147,28 @@ mod tests {
     impl WorkerCall for Fake {
         fn call<'a>(
             &'a self,
+            _: WorkerRef<'a>,
+            _: &'a str,
+            _: Value,
+            _: Duration,
+        ) -> BoxFuture<'a, Reply> {
+            unreachable!()
+        }
+
+        fn new_ticket(&self) -> CallTicket {
+            CallTicket::new("h-1".into())
+        }
+
+        fn call_as<'a>(
+            &'a self,
+            _: &'a CallTicket,
             worker: WorkerRef<'a>,
             method: &'a str,
             params: Value,
+            start_wait: Duration,
             timeout: Duration,
         ) -> BoxFuture<'a, Reply> {
+            *self.start_wait.lock().unwrap() = Some(start_wait);
             self.calls.lock().unwrap().push((
                 worker.plugin_id.into(),
                 worker.manifest_hash.into(),
@@ -151,22 +178,6 @@ mod tests {
             ));
             let reply = self.reply.lock().unwrap().take().expect("one call");
             Box::pin(async move { reply })
-        }
-
-        fn new_ticket(&self) -> CallTicket {
-            unreachable!()
-        }
-
-        fn call_as<'a>(
-            &'a self,
-            _: &'a CallTicket,
-            _: WorkerRef<'a>,
-            _: &'a str,
-            _: Value,
-            _: Duration,
-            _: Duration,
-        ) -> BoxFuture<'a, Reply> {
-            unreachable!()
         }
 
         fn notify_sent<'a>(
@@ -196,7 +207,8 @@ mod tests {
             "id = \"acme.p\"\nname = \"P\"\nversion = \"1.0.0\"\napi_version = 30\n\
              capabilities = [\"runtime.worker\"]\n\n\
              [runtime]\nkind = \"command\"\ncommand = [\"bin/w\"]\n\n\
-             [[provider_calls]]\nname = \"status\"\ntimeout_ms = 1234\nmax_bytes = 16\n",
+             [[provider_calls]]\nname = \"status\"\ntimeout_ms = 1234\nmax_bytes = 16\n\
+             [[provider_calls]]\nname = \"mcp.list_native\"\ntimeout_ms = 60000\n",
         )
         .unwrap()
     }
@@ -234,6 +246,18 @@ mod tests {
                 Duration::from_millis(1234)
             )]
         );
+    }
+
+    #[tokio::test]
+    async fn a_native_list_does_not_wait_its_whole_timeout_for_a_missing_worker() {
+        for (name, start_wait) in [
+            ("status", Duration::from_millis(1234)),
+            (native_data::LIST_MCP, START_WAIT),
+        ] {
+            let fake = Fake::replying(Ok(json!({})));
+            run(&fake, true, name, json!({})).await.unwrap();
+            assert_eq!(*fake.start_wait.lock().unwrap(), Some(start_wait), "{name}");
+        }
     }
 
     #[tokio::test]
