@@ -305,6 +305,7 @@ pub(super) fn test_sandbox(name: &str, workdir: Option<&str>) -> SandboxInfo {
         before_start_hook_env: Vec::new(),
         container_workdir: workdir.map(str::to_string),
         workspace_root_identity: None,
+        container_runtime: None,
     }
 }
 
@@ -317,7 +318,7 @@ pub(super) fn tool_instance(tool: &str, path: &str) -> Instance {
 /// Mirror launch admission for hand-built sandbox fixtures without holding the
 /// transition lock across the behavior under test.
 #[cfg(test)]
-pub(super) fn admit_sandbox_fixture(inst: &Instance) {
+pub(crate) fn admit_sandbox_fixture(inst: &Instance) {
     let app = crate::session::get_app_dir().unwrap();
     for root in crate::migrations::v033_isolate_sandbox_content::instance_roots(inst).unwrap() {
         std::fs::create_dir_all(&root.path).unwrap();

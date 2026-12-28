@@ -17,6 +17,8 @@ use crate::containers::container_interface::{
 /// Routing target for a terminal command.
 #[derive(Debug, Clone)]
 pub struct TerminalSandbox {
+    /// The container CLI to run.
+    pub runtime: &'static str,
     pub container_name: String,
     /// Resolved env entries to forward into the container for this command.
     pub env_entries: Vec<EnvEntry>,
@@ -104,10 +106,8 @@ impl TerminalManager {
 
         let mut child = match sandbox {
             Some(s) => {
-                let runtime = crate::containers::get_container_runtime();
-                let binary = runtime.base.binary;
                 let env = build_sandbox_exec_args(s, &cwd, command, &args);
-                let mut cmd = Command::new(binary);
+                let mut cmd = Command::new(s.runtime);
                 cmd.args(&env.argv)
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
@@ -395,6 +395,7 @@ mod tests {
             };
             let (inherits, targets) = (pairs(inherits), pairs(targets));
             let sandbox = TerminalSandbox {
+                runtime: "docker",
                 container_name: "aoe-sandbox-test".into(),
                 env_entries,
             };

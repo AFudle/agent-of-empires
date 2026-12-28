@@ -5408,10 +5408,17 @@ async fn prepare_agent_session_inner(
                     .as_ref()
                     .is_some_and(|tool| *tool != instance.tool)
         });
-        if discard_sandbox_container && started.is_structured() {
-            if let Err(error) =
-                started.discard_reserved_restart_container(store, reservation_generation)
-            {
+        if discard_sandbox_container && started.is_sandboxed() {
+            let user_asked = worker_restart
+                .as_ref()
+                .is_some_and(|body| body.discard_sandbox_container);
+            let mut discarded =
+                started.pick_discard_runtime(store, reservation_generation, user_asked);
+            if discarded.is_ok() && started.is_structured() {
+                discarded =
+                    started.discard_reserved_restart_container(store, reservation_generation);
+            }
+            if let Err(error) = discarded {
                 restore_replaced_arguments(&mut started, reservation_generation, store);
                 return Err(error);
             }
@@ -6594,6 +6601,7 @@ mod durable_stop_tests {
                 before_start_hook_env: Vec::new(),
                 container_workdir: None,
                 workspace_root_identity: None,
+                container_runtime: None,
             });
             row.sandbox_pin = Some(pin);
             crate::server::test_support::seed_instances_on_disk_for_test(
@@ -6675,6 +6683,7 @@ mod durable_stop_tests {
             before_start_hook_env: Vec::new(),
             container_workdir: None,
             workspace_root_identity: None,
+            container_runtime: None,
         });
         row.sandbox_pin = Some(pin);
         crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);

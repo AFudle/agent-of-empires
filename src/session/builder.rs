@@ -1160,6 +1160,7 @@ pub fn plan_instance(
             provider: None,
             container_workdir: None,
             workspace_root_identity: None,
+            container_runtime: None,
         });
     }
 

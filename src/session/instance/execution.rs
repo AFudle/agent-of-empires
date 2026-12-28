@@ -1696,9 +1696,7 @@ impl Instance {
         let profile = self.effective_profile();
         let identity_extension = self.identity_extension_launch();
         if let Some(sandbox) = self.sandbox_info.as_ref().filter(|sandbox| sandbox.enabled) {
-            let runtime = crate::containers::RuntimeExecutionSnapshot::capture(
-                &crate::containers::get_container_runtime(),
-            )?;
+            let runtime = crate::containers::RuntimeExecutionSnapshot::capture(&sandbox.runtime())?;
             let container = crate::containers::ContainerExecutionSnapshot::capture(
                 runtime,
                 &sandbox.container_name,

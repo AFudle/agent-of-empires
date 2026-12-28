@@ -578,6 +578,7 @@ mod tests {
             before_start_hook_env: Vec::new(),
             container_workdir: Some("/old-workdir".into()),
             workspace_root_identity: None,
+            container_runtime: None,
         });
         instance
     }

@@ -4327,6 +4327,7 @@ time.sleep(60)
             before_start_hook_env: Vec::new(),
             provider: None,
             workspace_root_identity: None,
+            container_runtime: None,
         }
     }
 
@@ -5371,6 +5372,7 @@ time.sleep(60)
             before_start_hook_env: Vec::new(),
             provider: None,
             workspace_root_identity: None,
+            container_runtime: None,
         };
         let mut instance = crate::session::Instance::new("launch", "/tmp");
         instance.id = "launch-sandboxed".into();

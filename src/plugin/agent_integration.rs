@@ -4851,6 +4851,7 @@ oneshot_flag = "-p"
             before_start_hook_env: Vec::new(),
             container_workdir: None,
             workspace_root_identity: None,
+            container_runtime: None,
         });
         assert_eq!(
             owned_status(&instance, true),

@@ -604,14 +604,14 @@ impl Instance {
             }
             Ok(())
         };
+        let sandbox = self
+            .sandbox_info
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Cannot ensure container for non-sandboxed session"))?;
+        sandbox.container_runtime = Some(global_config.sandbox.container_runtime);
         // Owned, because the pull below reads it after `self` is borrowed
         // mutably again by the reconciliation steps in between.
-        let image = self
-            .sandbox_info
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Cannot ensure container for non-sandboxed session"))?
-            .image
-            .clone();
+        let image = sandbox.image.clone();
         let container = DockerContainer::new(
             &self.id,
             &image,
@@ -2209,6 +2209,7 @@ mod tests {
             before_start_hook_env: Vec::new(),
             container_workdir: None,
             workspace_root_identity: None,
+            container_runtime: None,
         });
         inst
     }
@@ -2969,6 +2970,7 @@ mod tests {
             before_start_hook_env: Vec::new(),
             container_workdir: Some("/workspace/Thymeline-worktrees/groceries".to_string()),
             workspace_root_identity: None,
+            container_runtime: None,
         });
 
         inst.adopt_container_workdir(None);
@@ -3116,6 +3118,7 @@ mod tests {
                 before_start_hook_env: Vec::new(),
                 container_workdir: None,
                 workspace_root_identity: None,
+                container_runtime: None,
             });
             instance.sandbox_store_generation =
                 crate::session::config::container_config::CURRENT_SANDBOX_STORE_GENERATION;
@@ -3203,6 +3206,7 @@ mod tests {
                 before_start_hook_env: Vec::new(),
                 container_workdir: None,
                 workspace_root_identity: None,
+                container_runtime: None,
             });
             assert_eq!(
                 instance
@@ -3502,6 +3506,7 @@ mod tests {
                 before_start_hook_env: Vec::new(),
                 container_workdir: None,
                 workspace_root_identity: None,
+                container_runtime: None,
             });
             let id = instance.id.clone();
             storage

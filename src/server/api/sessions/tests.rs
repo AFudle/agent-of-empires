@@ -830,6 +830,7 @@ async fn only_if_running_starts_no_container_for_its_terminal() {
         before_start_hook_env: Vec::new(),
         container_workdir: None,
         workspace_root_identity: None,
+        container_runtime: None,
     });
     let id = row.id.clone();
     crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
@@ -7642,6 +7643,7 @@ async fn container_terminal_refuses_archived_trashed_and_purged_sessions() {
             before_start_hook_env: Vec::new(),
             container_workdir: None,
             workspace_root_identity: None,
+            container_runtime: None,
         });
         let stored = match shelve {
             Some(shelve) => {
@@ -7783,6 +7785,7 @@ async fn sandbox_login_gate_tmux_start_ensure_and_send_are_409() {
             before_start_hook_env: Vec::new(),
             container_workdir: None,
             workspace_root_identity: None,
+            container_runtime: None,
         });
         let id = inst.id.clone();
         crate::server::test_support::seed_instances_on_disk_for_test("default", vec![inst.clone()]);
@@ -12854,6 +12857,7 @@ async fn recreate_container_removes_the_container_before_the_agent_restarts() ->
                 before_start_hook_env: Vec::new(),
                 container_workdir: None,
                 workspace_root_identity: None,
+                container_runtime: None,
             });
         }
         if busy {
@@ -14065,6 +14069,7 @@ async fn recreate_container_checks_the_sandbox_login_before_discarding_anything(
                 before_start_hook_env: Vec::new(),
                 container_workdir: None,
                 workspace_root_identity: None,
+                container_runtime: None,
             });
             crate::server::test_support::seed_instances_on_disk_for_test(
                 "default",
@@ -14265,6 +14270,7 @@ async fn restart_admission_decides_on_the_incoming_tool() -> anyhow::Result<()> 
                 before_start_hook_env: Vec::new(),
                 container_workdir: None,
                 workspace_root_identity: None,
+                container_runtime: None,
             });
             crate::server::test_support::seed_instances_on_disk_for_test(
                 "default",
@@ -16204,6 +16210,7 @@ async fn a_sandboxed_restart_onto_a_host_only_agent_is_refused_before_anything_c
         before_start_hook_env: Vec::new(),
         container_workdir: None,
         workspace_root_identity: None,
+        container_runtime: None,
     });
     crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
     let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
@@ -16344,6 +16351,7 @@ async fn a_host_only_agent_declared_after_the_early_check_is_refused_under_the_l
         before_start_hook_env: Vec::new(),
         container_workdir: None,
         workspace_root_identity: None,
+        container_runtime: None,
     });
     crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
     let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
@@ -16446,6 +16454,7 @@ async fn a_host_only_agent_declared_after_the_early_check_leaves_a_structured_wo
         before_start_hook_env: Vec::new(),
         container_workdir: None,
         workspace_root_identity: None,
+        container_runtime: None,
     });
     crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
     let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
@@ -16556,6 +16565,7 @@ async fn shelved_after_the_early_check_gets_the_shelved_refusal(structured: bool
             before_start_hook_env: Vec::new(),
             container_workdir: None,
             workspace_root_identity: None,
+            container_runtime: None,
         });
         crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
         let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);

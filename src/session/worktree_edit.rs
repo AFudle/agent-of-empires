@@ -656,6 +656,7 @@ mod tests {
                 before_start_hook_env: Vec::new(),
                 container_workdir: None,
                 workspace_root_identity: None,
+                container_runtime: None,
             });
             row.sandbox_pin = pinned.map(|_| pin);
             let result = stop_pinned_sandbox_container(&row);

@@ -1687,23 +1687,16 @@ impl Instance {
         selected_command: Option<&str>,
     ) -> Result<LaunchCommandParts> {
         let parts = if self.is_sandboxed() {
-            let fallback_container_name = execution
-                .is_none()
-                .then(|| {
-                    self.sandbox_info
-                        .as_ref()
-                        .map(|sandbox| sandbox.container_name.clone())
-                        .context("sandbox_info missing for sandboxed instance")
-                })
-                .transpose()?;
+            let sandbox = self
+                .sandbox_info
+                .as_ref()
+                .context("sandbox_info missing for sandboxed instance")?;
+            let fallback_container_name =
+                execution.is_none().then(|| sandbox.container_name.clone());
             let snapshot = execution.and_then(|execution| execution.inputs.container.as_ref());
             let fallback_runtime = execution
                 .is_none()
-                .then(|| {
-                    crate::containers::RuntimeExecutionSnapshot::capture(
-                        &crate::containers::get_container_runtime(),
-                    )
-                })
+                .then(|| crate::containers::RuntimeExecutionSnapshot::capture(&sandbox.runtime()))
                 .transpose()?;
             let runtime = snapshot
                 .map(|snapshot| &snapshot.runtime)
@@ -3158,6 +3151,7 @@ mod tests {
             before_start_env: Vec::new(),
             before_start_hook_env: Vec::new(),
             workspace_root_identity: None,
+            container_runtime: None,
         });
         let config = inst.build_container_config_for_test().unwrap();
         let _transport = super::super::test_helpers::install_container_transport(

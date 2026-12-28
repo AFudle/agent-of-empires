@@ -893,6 +893,33 @@ impl Instance {
         }
     }
 
+    /// Picks the runtime this restart removes its container on. A removal the user did not
+    /// ask for is refused there while the container may hold the only copy.
+    pub fn pick_discard_runtime(
+        &mut self,
+        storage: &dyn crate::session::SessionStore,
+        generation: u64,
+        user_asked: bool,
+    ) -> Result<()> {
+        let picked = (|| {
+            let config = storage.launch_configuration(self.repo_config_path())?;
+            let runtime = config.global.sandbox.container_runtime;
+            let Some(sandbox) = self.sandbox_info.as_mut() else {
+                return Ok(());
+            };
+            sandbox.container_runtime = Some(runtime);
+            if !user_asked {
+                let container = DockerContainer::new(&self.id, "", runtime.into());
+                crate::session::unmounted_store::ensure_removable(&container, &self.id)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = &picked {
+            self.fail_reserved_launch(storage, generation, error, None, None);
+        }
+        picked
+    }
+
     pub fn discard_reserved_restart_container(
         &mut self,
         storage: &dyn crate::session::SessionStore,
@@ -1643,10 +1670,10 @@ impl Instance {
     /// A failure fails the restart: relaunching into the old container would run the new tool
     /// against the previous tool's config store.
     fn discard_stale_sandbox_container(&self) -> Result<()> {
-        if !self.is_sandboxed() {
+        let Some(sandbox) = self.sandbox_info.as_ref().filter(|sandbox| sandbox.enabled) else {
             return Ok(());
-        }
-        let container = DockerContainer::from_session_id(&self.id);
+        };
+        let container = DockerContainer::new(&self.id, "", sandbox.runtime());
         match container.discard() {
             crate::containers::Teardown::Removed => {
                 tracing::info!(
@@ -2271,6 +2298,7 @@ command = "prime-agent"
                     before_start_hook_env: Vec::new(),
                     container_workdir: None,
                     workspace_root_identity: None,
+                    container_runtime: None,
                 });
             }
             let name = crate::tmux::Session::generate_name(&inst.id, &inst.title);

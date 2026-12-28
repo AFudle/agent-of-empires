@@ -4694,6 +4694,7 @@ mod tests {
             before_start_env: Vec::new(),
             before_start_hook_env: Vec::new(),
             workspace_root_identity: None,
+            container_runtime: None,
         });
         drop(admit_fresh_instance(&instance).unwrap());
         let storage = crate::session::Storage::new_unwatched("default").unwrap();

@@ -93,6 +93,7 @@ impl Instance {
         self.file_watch = self.file_watch.take().or(prior.file_watch);
         if let (Some(fresh), Some(previous)) = (self.sandbox_info.as_mut(), prior.sandbox_info) {
             fresh.before_start_env = previous.before_start_env;
+            fresh.container_runtime = previous.container_runtime;
             // The live container's workdir outranks a stale persisted pin (#4806).
             if fresh.container_name == previous.container_name
                 && (fresh.container_id.is_none() || fresh.container_id == previous.container_id)
@@ -253,6 +254,7 @@ impl Instance {
             (self.sandbox_info.as_mut(), previous.sandbox_info.as_ref())
         {
             reloaded_sandbox.before_start_env = runtime_sandbox.before_start_env.clone();
+            reloaded_sandbox.container_runtime = runtime_sandbox.container_runtime;
         }
     }
 

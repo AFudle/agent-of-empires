@@ -1138,7 +1138,7 @@ pub(crate) fn run_create_hooks(
         if let Some(sandbox) = instance.sandbox_info.as_ref() {
             repo_config::execute_hooks_in_container_streamed(
                 plan.on_create(),
-                &sandbox.container_name,
+                sandbox,
                 &workdir,
                 progress,
                 &hook_env,
