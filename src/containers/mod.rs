@@ -261,6 +261,10 @@ impl DockerContainer {
         self.runtime.agent_tool_matches(&self.name, identity)
     }
 
+    pub fn carries_agent_tool_label(&self) -> Result<Option<bool>> {
+        self.runtime.carries_agent_tool_label(&self.name)
+    }
+
     pub fn mount_fingerprint_matches(&self, config: &ContainerConfig) -> Result<Option<bool>> {
         self.runtime
             .mount_fingerprint_matches(&self.name, &config.mount_fingerprint())

@@ -875,6 +875,7 @@ pub(crate) async fn spawn_structured_session(
                     store,
                     false,
                     false,
+                    false,
                     crate::session::LaunchReservation {
                         generation,
                         revival: None,

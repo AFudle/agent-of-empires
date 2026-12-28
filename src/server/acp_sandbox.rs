@@ -267,16 +267,19 @@ fn ensure_container_blocking(
         request_env,
         &mut exclusion.before_start_hook(store),
     )?;
-    let provider_swap = instance
-        .sandbox_info
-        .as_ref()
-        .is_some_and(|sandbox| sandbox.provider != instance.agent_provider);
+    let provider_swap = instance.sandbox_provider_changed();
     instance.ensure_workspace_mount_is_project(&**store, provider_swap)?;
-    reconcile_provider_container_with(instance, &**store, |id| {
-        crate::containers::DockerContainer::from_session_id(id).discard()
-    })?;
+    if provider_swap && instance.store_move_removes_container() {
+        discard_before_store_move(instance, &**store)?;
+    }
     let (container, created) = instance
-        .ensure_container_with_hook_in(&**store, cancel, None, exclusion.before_start_hook(store))
+        .ensure_container_reporting(
+            &**store,
+            cancel,
+            None,
+            exclusion.before_start_hook(store),
+            None,
+        )
         .context("ensuring sandbox container")?;
     publish_built_sandbox(store, instance, &container, created)?;
     Ok(instance.sandbox_info.clone())
@@ -352,51 +355,22 @@ fn record_built_sandbox(store: &NativeSessionStore, instance: &Instance) -> Resu
         .context(crate::session::SessionCommitApplied)
 }
 
-/// Discard first, persist the new mount stamp second, then build. A failed
-/// discard retains the old stamp; a failed build can retry the new mounts.
-fn reconcile_provider_container_with(
-    instance: &mut Instance,
-    store: &dyn SessionStore,
-    discard: impl FnOnce(&str) -> crate::containers::Teardown,
-) -> Result<bool> {
+/// The store move leaves a running container alone, so one built for another provider has to
+/// go first. Otherwise the launch replaces it once the new one can be created.
+fn discard_before_store_move(instance: &Instance, store: &dyn SessionStore) -> Result<()> {
     let _lifecycle = store
         .storage()
         .acquire_instance_lifecycle_lock(&instance.id)?;
     validate_launch(store, instance)?;
-    let Some(sandbox) = instance.sandbox_info.as_ref() else {
-        return Ok(false);
-    };
-    if sandbox.provider == instance.agent_provider {
-        return Ok(false);
-    }
-    if let crate::containers::Teardown::Failed(error) = discard(&instance.id) {
+    if let crate::containers::Teardown::Failed(error) =
+        crate::containers::DockerContainer::from_session_id(&instance.id).discard()
+    {
         anyhow::bail!(
             "failed to remove sandbox container {} built for a different provider: {error}",
             instance.id
         );
     }
-    store
-        .commit_metadata(&mut |rows, _| {
-            let row = rows
-                .iter_mut()
-                .find(|row| row.id == instance.id)
-                .ok_or(crate::session::LifecycleReservationError::Superseded)?;
-            anyhow::ensure!(
-                row.lifecycle_generation == instance.lifecycle_generation
-                    && row.title == instance.title
-                    && row.agent_provider == instance.agent_provider,
-                crate::session::LifecycleReservationError::Superseded
-            );
-            let sandbox = row
-                .sandbox_info
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("sandbox removed"))?;
-            sandbox.provider = instance.agent_provider.clone();
-            Ok(())
-        })
-        .context("recording the provider the sandbox container is rebuilt for")?;
-    instance.sandbox_info.as_mut().unwrap().provider = instance.agent_provider.clone();
-    Ok(true)
+    Ok(())
 }
 
 /// A fake `docker` on `PATH` whose containers are directories, for sandbox construction tests.
@@ -495,6 +469,7 @@ case "$1" in
             # A failed start leaves the created container under its name.
             printf '%s' false > "$resource/running"
             : > "$resource/never-ran"
+            : > "$root/run-denied"
             echo 'fixture start refused' >&2
             exit 1
         fi
@@ -570,15 +545,33 @@ esac
         let path = crate::session::test_support::path_prepended(&bin);
         (root, path)
     }
+
+    pub(crate) fn seed_running_resource(root: &std::path::Path, id: &str, name: &str) {
+        let resource = root.join("resources").join(id);
+        std::fs::create_dir(&resource).unwrap();
+        let generation =
+            crate::session::config::container_config::CURRENT_SANDBOX_STORE_GENERATION.to_string();
+        for (field, value) in [
+            ("name", name),
+            ("workdir", "/workspace/project"),
+            ("generation", generation.as_str()),
+            ("agent", ""),
+            ("fingerprint", ""),
+            ("running", "true"),
+        ] {
+            std::fs::write(resource.join(field), value).unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
 
     #[cfg(unix)]
-    use super::test_support::{construction_runtime, ConstructionHookCleanup};
+    use super::test_support::{
+        construction_runtime, seed_running_resource, ConstructionHookCleanup,
+    };
     use super::*;
-    use crate::containers::Teardown;
     use crate::session::SandboxInfo;
     use std::sync::atomic::Ordering;
 
@@ -684,24 +677,6 @@ mod tests {
         .await
         .unwrap()
         .expect("the start is refused")
-    }
-
-    #[cfg(unix)]
-    fn seed_running_resource(root: &std::path::Path, id: &str, name: &str) {
-        let resource = root.join("resources").join(id);
-        std::fs::create_dir(&resource).unwrap();
-        let generation =
-            crate::session::config::container_config::CURRENT_SANDBOX_STORE_GENERATION.to_string();
-        for (field, value) in [
-            ("name", name),
-            ("workdir", "/workspace/project"),
-            ("generation", generation.as_str()),
-            ("agent", ""),
-            ("fingerprint", ""),
-            ("running", "true"),
-        ] {
-            std::fs::write(resource.join(field), value).unwrap();
-        }
     }
 
     /// The launch reloads its row once the container is up, so only the stored row counts.
@@ -815,6 +790,53 @@ mod tests {
         std::fs::remove_file(&deny_run).unwrap();
         construct_for_test(store, instance).await;
         assert_eq!(resources(), ["built-original"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    #[serial_test::serial(hook_base)]
+    async fn a_failed_provider_switch_keeps_the_old_container_until_a_start_replaces_it() {
+        let _app = crate::session::test_support::isolate_app_dir();
+        crate::session::config::update_config(|config| {
+            config.sandbox.container_runtime = crate::session::ContainerRuntimeName::Docker;
+        })
+        .unwrap();
+        let (runtime, _path) = construction_runtime();
+        let project = runtime.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut instance = construction_instance(&project);
+        instance.agent_provider = Some("vertex".into());
+        let _hooks = ConstructionHookCleanup(instance.id.clone());
+        let name = crate::containers::DockerContainer::generate_name(&instance.id);
+        seed_running_resource(runtime.path(), "old", &name);
+        let (state, store) = native(&instance).await;
+        let start = || async {
+            let exclusion = LaunchExclusion::acquire(state.clone(), &instance.id, true)
+                .await
+                .unwrap();
+            ensure_container_for_session(store.clone(), instance.clone(), exclusion)
+                .await
+                .map(|_| ())
+        };
+        let stored_provider = || {
+            let rows = crate::server::test_support::load_instances_from_disk_for_test("default");
+            rows[0].sandbox_info.as_ref().unwrap().provider.clone()
+        };
+
+        let deny_run = runtime.path().join("deny-run");
+        std::fs::write(&deny_run, "").unwrap();
+        let refused = format!("{:#}", start().await.unwrap_err());
+        assert!(refused.contains("fixture start refused"), "{refused}");
+        let old = runtime.path().join("resources/old");
+        assert_eq!(std::fs::read_to_string(old.join("name")).unwrap(), name);
+        assert_eq!(stored_provider(), None);
+
+        std::fs::remove_file(&deny_run).unwrap();
+        start().await.unwrap();
+        assert!(!old.exists());
+        assert!(runtime.path().join("resources/built-original").exists());
+        assert_eq!(stored_provider().as_deref(), Some("vertex"));
     }
 
     #[cfg(unix)]
@@ -1645,52 +1667,6 @@ mod tests {
                 .as_deref(),
             Some("/new-workdir")
         );
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn a_rebuild_is_recorded_on_disk_before_it_runs() {
-        for (case, outcome, rebuilt) in [
-            ("removed", Teardown::Removed, true),
-            ("already gone", Teardown::AlreadyGone, true),
-            (
-                "discard failed",
-                Teardown::Failed(crate::containers::error::DockerError::DaemonNotRunning),
-                false,
-            ),
-        ] {
-            let _tmp = crate::session::test_support::isolate_app_dir();
-            let mut instance = sandboxed(None);
-            let (state, store) = native(&instance).await;
-            tokio::task::spawn_blocking(move || {
-                let mut discards = 0;
-                let result = reconcile_provider_container_with(&mut instance, &*store, |_| {
-                    discards += 1;
-                    outcome
-                });
-                assert_eq!(result.is_ok(), rebuilt, "{case}: {result:?}");
-                let disk = store.load().unwrap();
-                assert_eq!(
-                    disk[0].sandbox_info.as_ref().unwrap().provider.as_deref(),
-                    rebuilt.then_some("vertex"),
-                    "{case}"
-                );
-                if rebuilt {
-                    let again = reconcile_provider_container_with(&mut instance, &*store, |_| {
-                        discards += 1;
-                        Teardown::Removed
-                    });
-                    assert!(
-                        !again.unwrap(),
-                        "{case}: the rebuilt container must survive"
-                    );
-                }
-                assert_eq!(discards, 1, "{case}");
-            })
-            .await
-            .unwrap();
-            drop(state);
-        }
     }
 
     /// Two overlapping admissions of one session, through the real launch guards (profile

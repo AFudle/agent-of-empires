@@ -453,12 +453,26 @@ impl Instance {
                 .unwrap_or(false)
     }
 
+    /// Whether a store move has to remove the sandbox's old container before a launch can
+    /// replace it. An agent new to the session has no store to move yet.
+    pub fn store_move_removes_container(&self) -> bool {
+        self.sandbox_store_move_pending()
+            && !crate::migrations::v033_isolate_sandbox_content::admits_fresh(self).unwrap_or(false)
+    }
+
     fn move_sandbox_store_in(
         &self,
         store: &dyn SessionStore,
         container: &DockerContainer,
     ) -> Result<bool> {
         if container.is_running()? {
+            return Ok(false);
+        }
+        // The move would remove another agent's container, which this launch replaces later.
+        if !self.store_move_removes_container()
+            && container.exists()?
+            && container.agent_tool_matches(&self.container_agent_identity()?)? == Some(false)
+        {
             return Ok(false);
         }
         store
@@ -567,10 +581,20 @@ impl Instance {
         launch_generation: Option<u64>,
         run_hook: impl BeforeStartHook,
     ) -> Result<(containers::DockerContainer, bool)> {
-        self.ensure_container_reporting(store, cancel, launch_generation, run_hook, None)
+        let guard = self.is_structured();
+        self.ensure_container_guarded(
+            store,
+            cancel,
+            launch_generation,
+            run_hook,
+            guard,
+            false,
+            None,
+        )
     }
 
-    /// [`Self::ensure_container_with_hook_in`] that tells `progress` about an image build.
+    /// [`Self::ensure_container_with_hook_in`] for a launch of the agent: a Structured one also
+    /// replaces a container built for another provider. Tells `progress` about an image build.
     pub fn ensure_container_reporting(
         &mut self,
         store: &dyn SessionStore,
@@ -580,7 +604,15 @@ impl Instance {
         progress: Option<&dyn Fn(HookProgress)>,
     ) -> Result<(containers::DockerContainer, bool)> {
         let guard = self.is_structured();
-        self.ensure_container_guarded(store, cancel, launch_generation, run_hook, guard, progress)
+        self.ensure_container_guarded(
+            store,
+            cancel,
+            launch_generation,
+            run_hook,
+            guard,
+            guard || self.terminal_destination_preflight,
+            progress,
+        )
     }
 
     /// Stored before the create, which a failed write stops: a later start reuses the container
@@ -605,6 +637,7 @@ impl Instance {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ensure_container_guarded(
         &mut self,
         store: &dyn SessionStore,
@@ -612,6 +645,7 @@ impl Instance {
         launch_generation: Option<u64>,
         mut run_hook: impl BeforeStartHook,
         acp_workspace_guard: bool,
+        for_provider: bool,
         progress: Option<&dyn Fn(HookProgress)>,
     ) -> Result<(containers::DockerContainer, bool)> {
         let launch_config = store.launch_configuration(self.repo_config_path())?;
@@ -667,22 +701,31 @@ impl Instance {
         container.settle_replaced()?;
         // The container to replace, by ID, and whether it may be running.
         let mut replaced: Option<(String, bool)> = None;
-        // A container built for another agent mounts that agent's config.
+        // A container built for another agent mounts that agent's config, and one built for
+        // another provider has that provider's mounts.
         // Decide on the disk row and a resolved profile: a stale in-memory copy
         // or a defaulted config would remove a valid container. A failed reload
         // still permits reuse, never removal.
         if container.exists()? {
             let reloaded = self.try_reconcile_from_store(store);
-            if container.agent_tool_matches(&self.container_agent_identity()?)? == Some(false) {
+            let other_provider = for_provider && self.sandbox_provider_changed();
+            if other_provider
+                || container.agent_tool_matches(&self.container_agent_identity()?)? == Some(false)
+            {
                 reloaded.context(
                     "cannot confirm the session's tool before removing its sandbox container",
                 )?;
                 tracing::info!(
                     target: "containers.runtime",
                     session = %self.id,
-                    "sandbox container was built for another tool; it will be replaced"
+                    other_provider,
+                    "sandbox container was built for another tool or provider; it will be replaced"
                 );
-                if self.terminal_destination_preflight && container.is_running()? {
+                // No runner is live in a container of another provider: the switch stopped it.
+                if self.terminal_destination_preflight
+                    && !other_provider
+                    && container.is_running()?
+                {
                     return Err(DestinationContainerDeferred.into());
                 }
                 if acp_workspace_guard {
@@ -949,6 +992,10 @@ impl Instance {
             &profile_config.session,
             &self.id,
         );
+        // Stored with the new container, so until then a later start replaces the old one.
+        if let Some(sandbox) = self.sandbox_info.as_mut().filter(|_| for_provider) {
+            sandbox.provider = self.agent_provider.clone();
+        }
         let mut config = self.build_container_config(&launch_config)?;
         // The profile `spawn_prepared_launch` gives `scope_prefix_for`, so the
         // container lands in its session's slice.
@@ -1084,6 +1131,13 @@ impl Instance {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Whether the session's provider is not the one its container was built for.
+    pub fn sandbox_provider_changed(&self) -> bool {
+        self.sandbox_info
+            .as_ref()
+            .is_some_and(|sandbox| sandbox.provider != self.agent_provider)
     }
 
     fn container_agent_identity(&self) -> Result<String> {

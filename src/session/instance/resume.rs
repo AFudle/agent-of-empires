@@ -697,6 +697,7 @@ impl Instance {
             storage,
             options.restart,
             options.discard_sandbox_container,
+            options.discard_sandbox_container,
             reservation,
         ) {
             Ok(reservation) => reservation,
@@ -852,28 +853,34 @@ impl Instance {
         }
     }
 
+    /// Readies a Structured session's container for a restart with another agent, or removes it
+    /// when `recreate` is set.
     pub fn discard_reserved_restart_container(
         &mut self,
         storage: &dyn crate::session::SessionStore,
         generation: u64,
+        recreate: bool,
     ) -> Result<()> {
         let planned = if self.is_structured() && self.sandbox_info.is_some() {
             self.ensure_workspace_mount_is_project(storage, true)
         } else {
             Ok(())
         };
-        if let Err(error) = planned.and_then(|()| self.discard_stale_sandbox_container()) {
+        if let Err(error) = planned.and_then(|()| self.discard_stale_sandbox_container(recreate)) {
             self.fail_reserved_launch(storage, generation, &error, None, None);
             return Err(error);
         }
         Ok(())
     }
 
+    /// `discard_sandbox_container` retires a Terminal pane before its container is replaced;
+    /// `recreate` also removes the container at once.
     pub fn prepare_reserved_launch_hooks(
         &mut self,
         storage: &dyn crate::session::SessionStore,
         restart: bool,
         discard_sandbox_container: bool,
+        recreate: bool,
         reservation: LaunchReservation,
     ) -> Result<PreparedLaunchReservation> {
         let LaunchReservation {
@@ -890,7 +897,7 @@ impl Instance {
         }
 
         let retired = if discard_sandbox_container && self.is_sandboxed() && !self.is_structured() {
-            let result = self.retire_and_discard_terminal_sandbox(revival.as_ref());
+            let result = self.retire_and_discard_terminal_sandbox(revival.as_ref(), recreate);
             match result {
                 Ok(publication) => Some(publication),
                 Err(error) => {
@@ -1448,20 +1455,32 @@ impl Instance {
     fn retire_and_discard_terminal_sandbox(
         &self,
         revival: Option<&RevivalTarget>,
+        recreate: bool,
     ) -> Result<Option<PrimeRootPublication>> {
         let publication = self.prime_root_publication(true);
         self.kill_for_revival_locked(revival)?;
-        self.discard_stale_sandbox_container()?;
+        self.discard_stale_sandbox_container(recreate)?;
         Ok(publication)
     }
 
+    /// Unless `recreate` is set, a container the launch can tell was built for another agent
+    /// stays: the launch replaces it once the new one can be created, so a failed one keeps its
+    /// files.
+    ///
     /// A failure fails the restart: relaunching into the old container would run the new tool
     /// against the previous tool's config store.
-    fn discard_stale_sandbox_container(&self) -> Result<()> {
+    fn discard_stale_sandbox_container(&self, recreate: bool) -> Result<()> {
         if !self.is_sandboxed() {
             return Ok(());
         }
         let container = DockerContainer::from_session_id(&self.id);
+        if !recreate && !self.store_move_removes_container() {
+            // One that a dead process set aside is judged under its own name.
+            container.settle_replaced()?;
+            if !container.exists()? || container.carries_agent_tool_label()? == Some(true) {
+                return Ok(());
+            }
+        }
         match container.discard() {
             crate::containers::Teardown::Removed => {
                 tracing::info!(
@@ -3432,7 +3451,7 @@ command = "prime-agent"
         let (_pane, observation) = observed_dead_resume_fixture(&instance);
         let target = instance.capture_revival_target().unwrap().unwrap();
         let (peer, pid, birth) = add_live_probe_peer(&observation.identity.pane_id);
-        let result = instance.retire_and_discard_terminal_sandbox(Some(&target));
+        let result = instance.retire_and_discard_terminal_sandbox(Some(&target), true);
         assert!(matches!(result, Err(error) if error.is::<LaunchIndeterminateCause>()));
         assert!(crate::process::process_birth_is_live(pid, &birth).unwrap());
         assert_eq!(
@@ -3675,10 +3694,10 @@ sandbox = "pane_scoped"
                 .unwrap();
             started.inherit_process_runtime(inst);
             inst = started;
-            inst.prepare_reserved_launch_hooks(&storage, false, false, reservation)
+            inst.prepare_reserved_launch_hooks(&storage, false, false, false, reservation)
                 .unwrap();
         } else {
-            inst.prepare_reserved_launch_hooks(&storage, true, false, reservation)
+            inst.prepare_reserved_launch_hooks(&storage, true, false, false, reservation)
                 .unwrap();
         }
         inst.reconcile_from_store(&storage).unwrap();

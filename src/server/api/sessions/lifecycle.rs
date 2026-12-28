@@ -5380,16 +5380,17 @@ async fn prepare_agent_session_inner(
         // Everything from here to the pane runs after the row recorded the replaced arguments,
         // so a failure must put them back: nothing delivered that prompt and a retry of the
         // same restart still owes it.
-        let discard_sandbox_container = worker_restart.as_ref().is_some_and(|body| {
-            body.discard_sandbox_container
-                || body
-                    .tool
-                    .as_ref()
-                    .is_some_and(|tool| *tool != instance.tool)
-        });
+        let recreate = worker_restart
+            .as_ref()
+            .is_some_and(|body| body.discard_sandbox_container);
+        let discard_sandbox_container = recreate
+            || worker_restart
+                .as_ref()
+                .and_then(|body| body.tool.as_ref())
+                .is_some_and(|tool| *tool != instance.tool);
         if discard_sandbox_container && started.is_structured() {
             if let Err(error) =
-                started.discard_reserved_restart_container(store, reservation_generation)
+                started.discard_reserved_restart_container(store, reservation_generation, recreate)
             {
                 restore_replaced_arguments(&mut started, reservation_generation, store);
                 return Err(error);
@@ -5406,6 +5407,7 @@ async fn prepare_agent_session_inner(
             store,
             worker_restart.is_none(),
             discard_sandbox_container,
+            recreate,
             crate::session::LaunchReservation {
                 generation: reservation_generation,
                 revival,

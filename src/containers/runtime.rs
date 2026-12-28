@@ -827,6 +827,14 @@ impl ContainerRuntime {
         )
     }
 
+    pub fn carries_agent_tool_label(&self, name: &str) -> Result<Option<bool>> {
+        self.label_matches(
+            name,
+            crate::containers::container_interface::AGENT_TOOL_LABEL,
+            |value| value.is_some(),
+        )
+    }
+
     pub fn shared_credential_mounts_match(
         &self,
         name: &str,
