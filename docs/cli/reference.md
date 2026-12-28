@@ -725,11 +725,11 @@ Set the resume target for a session; an agent whose exact native resume AoE cann
 ###### **Arguments:**
 
 * `<IDENTIFIER>` — Session ID or title
-* `<SESSION_ID>` — Conversation to resume. An empty string requests a one-shot fresh start, which only a terminal session can take: a structured session keeps its ACP conversation and needs the native ID plus an explicit `--store` and a bound Claude conversation
+* `<SESSION_ID>` — Conversation to resume. An empty string requests a one-shot fresh start, which only a terminal session can take: a structured session keeps its ACP conversation and needs the native ID plus an explicit `--store`, for an agent that supports it (Claude Code does)
 
 ###### **Options:**
 
-* `--store <STORE>` — Assert the native store: the Claude config root (the directory containing `projects/`), or a Pi/OMP transcript file
+* `--store <STORE>` — Where the agent saved the conversation: its settings folder (for Claude, the one that contains `projects/`), or a Pi/OMP transcript file
 
 
 
@@ -2058,9 +2058,7 @@ Start the aoe daemon: REST/WebSocket API, plus the web dashboard in builds that 
 
 * `--core-only` — Serve the private local API without opening TCP or a dashboard
 * `--port <PORT>` — Port to listen on. Falls back to the `AOE_SERVE_PORT` environment variable, then `[serve] port` in config.toml, then 8080 (debug builds default to 8081 so a `cargo run` instance does not collide with an installed release `aoe`)
-* `--host <HOST>` — Host/IP to bind to (use 0.0.0.0 for LAN/VPN access)
-
-  Default value: `127.0.0.1`
+* `--host <HOST>` — Host/IP to bind to (defaults to 127.0.0.1; use 0.0.0.0 for LAN/VPN access)
 * `--auth <AUTH>` — Authentication mode: `token` (default, random URL token), `passphrase` (no token URL, passphrase login wall only), or `none` (no auth at all, requires --behind-proxy or --tailnet). Mutually exclusive with --no-auth (which aliases --auth=none)
 
   Possible values: `token`, `passphrase`, `none`
