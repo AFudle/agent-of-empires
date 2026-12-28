@@ -613,23 +613,69 @@ impl Instance {
             tracing::warn!(target: "session.skills", "skipping skill propagation: no home or app dir");
             return;
         };
+        let roots = self.host_skill_roots(&home, &environment);
+        let Some(outcomes) = crate::session::skills_model::sync_for_agent(
+            &roots,
+            &app_dir,
+            &self.tool,
+            self.is_sandboxed().then_some(home.as_path()),
+        ) else {
+            tracing::debug!(target: "session.skills", agent = %self.tool, "no skills location known for agent");
+            return;
+        };
+        crate::session::skills_model::log_sync_outcomes(&self.tool, &outcomes);
+    }
+
+    fn host_skill_roots(
+        &self,
+        home: &Path,
+        environment: &[String],
+    ) -> Vec<crate::session::skills_model::SkillRoot> {
         let recorded = self.selected_claude_store_pin().map(|pin| pin.store);
-        let roots = crate::session::skills_model::skill_roots(
-            &home,
+        crate::session::skills_model::skill_roots(
+            home,
             |tool| {
                 recorded
                     .clone()
                     .or_else(|| self.declared_agent_config_dir_for(tool))
             },
-            |var| crate::hooks::resolve_config_dir_override(var, &environment),
+            |var| crate::hooks::resolve_config_dir_override(var, environment),
+        )
+    }
+
+    /// What this sandboxed session's launch did not copy because of a symlink, for the user.
+    pub(crate) fn skipped_skills_notice(&self) -> Option<String> {
+        use crate::session::skills_model;
+        if !self.is_sandboxed()
+            || !crate::session::config::Config::load_or_warn()
+                .skills
+                .auto_propagate
+        {
+            return None;
+        }
+        let (home, app_dir) = (host_home(&[])?, crate::session::get_app_dir().ok()?);
+        let config = crate::session::config::profile_config::resolve_config_or_warn(
+            &self.effective_profile(),
         );
-        let Some(outcomes) =
-            crate::session::skills_model::sync_for_agent(&roots, &app_dir, &self.tool)
-        else {
-            tracing::debug!(target: "session.skills", agent = %self.tool, "no skills location known for agent");
-            return;
-        };
-        crate::session::skills_model::log_sync_outcomes(&self.tool, &outcomes);
+        let mut targets = crate::session::config::container_config::sandbox_skills_dirs(
+            &self.tool,
+            Some(&self.get_tool_command()),
+            &config.session,
+            &home,
+            &self.id,
+        );
+        let roots = self.host_skill_roots(&home, &[]);
+        targets.extend(
+            skills_model::primary_root_for_agent(&roots, &self.tool)
+                .map(|root| root.configured.clone()),
+        );
+        targets.sort();
+        targets.dedup();
+        let skips: Vec<String> = targets
+            .iter()
+            .filter_map(|target| skills_model::sandboxed_sync_skips(&home, target, &app_dir))
+            .collect();
+        (!skips.is_empty()).then(|| skips.join(" "))
     }
 
     /// Runs `use_agent` with the agent this launch's hooks and trust belong to: the

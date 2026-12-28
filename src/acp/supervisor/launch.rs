@@ -384,6 +384,9 @@ impl<S: BroadcastSink> Supervisor<S> {
         for notice in &mcp_notices {
             self.publish_next(session_id, notice);
         }
+        if let Some(notice) = skipped_skills_notice(&config, session_id).await {
+            self.publish_next(session_id, &notice);
+        }
 
         config.logged_subagents = self.sink.logged_subagent_ids(session_id);
         // The client observes the Lease cancellation during its handshake.
@@ -2340,6 +2343,26 @@ pub(super) fn mcp_toggles_unreadable_notice(reason: &str) -> Event {
         description: Some(reason.to_string()),
         key: None,
     }
+}
+
+async fn skipped_skills_notice(config: &SpawnConfig, session_id: &str) -> Option<Event> {
+    config.sandbox_info.as_ref().filter(|info| info.enabled)?;
+    let (profile, id) = (config.source_profile.clone()?, session_id.to_owned());
+    let skipped = tokio::task::spawn_blocking(move || {
+        let rows = crate::session::Storage::open_unwatched(&profile)
+            .and_then(|storage| storage.load())
+            .ok()?;
+        let row = rows.into_iter().find(|row| row.id == id)?;
+        row.skipped_skills_notice()
+    })
+    .await
+    .ok()??;
+    Some(Event::SessionNotice {
+        severity: "warning".into(),
+        title: "Skills not copied".into(),
+        description: Some(skipped),
+        key: None,
+    })
 }
 
 fn native_mcp_unreadable_notice(reason: &str) -> Event {

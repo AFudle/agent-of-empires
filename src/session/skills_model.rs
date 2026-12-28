@@ -2,7 +2,8 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -12,6 +13,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use super::capture::store::{self, declared_store, StoreInputs};
+use super::AnchoredDir;
 
 /// Reject a `SKILL.md` larger than this before parsing, so a pathological file
 /// cannot make the host read an unbounded amount into memory.
@@ -37,6 +39,9 @@ pub struct SkillRoot {
     pub legacy: bool,
     #[serde(skip)]
     pub dir: PathBuf,
+    /// `dir` as configured, before a symlinked store is matched to a root it leads to.
+    #[serde(skip)]
+    pub configured: PathBuf,
     /// The id propagation markers in `dir` name, which can outlive `id`.
     #[serde(skip)]
     marker: Cow<'static, str>,
@@ -65,6 +70,7 @@ impl SkillRoot {
             consumers: consumers.to_vec(),
             primary_agent,
             legacy: false,
+            configured: dir.clone(),
             dir,
         }
     }
@@ -170,19 +176,24 @@ pub fn skill_roots(
         let Ok(route) = store::resolve(store, &inputs, |path| Ok(path.to_path_buf())) else {
             continue;
         };
+        let configured = route.selected.as_ref().unwrap_or(&route.dir);
+        let configured = configured.join(&skills.dir);
         let store_dir = if route.default {
             home.join(&store.default_dir)
         } else {
             route.dir
         };
-        roots.push(SkillRoot::new(
-            home,
-            format!("{}-user", agent.name),
-            &skills.label,
-            store_dir.join(&skills.dir),
-            &[agent.name],
-            agent.name,
-        ));
+        roots.push(SkillRoot {
+            configured,
+            ..SkillRoot::new(
+                home,
+                format!("{}-user", agent.name),
+                &skills.label,
+                store_dir.join(&skills.dir),
+                &[agent.name],
+                agent.name,
+            )
+        });
     }
     let from_static = |root: &StaticRoot| SkillRoot {
         legacy: root.legacy,
@@ -648,7 +659,9 @@ pub fn adopt_skill(
     }
     std::fs::create_dir_all(&managed)?;
     let staging = new_staging_dir(&managed)?;
-    let result = copy_tree_no_symlinks(&src_dir, &staging)
+    let result = std::fs::canonicalize(&staging)
+        .map_err(anyhow::Error::from)
+        .and_then(|staging| copy_tree_no_symlinks(&src_dir, &AnchoredDir::open(&staging)?))
         .map_err(SkillError::Io)
         .and_then(|()| {
             // Adopting a copy AoE propagated produces an ordinary managed skill, not one carrying a
@@ -874,28 +887,125 @@ pub fn sync_skills_into(
     root_id: &str,
     options: &SyncOptions,
 ) -> Vec<SyncOutcome> {
+    sync_into(target_dir, app_dir, root_id, options, || {
+        std::fs::create_dir_all(target_dir)?;
+        AnchoredDir::open(&std::fs::canonicalize(target_dir)?)
+    })
+}
+
+/// [`sync_skills_into`] for a sandboxed session, which may be able to replace `target_dir` or a
+/// folder above it with a symlink to anywhere on the host.
+pub fn sync_skills_into_sandboxed(
+    home: &Path,
+    target_dir: &Path,
+    app_dir: &Path,
+    root_id: &str,
+) -> Vec<SyncOutcome> {
+    sync_into(
+        target_dir,
+        app_dir,
+        root_id,
+        &SyncOptions::default(),
+        || {
+            let (base, below) = linkless_base(home, target_dir)?;
+            base.create_child(&below)
+        },
+    )
+}
+
+/// The deepest folder above `target` that no sandbox can replace, and the path from there, which
+/// must hold no symlink: `home`, else the entry of `/` that `target` is under.
+fn linkless_base(home: &Path, target: &Path) -> Result<(AnchoredDir, PathBuf)> {
+    let base = if target.starts_with(home) {
+        home.to_path_buf()
+    } else {
+        target.components().take(2).collect()
+    };
+    let below = target.strip_prefix(&base)?.to_path_buf();
+    Ok((AnchoredDir::open(&std::fs::canonicalize(base)?)?, below))
+}
+
+/// What [`sync_skills_into_sandboxed`] leaves out of `target` because of a symlink, for the user.
+pub fn sandboxed_sync_skips(home: &Path, target: &Path, app_dir: &Path) -> Option<String> {
+    use nix::errno::Errno;
+    let mut managed = list_managed(&app_dir.join("skills"));
+    if managed.is_empty() {
+        return None;
+    }
+    let path = target.display();
+    let opened = linkless_base(home, target).and_then(|(base, below)| base.child(&below));
+    match opened {
+        Ok(dir) => {
+            managed.retain(|name| matches!(dir.read_link(Path::new(name)), Ok(Some(_))));
+            (!managed.is_empty()).then(|| {
+                format!(
+                    "AoE did not copy these skills to {path}, because a symlink with the same \
+                     name is there: {}. To get AoE's copy, remove the symlink and restart the \
+                     session.",
+                    managed.join(", ")
+                )
+            })
+        }
+        Err(error) => match error.downcast_ref::<Errno>() {
+            Some(Errno::ENOENT) => None,
+            Some(Errno::ELOOP | Errno::ENOTDIR) => Some(format!(
+                "AoE did not copy your skills to {path}, because that path goes through a \
+                 symlink or a file, which AoE does not follow for a sandboxed session. To get \
+                 them, use real folders there and restart the session."
+            )),
+            _ => Some(format!(
+                "AoE did not copy your skills to {path}, because it could not open that folder. \
+                 The log has the reason."
+            )),
+        },
+    }
+}
+
+/// Every write goes through the descriptor `open` returns, so a folder swapped for a symlink
+/// meanwhile cannot redirect one.
+fn sync_into(
+    target_dir: &Path,
+    app_dir: &Path,
+    root_id: &str,
+    options: &SyncOptions,
+    open: impl FnOnce() -> Result<AnchoredDir>,
+) -> Vec<SyncOutcome> {
     let managed_root = app_dir.join("skills");
-    recover_abandoned(target_dir, ABANDONED_AFTER);
     let scoped = !options.only.is_empty();
     let mut out = Vec::new();
-    let mut managed = Vec::new();
-    for skill in list_managed(&managed_root) {
-        managed.push(skill.clone());
-        if scoped && !options.only.contains(&skill) {
-            continue;
+    let managed = list_managed(&managed_root);
+    if managed.is_empty() && !target_dir.exists() {
+        return out;
+    }
+    let in_scope = |skill: &&String| !scoped || options.only.contains(*skill);
+    let target = match open() {
+        Ok(target) => target,
+        Err(error) => {
+            let message = format!("could not open the skills folder: {error:#}");
+            let failed = |skill: &String| SyncOutcome {
+                root: root_id.to_string(),
+                location: target_dir.to_string_lossy().into_owned(),
+                directory: skill.clone(),
+                status: SyncStatus::Error,
+                message: Some(message.clone()),
+            };
+            return managed.iter().filter(in_scope).map(failed).collect();
         }
+    };
+    recover_abandoned(&target, ABANDONED_AFTER);
+    for skill in managed.iter().filter(in_scope) {
         out.push(sync_one(
             &managed_root,
-            target_dir,
+            &target,
             root_id,
-            &skill,
-            options.replace.contains(&skill),
+            skill,
+            options.replace.contains(skill),
         ));
     }
     // A scoped sync must not withdraw another skill's copies: the user asked
     // about one skill, so the rest of the root is none of its business.
     if !scoped {
-        out.extend(remove_orphans(target_dir, root_id, &managed));
+        out.extend(remove_orphans(&target, root_id, &managed));
     }
     out.sort_by(|a, b| a.directory.cmp(&b.directory));
     out
@@ -938,14 +1048,14 @@ fn list_managed(managed_root: &Path) -> Vec<String> {
 
 fn sync_one(
     managed_root: &Path,
-    target_dir: &Path,
+    target: &AnchoredDir,
     root_id: &str,
     directory: &str,
     replace: bool,
 ) -> SyncOutcome {
     let outcome = |status, message: Option<String>| SyncOutcome {
         root: root_id.to_string(),
-        location: target_dir.to_string_lossy().into_owned(),
+        location: target.path().to_string_lossy().into_owned(),
         directory: directory.to_string(),
         status,
         message,
@@ -958,11 +1068,11 @@ fn sync_one(
         Ok(d) => d,
         Err(e) => return outcome(SyncStatus::Error, Some(describe(e))),
     };
-    let dest = target_dir.join(directory);
+    let dest = target.path().join(directory);
     let owned = ownership(&dest, root_id, directory);
     // The user asked for this one by name, so take it over.
     if replace && matches!(owned, Ownership::Foreign | Ownership::Drifted) {
-        return match install(&src, &dest, target_dir, root_id, directory, &src_digest) {
+        return match install(&src, target, root_id, directory, &src_digest) {
             Ok(()) => outcome(SyncStatus::Updated, Some("replaced on request".to_string())),
             Err(e) => outcome(SyncStatus::Error, Some(describe(e))),
         };
@@ -977,72 +1087,76 @@ fn sync_one(
             Some("the propagated copy was edited in place; preserving it".to_string()),
         ),
         Ownership::Clean { digest } if digest == src_digest => outcome(SyncStatus::Unchanged, None),
-        Ownership::Clean { .. } => {
-            match install(&src, &dest, target_dir, root_id, directory, &src_digest) {
-                Ok(()) => outcome(SyncStatus::Updated, None),
-                Err(e) => outcome(SyncStatus::Error, Some(describe(e))),
-            }
-        }
-        Ownership::Absent => {
-            match install(&src, &dest, target_dir, root_id, directory, &src_digest) {
-                Ok(()) => outcome(SyncStatus::Created, None),
-                Err(e) => outcome(SyncStatus::Error, Some(describe(e))),
-            }
-        }
+        Ownership::Clean { .. } => match install(&src, target, root_id, directory, &src_digest) {
+            Ok(()) => outcome(SyncStatus::Updated, None),
+            Err(e) => outcome(SyncStatus::Error, Some(describe(e))),
+        },
+        Ownership::Absent => match install(&src, target, root_id, directory, &src_digest) {
+            Ok(()) => outcome(SyncStatus::Created, None),
+            Err(e) => outcome(SyncStatus::Error, Some(describe(e))),
+        },
     }
 }
 
 /// Stage a copy of `src` beside `dest`, stamp the marker, then swap it in.
 fn install(
     src: &Path,
-    dest: &Path,
-    target_dir: &Path,
+    target: &AnchoredDir,
     root_id: &str,
     directory: &str,
     digest: &str,
 ) -> Result<(), SkillError> {
     validate_skill_md_at(src, directory)?;
-    std::fs::create_dir_all(target_dir)?;
-    let staging = new_staging_dir(target_dir)?;
-    let build = (|| -> Result<(), SkillError> {
-        copy_tree_no_symlinks(src, &staging).map_err(SkillError::Io)?;
+    let (staging, dest) = (
+        PathBuf::from(format!("{STAGING_PREFIX}{}", Uuid::new_v4())),
+        Path::new(directory),
+    );
+    let build = (|| -> Result<()> {
+        let staged = target.create_child(&staging)?;
+        copy_tree_no_symlinks(src, &staged)?;
         let marker = PropagationMarker {
             version: MARKER_VERSION,
             root: root_id.to_string(),
             directory: directory.to_string(),
             digest: digest.to_string(),
         };
-        let encoded = serde_json::to_string_pretty(&marker)
-            .map_err(|e| SkillError::Io(anyhow::Error::new(e)))?;
-        std::fs::write(staging.join(PROPAGATION_MARKER), encoded)?;
+        let mode = std::fs::Permissions::from_mode(0o644);
+        let encoded = serde_json::to_string_pretty(&marker)?;
+        write_new(
+            &staged,
+            Path::new(PROPAGATION_MARKER),
+            &mut encoded.as_bytes(),
+            mode,
+        )?;
         Ok(())
     })();
     if let Err(e) = build {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e);
+        let _ = target.remove_staged_dir(&staging);
+        return Err(SkillError::Io(e));
     }
 
-    let backup = dest
-        .exists()
-        .then(|| target_dir.join(format!("{BACKUP_PREFIX}{}.{directory}", Uuid::new_v4())));
+    let backup = target
+        .entry_stat(dest)
+        .map_err(SkillError::Io)?
+        .map(|_| PathBuf::from(format!("{BACKUP_PREFIX}{}.{directory}", Uuid::new_v4())));
     if let Some(backup) = &backup {
-        if let Err(e) = std::fs::rename(dest, backup) {
-            let _ = std::fs::remove_dir_all(&staging);
+        if let Err(e) = rename_in(target, dest, backup) {
+            let _ = target.remove_staged_dir(&staging);
             return Err(e.into());
         }
     }
-    match std::fs::rename(&staging, dest) {
+    match rename_in(target, &staging, dest) {
         Ok(()) => {
             if let Some(backup) = &backup {
-                let _ = std::fs::remove_dir_all(backup);
+                let _ = target.remove_staged_dir(backup);
             }
             Ok(())
         }
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = target.remove_staged_dir(&staging);
             if let Some(backup) = &backup {
                 // Put the user's directory back before surfacing the failure.
-                if let Err(error) = std::fs::rename(backup, dest) {
+                if let Err(error) = rename_in(target, backup, dest) {
                     tracing::error!(target: "session.skills", dest = %dest.display(), backup = %backup.display(), %error,
                         "failed to restore user skill dir from backup"
                     );
@@ -1053,11 +1167,20 @@ fn install(
     }
 }
 
+fn rename_in(dir: &AnchoredDir, from: &Path, to: &Path) -> std::io::Result<()> {
+    Ok(nix::fcntl::renameat(
+        dir.descriptor(),
+        from,
+        dir.descriptor(),
+        to,
+    )?)
+}
+
 /// Drop copies AoE deployed whose managed source is gone. A drifted copy is kept
 /// and reported: the user edited it, so deleting it would destroy their work.
-fn remove_orphans(target_dir: &Path, root_id: &str, managed: &[String]) -> Vec<SyncOutcome> {
+fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Vec<SyncOutcome> {
     let mut out = Vec::new();
-    let entries = match std::fs::read_dir(target_dir) {
+    let entries = match std::fs::read_dir(target.path()) {
         Ok(e) => e,
         Err(_) => return out,
     };
@@ -1068,15 +1191,15 @@ fn remove_orphans(target_dir: &Path, root_id: &str, managed: &[String]) -> Vec<S
         }
         let outcome = |status, message: Option<String>| SyncOutcome {
             root: root_id.to_string(),
-            location: target_dir.to_string_lossy().into_owned(),
+            location: target.path().to_string_lossy().into_owned(),
             directory: name.clone(),
             status,
             message,
         };
         match ownership(&entry.path(), root_id, &name) {
-            Ownership::Clean { .. } => match std::fs::remove_dir_all(entry.path()) {
+            Ownership::Clean { .. } => match target.remove_staged_dir(Path::new(&name)) {
                 Ok(()) => out.push(outcome(SyncStatus::Removed, None)),
-                Err(e) => out.push(outcome(SyncStatus::Error, Some(e.to_string()))),
+                Err(e) => out.push(outcome(SyncStatus::Error, Some(format!("{e:#}")))),
             },
             Ownership::Drifted => out.push(outcome(
                 SyncStatus::Conflict,
@@ -1099,7 +1222,7 @@ fn describe(error: SkillError) -> String {
         | SkillError::Collision(m)
         | SkillError::ReadOnly(m)
         | SkillError::Moved(m) => m,
-        SkillError::Io(e) => e.to_string(),
+        SkillError::Io(e) => format!("{e:#}"),
     }
 }
 
@@ -1168,12 +1291,22 @@ pub fn sync_all_roots(
 }
 
 /// Reconcile the managed store into the one root `agent` is the primary consumer of.
+/// `sandboxed_home` is the host home when the launching session is sandboxed.
 pub fn sync_for_agent(
     roots: &[SkillRoot],
     app_dir: &Path,
     agent: &str,
+    sandboxed_home: Option<&Path>,
 ) -> Option<Vec<SyncOutcome>> {
     let root = primary_root_for_agent(roots, agent)?;
+    if let Some(home) = sandboxed_home {
+        return Some(sync_skills_into_sandboxed(
+            home,
+            &root.configured,
+            app_dir,
+            &root.marker,
+        ));
+    }
     // Never replaces: a session launching must not overwrite a skill the user
     // wrote by hand, no matter what the managed store contains.
     Some(sync_into_root(root, app_dir, &SyncOptions::default()))
@@ -1300,8 +1433,8 @@ const BACKUP_PREFIX: &str = ".tmp-backup-";
 const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Clean up after a process that died mid-swap.
-fn recover_abandoned(target_dir: &Path, abandoned_after: std::time::Duration) {
-    let Ok(entries) = std::fs::read_dir(target_dir) else {
+fn recover_abandoned(target: &AnchoredDir, abandoned_after: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(target.path()) else {
         return;
     };
     for entry in entries.flatten() {
@@ -1321,7 +1454,7 @@ fn recover_abandoned(target_dir: &Path, abandoned_after: std::time::Duration) {
             continue;
         }
         if is_stage {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = target.remove_staged_dir(Path::new(&name));
             continue;
         }
         // `.tmp-backup-<uuid>.<directory>`: recover the name it was moved from.
@@ -1332,15 +1465,14 @@ fn recover_abandoned(target_dir: &Path, abandoned_after: std::time::Duration) {
         else {
             continue;
         };
-        let dest = target_dir.join(directory);
-        if dest.exists() {
+        if target.path().join(directory).exists() {
             // The swap landed and only the cleanup was lost.
-            let _ = std::fs::remove_dir_all(entry.path());
-        } else if std::fs::rename(entry.path(), &dest).is_ok() {
+            let _ = target.remove_staged_dir(Path::new(&name));
+        } else if rename_in(target, Path::new(&name), Path::new(directory)).is_ok() {
             warn!(
                 target: "session.skills",
                 directory,
-                root = %target_dir.display(),
+                root = %target.path().display(),
                 "restored a skill left behind by an interrupted sync"
             );
         }
@@ -1370,13 +1502,13 @@ struct CopyBudget {
 
 /// Recursively copy `src` into `dst`, refusing links, special files, and
 /// packages large enough to exhaust disk or memory through an adoption request.
-fn copy_tree_no_symlinks(src: &Path, dst: &Path) -> Result<(), anyhow::Error> {
+fn copy_tree_no_symlinks(src: &Path, dst: &AnchoredDir) -> Result<(), anyhow::Error> {
     copy_tree_bounded(src, dst, 0, &mut CopyBudget::default(), COPY_LIMITS)
 }
 
 fn copy_tree_bounded(
     src: &Path,
-    dst: &Path,
+    dst: &AnchoredDir,
     depth: usize,
     budget: &mut CopyBudget,
     limits: CopyLimits,
@@ -1384,16 +1516,16 @@ fn copy_tree_bounded(
     if depth > limits.depth {
         bail!("skill package exceeds the maximum directory depth");
     }
-    std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let ft = entry.file_type()?;
         let from = entry.path();
-        let to = dst.join(entry.file_name());
+        let name = entry.file_name();
+        let to = Path::new(&name);
         if ft.is_symlink() {
             bail!("refusing to copy symlink {}", from.display());
         } else if ft.is_dir() {
-            copy_tree_bounded(&from, &to, depth + 1, budget, limits)?;
+            copy_tree_bounded(&from, &dst.create_child(to)?, depth + 1, budget, limits)?;
         } else if ft.is_file() {
             budget.files += 1;
             if budget.files > limits.files {
@@ -1401,20 +1533,34 @@ fn copy_tree_bounded(
             }
             let remaining = limits.total_bytes.saturating_sub(budget.bytes);
             let allowed = remaining.min(limits.file_bytes);
-            let input = std::fs::File::open(&from)?;
-            let mut output = std::fs::File::create(&to)?;
-            let copied = std::io::copy(&mut input.take(allowed + 1), &mut output)?;
+            let mut input = std::fs::File::open(&from)?.take(allowed + 1);
+            let copied = write_new(dst, to, &mut input, entry.metadata()?.permissions())?;
             if copied > allowed {
                 bail!("skill package exceeds a file or total byte limit");
             }
-            output.flush()?;
-            std::fs::set_permissions(&to, entry.metadata()?.permissions())?;
             budget.bytes += copied;
         } else {
             bail!("refusing to copy special file {}", from.display());
         }
     }
+    let mode = std::fs::metadata(src)?.permissions().mode() & 0o755 | 0o700;
+    std::fs::File::from(dst.descriptor().try_clone_to_owned()?)
+        .set_permissions(std::fs::Permissions::from_mode(mode))?;
     Ok(())
+}
+
+fn write_new(
+    dir: &AnchoredDir,
+    name: &Path,
+    content: &mut impl Read,
+    permissions: std::fs::Permissions,
+) -> Result<u64> {
+    let mut file = dir
+        .create_new_regular(name)?
+        .with_context(|| format!("{} already exists", name.display()))?;
+    let written = std::io::copy(content, &mut file)?;
+    file.set_permissions(permissions)?;
+    Ok(written)
 }
 
 fn rename_staging(staging: &Path, destination: &Path, collision: &str) -> Result<(), SkillError> {
@@ -1825,6 +1971,37 @@ mod tests {
     }
 
     #[test]
+    fn a_sandboxed_sync_never_writes_through_a_symlink() {
+        use std::os::unix::fs::symlink;
+        for (link, outside, sandboxed) in [
+            ("work/store/skills", ".claude/skills", true),
+            ("work/store", ".claude", true),
+            ("work/store/skills/shared", "elsewhere", true),
+            ("work/store/skills", "elsewhere", false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (home, app) = (tmp.path().join("home"), tmp.path().join("app"));
+            create_skill(&app, "shared", Some("d")).unwrap();
+            let outside = home.join(outside);
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::create_dir_all(home.join(link).parent().unwrap()).unwrap();
+            symlink(&outside, home.join(link)).unwrap();
+            let roots = skill_roots(
+                &home,
+                |tool| (tool == "claude").then(|| home.join("work/store")),
+                |_| None,
+            );
+
+            sync_for_agent(&roots, &app, "claude", sandboxed.then_some(&home)).unwrap();
+
+            let written = std::fs::read_dir(&outside).unwrap().count();
+            assert_eq!(written == 0, sandboxed, "{link}");
+            let skipped = sandboxed_sync_skips(&home, &home.join("work/store/skills"), &app);
+            assert!(skipped.is_some(), "{link}");
+        }
+    }
+
+    #[test]
     fn replace_takes_over_only_what_the_user_named() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -1855,7 +2032,7 @@ mod tests {
             .unwrap()
             .contains("the user's own"));
 
-        sync_for_agent(&roots_in(&home), &app, "claude").unwrap();
+        sync_for_agent(&roots_in(&home), &app, "claude", None).unwrap();
         assert!(std::fs::read_to_string(target.join("spared/SKILL.md"))
             .unwrap()
             .contains("the user's own"));
@@ -1873,14 +2050,15 @@ mod tests {
         write_skill(&target, &stage, "x", "d");
         write_skill(&target, &backup, "review", "the user's own");
 
-        recover_abandoned(&target, std::time::Duration::from_secs(60 * 60));
+        let anchored = AnchoredDir::open(&target).unwrap();
+        recover_abandoned(&anchored, std::time::Duration::from_secs(60 * 60));
         assert!(
             target.join(&stage).exists(),
             "a recent leftover belongs to a live sync"
         );
         assert!(target.join(&backup).exists());
 
-        recover_abandoned(&target, std::time::Duration::ZERO);
+        recover_abandoned(&anchored, std::time::Duration::ZERO);
         assert!(
             !target.join(&stage).exists(),
             "an abandoned staging copy is reproducible litter"

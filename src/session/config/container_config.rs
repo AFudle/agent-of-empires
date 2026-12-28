@@ -1867,7 +1867,7 @@ fn seed_sandbox_dir_from(
 
     let app_dir = crate::session::get_app_dir().ok();
     if let Some(app_dir) = app_dir {
-        sync_managed_skills_into_sandbox(mount, &sandbox_dir, &app_dir, auto_propagate);
+        sync_managed_skills_into_sandbox(mount, home, &sandbox_dir, &app_dir, auto_propagate);
     }
 
     Ok(sandbox_dir)
@@ -1877,6 +1877,7 @@ fn seed_sandbox_dir_from(
 /// Only roots within the mirrored agent directory have a sandbox target.
 fn sync_managed_skills_into_sandbox(
     mount: &AgentConfigMount,
+    home: &Path,
     sandbox_dir: &Path,
     app_dir: &Path,
     auto_propagate: bool,
@@ -1884,33 +1885,65 @@ fn sync_managed_skills_into_sandbox(
     if !auto_propagate {
         return;
     }
-    // The sandbox mirrors the default layout, wherever the host store is.
-    let roots = crate::session::skills_model::skill_roots(Path::new("/"), |_| None, |_| None);
-    let Some(root) = crate::session::skills_model::primary_root_for_agent(&roots, mount.tool_name)
-    else {
+    let Some((root_id, target)) = sandbox_skills_target(mount, sandbox_dir) else {
         return;
     };
+    // Never replaces: a container starting must not overwrite a skill the user
+    // put in the sandbox by hand.
+    let outcomes =
+        crate::session::skills_model::sync_skills_into_sandboxed(home, &target, app_dir, &root_id);
+    crate::session::skills_model::log_sync_outcomes(
+        &format!("sandbox:{}", mount.tool_name),
+        &outcomes,
+    );
+}
+
+/// The skills folders the launch of `tool` fills in the session's own agent stores.
+pub(crate) fn sandbox_skills_dirs(
+    tool: &str,
+    command: Option<&str>,
+    session: &super::SessionConfig,
+    home: &Path,
+    instance_id: &str,
+) -> Vec<PathBuf> {
+    let Some(agent) = resolve_active_agent(tool, command, session) else {
+        return Vec::new();
+    };
+    let declared = session.agent_config_dir_for(tool, home);
+    let plugin_agent = declared_sandbox_agent(tool, command, session);
+    launch_config_mounts(plugin_agent.as_ref().map(|agent| agent.contribution()))
+        .iter()
+        .filter(|mount| mount.tool_name == agent.name)
+        .filter_map(|mount| {
+            let store = match &declared {
+                Some(dir) => dir.join(SANDBOX_PRIVATE_SUBDIR).join(instance_id),
+                None => sandbox_dir_for(mount, home, Some(instance_id)).ok()?,
+            };
+            Some(sandbox_skills_target(mount, &store)?.1)
+        })
+        .collect()
+}
+
+/// The root id and folder of `mount`'s skills inside `sandbox_dir`.
+fn sandbox_skills_target(
+    mount: &AgentConfigMount,
+    sandbox_dir: &Path,
+) -> Option<(String, PathBuf)> {
+    // The sandbox mirrors the default layout, wherever the host store is.
+    let roots = crate::session::skills_model::skill_roots(Path::new("/"), |_| None, |_| None);
+    let root = crate::session::skills_model::primary_root_for_agent(&roots, mount.tool_name)?;
     let Some(suffix) = root.relative_path.strip_prefix(mount.host_rel.as_str()) else {
         tracing::debug!(target: "session.skills",
             agent = mount.tool_name,
             root = %root.id,
             "skills root is outside the sandboxed config dir; host only"
         );
-        return;
+        return None;
     };
-    let target = sandbox_dir.join(suffix.trim_start_matches('/'));
-    // Never replaces: a container starting must not overwrite a skill the user
-    // put in the sandbox by hand.
-    let outcomes = crate::session::skills_model::sync_skills_into(
-        &target,
-        app_dir,
-        &root.id,
-        &crate::session::skills_model::SyncOptions::default(),
-    );
-    crate::session::skills_model::log_sync_outcomes(
-        &format!("sandbox:{}", mount.tool_name),
-        &outcomes,
-    );
+    Some((
+        root.id.to_string(),
+        sandbox_dir.join(suffix.trim_start_matches('/')),
+    ))
 }
 
 /// Compute volume mount paths for Docker container.
@@ -5322,9 +5355,9 @@ mod tests {
                 .find(|mount| mount.tool_name == tool && mount.container_suffix == role)
                 .unwrap();
             let skill = sandbox.join("skills/shared/SKILL.md");
-            sync_managed_skills_into_sandbox(mount, &sandbox, &app_dir, false);
+            sync_managed_skills_into_sandbox(mount, dir.path(), &sandbox, &app_dir, false);
             assert!(!skill.exists(), "{tool} propagated without opt-in");
-            sync_managed_skills_into_sandbox(mount, &sandbox, &app_dir, true);
+            sync_managed_skills_into_sandbox(mount, dir.path(), &sandbox, &app_dir, true);
             assert_eq!(skill.is_file(), expected, "{tool} at {role}");
         }
     }
