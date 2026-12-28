@@ -1999,7 +1999,7 @@ esac
     }
 
     fn fork_child() -> (Instance, PathBuf) {
-        let mut child = Instance::new("child", "/tmp");
+        let mut child = Instance::new("child", "/nonexistent/project");
         child.tool = "claude".into();
         child.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
         child.sandbox_info.as_mut().unwrap().image = "aoe-sandbox:test".into();

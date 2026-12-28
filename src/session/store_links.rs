@@ -367,6 +367,28 @@ mod tests {
         }
     }
 
+    /// macOS has `/tmp` and `/var` as symlinks, and some hosts have `/home` as one.
+    #[test]
+    #[serial_test::serial]
+    fn a_home_below_a_symlink_is_safe_unless_a_sandbox_holds_the_folder_it_leads_to() {
+        let _app = crate::session::test_support::isolate_app_dir();
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("real/user/project")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("home")).unwrap();
+        let store = root.join("home/user/.claude/sandbox-v2");
+        for (project, refused) in [
+            ("home/user/project", false),
+            ("real/user/project", false),
+            ("real", true),
+        ] {
+            let project = root.join(project);
+            let own = || planned_mounts(project.to_str().unwrap(), None, &[]);
+            let checked = ensure_safe_links(std::slice::from_ref(&store), own);
+            assert_eq!(checked.is_err(), refused, "{project:?}: {checked:?}");
+        }
+    }
+
     #[test]
     fn a_missing_folder_has_each_spelling_its_filesystem_accepts() {
         let root = tempfile::tempdir().unwrap();

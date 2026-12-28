@@ -3256,7 +3256,7 @@ time.sleep(60)
 
     /// Stores a sandboxed structured row of `tool` whose isolated config roots exist.
     fn store_sandboxed_row(id: &str, tool: &str) -> crate::session::SandboxInfo {
-        let mut row = crate::session::Instance::new(id, "/tmp");
+        let mut row = crate::session::Instance::new(id, "/nonexistent/project");
         row.id = id.into();
         row.tool = tool.into();
         row.view = crate::session::View::Structured;
@@ -5730,7 +5730,7 @@ time.sleep(60)
 
     /// Stores a sandboxed session whose native content is ready to launch.
     fn seed_sandboxed_row(session_id: &str, sandbox: &SandboxInfo) {
-        let mut row = crate::session::Instance::new(session_id, "/tmp");
+        let mut row = crate::session::Instance::new(session_id, "/nonexistent/project");
         row.id = session_id.into();
         row.tool = "claude-code".into();
         row.sandbox_info = Some(sandbox.clone());
