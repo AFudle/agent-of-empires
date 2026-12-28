@@ -636,8 +636,13 @@ impl ConversationCarry {
 
     pub fn run_for(&self, instance: &mut Instance) -> Result<bool> {
         if instance.is_sandboxed() {
-            let home = dirs::home_dir().context("Could not find home directory")?;
-            container_config::ensure_unlinked(&home, &self.target_root)?;
+            container_config::ensure_stores_unlinked(
+                &instance.tool,
+                Some(&instance.get_tool_command()),
+                &resolve_config_or_warn(&instance.effective_profile()).session,
+                &dirs::home_dir().context("Could not find home directory")?,
+                &instance.id,
+            )?;
         }
         let destination = instance.attested_carry_destination()?;
         let fork_parent = instance.unwritten_fork_parent();
@@ -790,15 +795,6 @@ pub(crate) fn carry_fork_parent(instance: &mut Instance) -> Result<()> {
     });
     if !is_claude_parent {
         return Ok(());
-    }
-    if instance.is_sandboxed() {
-        container_config::ensure_stores_unlinked(
-            &instance.tool,
-            Some(&instance.get_tool_command()),
-            &resolve_config_or_warn(&instance.effective_profile()).session,
-            &dirs::home_dir().context("Could not find home directory")?,
-            &instance.id,
-        )?;
     }
     let destination = match instance.attested_carry_destination() {
         Ok(destination) => destination,
