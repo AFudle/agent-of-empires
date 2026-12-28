@@ -308,32 +308,50 @@ pub fn structured_fork_profile_compatible(
     let same_profile = crate::session::config::effective_profile(parent.0)
         == crate::session::config::effective_profile(child.0);
     let builtin_name = structured_fork_capable(tool, agent_name);
-    if builtin_name && same_profile && parent.1 == child.1 {
+    let registry = crate::acp::AgentRegistry::with_defaults();
+    // A built-in row runs the same adapter wherever it is launched from.
+    let builtin_row = registry.builtin_row(resolved).is_some();
+    if builtin_name && (builtin_row || (same_profile && parent.1 == child.1)) {
         return true;
     }
-    let registry = crate::acp::AgentRegistry::with_defaults();
     let launch = |(profile, project_path): (&str, &std::path::Path)| {
         let config = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
             profile,
             project_path,
         );
         let name = spawn_name(&registry, &config.session, tool, agent_name);
-        let row = registry
-            .launched_row(&name, &config.session)
-            .map(|row| row.id.clone());
+        let launched = registry.launched_row(&name, &config.session);
+        let row = launched.map(|row| row.id.clone());
         let command = config.session.agent_acp_cmd.get(&name).cloned();
-        // Only what config sets: what the adapter inherits underneath depends on the row and
-        // `inherit_host_environment`, both compared here.
+        // The stores compared are those config sets: what the adapter inherits underneath
+        // follows the row and `inherit_host_environment`, both compared too.
         let mut env =
             crate::session::environment::resolve_host_environment_pairs(&config.environment);
         crate::acp::supervisor::apply_declared_config_dir(&mut env, &config, tool, &name, &name);
-        let folders = ["CLAUDE_CONFIG_DIR", "HOME"].map(|key| {
+        const KEYS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "HOME"];
+        let folders = KEYS.map(|key| {
             env.iter()
-                .find(|(name, _)| name == key)
+                .find(|(name, value)| name == key && !value.is_empty())
                 .map(|(_, value)| std::path::PathBuf::from(value))
         });
+        // A relative folder is unknown from the adapter's defaults or the Daemon too.
+        let defaults = launched.and_then(|row| row.spec.plugin_env.as_ref());
+        let inherited = KEYS.iter().flat_map(|&key| {
+            let default = defaults.and_then(|env| env.defaults.get(key));
+            [default.cloned(), std::env::var(key).ok()]
+        });
         let unknown = !config.host_hooks.before_session.is_empty()
-            || folders.iter().flatten().any(|dir| dir.is_relative());
+            || folders
+                .iter()
+                .cloned()
+                .chain(
+                    inherited
+                        .flatten()
+                        .filter(|value| !value.is_empty())
+                        .map(|value| Some(value.into())),
+                )
+                .flatten()
+                .any(|dir: std::path::PathBuf| dir.is_relative());
         let store = (
             folders.map(|dir| {
                 dir.map(|dir| {
@@ -353,8 +371,7 @@ pub fn structured_fork_profile_compatible(
     }
     let row = registry.resolved(resolved).map(|row| row.id.clone());
     structured_fork_capable(bundled_name(&registry, resolved), None)
-        && (registry.builtin_row(resolved).is_some()
-            || (same_launch && to.0 .0 == row && comparable))
+        && (builtin_row || (same_launch && to.0 .0 == row && comparable))
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
