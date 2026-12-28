@@ -549,7 +549,7 @@ async fn apply_ws_message(
             // which go in front. A bounded reset the held rows do not run
             // through is rebuilt from the tail, since they may leave a gap.
             let t = &mut state.transcript;
-            t.drop_withdrawn(&withdrawn);
+            t.drop_withdrawn(&withdrawn, &rows);
             let covers = t.oldest_seq != 0
                 && t.oldest_seq <= base_seq + 1
                 && t.rows_seq >= base_seq

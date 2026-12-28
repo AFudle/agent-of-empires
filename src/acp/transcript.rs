@@ -1531,6 +1531,18 @@ pub fn upsert_transcript_row(rows: &mut Vec<TranscriptRow>, incoming: Transcript
     rows[idx] = row;
 }
 
+/// Drop the held rows a snapshot withdraws, before merging its `rows`. One the snapshot
+/// also has at the same time is the live row, and stays.
+pub fn drop_withdrawn_rows(
+    held: &mut Vec<TranscriptRow>,
+    withdrawn: &[String],
+    rows: &[TranscriptRow],
+) {
+    held.retain(|r| {
+        !withdrawn.contains(&r.id) || rows.iter().any(|live| live.id == r.id && live.at == r.at)
+    });
+}
+
 /// [`upsert_transcript_row`] for a whole snapshot: one id index for the rows
 /// already held, so merging N rows costs one scan instead of N. A connect
 /// replays the session's entire transcript, so the per-row scan made every

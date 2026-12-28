@@ -34,8 +34,9 @@ use crate::acp::state::{
     PendingWakeup, PlanStepStatus, SessionNotice, SessionUsage, SubagentRecord, SubagentState,
 };
 use crate::acp::transcript::{
-    label_handoff, merge_transcript_rows, patch_transcript_row, prepend_transcript_rows,
-    upsert_transcript_row, TranscriptDelta, TranscriptRow, TranscriptRowKind,
+    drop_withdrawn_rows, label_handoff, merge_transcript_rows, patch_transcript_row,
+    prepend_transcript_rows, upsert_transcript_row, TranscriptDelta, TranscriptRow,
+    TranscriptRowKind,
 };
 
 #[derive(Debug, Clone)]
@@ -291,10 +292,10 @@ impl AcpTranscript {
         self.projection_revision += 1;
     }
 
-    /// Drop the held rows a snapshot reports withdrawn.
-    pub fn drop_withdrawn(&mut self, ids: &[String]) {
+    /// See [`drop_withdrawn_rows`].
+    pub fn drop_withdrawn(&mut self, ids: &[String], rows: &[TranscriptRow]) {
         if !ids.is_empty() {
-            self.server_rows.retain(|r| !ids.contains(&r.id));
+            drop_withdrawn_rows(&mut self.server_rows, ids, rows);
             self.projection_revision += 1;
         }
     }

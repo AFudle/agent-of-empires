@@ -3244,7 +3244,7 @@ mod tests {
     async fn a_withdrawn_notice_leaves_the_history_a_client_holds() {
         use crate::acp::protocol::{ReplayQuery, ReplayResponse};
         use crate::acp::transcript::{
-            merge_transcript_rows, prepend_transcript_rows, TranscriptRow,
+            drop_withdrawn_rows, merge_transcript_rows, prepend_transcript_rows, TranscriptRow,
         };
         let _home = crate::session::test_support::isolate_app_dir();
         let prompt = crate::acp::state::test_support::prompt;
@@ -3298,18 +3298,25 @@ mod tests {
                 for (seq, event) in (1..=cut).zip(&log) {
                     model.apply_event(seq, event);
                 }
-                let mut held = model.into_rows();
-                let (_, snapshot, ..) =
-                    connect_snapshots(&state, &format!("since={cut}&bounded=0")).await;
-                let withdrawn = snapshot["withdrawn"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                held.retain(|r| !withdrawn.contains(&r.id.as_str().into()));
-                let rows: Vec<TranscriptRow> =
-                    serde_json::from_value(snapshot["rows"].clone()).unwrap();
-                merge_transcript_rows(&mut held, rows);
-                assert_eq!(texts(&held).join(" "), want, "resumed at {cut} of {head}");
+                let query = format!("since={cut}&bounded=0");
+                let (_, snapshot, ..) = connect_snapshots(&state, &query).await;
+                let list = |field: &str| {
+                    snapshot
+                        .get(field)
+                        .cloned()
+                        .unwrap_or(serde_json::json!([]))
+                };
+                let withdrawn: Vec<String> = serde_json::from_value(list("withdrawn")).unwrap();
+                let rows: Vec<TranscriptRow> = serde_json::from_value(list("rows")).unwrap();
+                // A lagged client reloads the tail before the snapshot arrives.
+                for (client, mut held) in [
+                    ("resumed", model.into_rows()),
+                    ("lagged", page(0, None).await),
+                ] {
+                    drop_withdrawn_rows(&mut held, &withdrawn, &rows);
+                    merge_transcript_rows(&mut held, rows.clone());
+                    assert_eq!(texts(&held).join(" "), want, "{client} at {cut} of {head}");
+                }
             }
         }
     }

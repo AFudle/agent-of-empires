@@ -353,6 +353,8 @@ export function reducer(state: AcpState, action: Action): AcpState {
     case "frames": {
       // Frames feed control state; the transcript comes from the server-folded rows.
       let next = action.frames.reduce(applyEvent, state);
+      // Frames without rows catch control state up below rows that already reflect them.
+      if (!action.rows) next = { ...next, activity: state.activity };
       if (action.rows && action.rows.length > 0)
         next = withServerRows(next, mergeServerRows(next.activity, action.rows));
       next = labelFailedHandoffs(next, failedHandoffsIn(action.frames));

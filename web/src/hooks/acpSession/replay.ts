@@ -243,7 +243,8 @@ async function fetchForward(
     }
     overlapped = false;
     if ((data.frames ?? []).length > 0 || pageRows.length > 0) {
-      dispatch({ kind: "frames", frames: data.frames ?? [], rows: toActivityRows(pageRows, sid) });
+      const rows = legs === "frames" ? undefined : toActivityRows(pageRows, sid);
+      dispatch({ kind: "frames", frames: data.frames ?? [], rows });
     }
     const next = data.next_cursor;
     if (!(data.has_more && next != null && next > cursor && next < target)) break;

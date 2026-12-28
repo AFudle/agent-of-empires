@@ -737,6 +737,10 @@ describe("integration lost", () => {
     const withdrawn = ["notice-sandbox-store"];
     expect(texts(run(held, { kind: "transcript_snapshot", rows, withdrawn }))).toEqual(["p1", "p2", "p3", "new"]);
     expect(texts(run(held, { kind: "transcript_snapshot", rows: [], withdrawn }))).toEqual(["p1", "p2"]);
+    // A cached cursor catches control state up from frames below a tail that already reflects them.
+    const tail = run(empty(), { kind: "frames", frames: [], rows, oldestSeq: 1 });
+    const { frame: old } = frame(4, withdrawal) as Extract<Action, { kind: "frame" }>;
+    expect(texts(run(tail, { kind: "frames", frames: [old] }))).toEqual(["p3", "new"]);
     const live = { kind: "transcript_snapshot" as const, rows: [row("notice-sandbox-store", "new"), row("p4")] };
     expect(texts(run(replayed, { ...live, withdrawn }))).toEqual(["p1", "p2", "p3", "new", "p4"]);
   });
