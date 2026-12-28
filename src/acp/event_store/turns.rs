@@ -1537,6 +1537,7 @@ mod tests {
         let cases: Vec<(Vec<Event>, &str, &[&str])> = vec![
             // A tool change assigns B with no reset event.
             (vec![a(), a1(), b()], "B", &[]),
+            (vec![a(), a1(), b()], "A", &["a1"]),
             (vec![a(), a1(), b(), b1()], "B", &["b1"]),
             (vec![a(), a1(), b(), b1(), a()], "A", &["a1"]),
             (vec![a(), a1(), a(), child("a2", "A")], "A", &["a1", "a2"]),
