@@ -175,9 +175,20 @@ fn claims_bundled(entry: &AgentIntegrationContribution) -> bool {
 }
 
 fn matches_bundled_store(entry: &AgentIntegrationContribution) -> bool {
-    entry.store.is_none()
-        || super::bundled_agents::definition(&entry.tool).and_then(|fallback| fallback.native_store)
-            == entry.store.as_ref()
+    let Some(declared) = &entry.store else {
+        return true;
+    };
+    super::bundled_agents::definition(&entry.tool)
+        .and_then(|fallback| fallback.native_store)
+        .is_some_and(|bundled| {
+            let mut declared = declared.clone();
+            if declared.conversation_files.is_none() {
+                declared
+                    .conversation_files
+                    .clone_from(&bundled.conversation_files);
+            }
+            declared == *bundled
+        })
 }
 
 /// The first API whose hosts apply a store on a plugin's own tool.
@@ -6638,41 +6649,68 @@ switches = ["--verbose", "--session"]
 
     #[test]
     fn a_store_applies_on_an_own_tool_or_when_it_equals_the_bundled_fallback() {
-        for (api, tool, id, var, dir, applies) in [
-            (68, "claude", "aoe.x", "CLAUDE_CONFIG_DIR", ".claude", true),
-            (75, "claude", "aoe.x", "CODEX_HOME", ".ssh", false),
+        const CLAUDE: &str = "CLAUDE_CONFIG_DIR";
+        let bundled = Some("projects/*/{session_id}.jsonl");
+        let other = Some("chats/*/{session_id}.jsonl");
+        for (api, tool, id, var, dir, files, applies) in [
+            (68, "claude", "aoe.x", CLAUDE, ".claude", None, true),
+            (75, "claude", "aoe.x", CLAUDE, ".claude", bundled, true),
+            (75, "claude", "aoe.x", CLAUDE, ".claude", other, false),
+            (75, "claude", "aoe.x", "CODEX_HOME", ".ssh", None, false),
+            (75, "claude", "acme.x", CLAUDE, ".claude", None, false),
+            // A grant from before own stores applied never showed them.
             (
-                75,
-                "claude",
+                74,
+                "example",
                 "acme.x",
-                "CLAUDE_CONFIG_DIR",
-                ".claude",
+                "EXAMPLE_HOME",
+                ".example",
+                None,
                 false,
             ),
-            // A grant from before own stores applied never showed them.
-            (74, "example", "acme.x", "EXAMPLE_HOME", ".example", false),
-            (75, "example", "acme.x", "EXAMPLE_HOME", ".example", true),
             (
                 75,
                 "example",
                 "acme.x",
-                "CLAUDE_CONFIG_DIR",
+                "EXAMPLE_HOME",
                 ".example",
+                None,
+                true,
+            ),
+            (75, "example", "acme.x", CLAUDE, ".example", None, false),
+            (
+                75,
+                "example",
+                "acme.x",
+                "CODEX_HOME",
+                ".example",
+                None,
                 false,
             ),
-            (75, "example", "acme.x", "CODEX_HOME", ".example", false),
             (
                 75,
                 "example",
                 "acme.x",
                 "CURSOR_CONFIG_DIR",
                 ".example",
+                None,
                 false,
             ),
-            (75, "example", "acme.x", "PI_CONFIG_DIR", ".example", false),
+            (
+                75,
+                "example",
+                "acme.x",
+                "PI_CONFIG_DIR",
+                ".example",
+                None,
+                false,
+            ),
         ] {
+            let files = files.map_or(String::new(), |files| {
+                format!("conversation_files = \"{files}\"\n")
+            });
             let manifest = format!(
-                "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n",
+                "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n{files}",
                 bundled_manifest(id, api, tool, "launch command")
             );
             let registry = test_registry(&[(manifest, true)]);
