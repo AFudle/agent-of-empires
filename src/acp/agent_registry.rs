@@ -388,6 +388,7 @@ impl AgentRegistry {
                     .granted_adapter_digest(plugin.id(), &acp.id)
                     .map(str::to_string);
             }
+            agent.approved_revision = plugins.approved_revision(plugin.id()).map(str::to_string);
             agent.provenance = Provenance::of_plugin(plugin.validation);
             agent.declared_profile = profile.cloned();
             if profile.is_some_and(|declared| {
@@ -1106,6 +1107,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A replaced and reapproved proxy at the same path is another row, so a failure recorded
+    /// under the earlier one no longer applies.
+    #[test]
+    #[serial_test::serial]
+    fn a_reapproved_proxy_makes_another_row() {
+        use crate::plugin::run_files::{approve_installed, reapprove_consent};
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        let dir = plugin_dir(&crate::plugin::plugins_dir().unwrap(), "acme.zeta");
+        let manifest = acp_manifest("acme.zeta", "zzzeta", "zeta-acp", &["zeta-cli"])
+            .replace(", \"LD_PRELOAD\"", "");
+        crate::session::test_support::install_agent_plugin("acme.zeta", &manifest);
+        let row = || {
+            crate::plugin::reload_registry();
+            let registry = AgentRegistry::with_snapshot(&crate::plugin::registry());
+            let row = registry.launched_row("zzzeta", &Default::default());
+            row.cloned().unwrap()
+        };
+        let before = row();
+        std::fs::write(dir.join("bin/proxy"), "replaced").unwrap();
+        let shown = reapprove_consent("acme.zeta").unwrap();
+        approve_installed("acme.zeta", &shown.fingerprint, &shown.adapter_digests).unwrap();
+        let after = row();
+        assert_eq!(before.proxy, after.proxy);
+        assert_ne!(before, after);
     }
 
     /// The agent a plugin adds itself has no built-in row to refuse, so its changed files left the

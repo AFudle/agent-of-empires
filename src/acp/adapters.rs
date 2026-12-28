@@ -333,12 +333,13 @@ fn plugin_install_digest(inputs_digest: &str, omit_optional: bool) -> String {
 }
 
 /// Runs `$0` when the container has it, else `$1`, with the arguments after it. A
-/// `.run.<pid>` file in the version it runs keeps a later install from removing that version. The
+/// `.run.<pid>` file in the version it runs, the folder publishing marked `.aoe-root`, keeps a later install from removing that version. The
 /// link is read again once the file is there, so an install that switched it first is noticed.
 pub const CONTAINER_LAUNCH_SCRIPT: &str = concat!(
     r#"b=$1; shift; if l=$(command -v "$0"); then b=$l; while t=$(readlink "$l"); do "#,
-    r#"case $t in */aoe-plugin-adapters/*) b=$t;; *) break;; esac; "#,
-    r#"v=${t##*/aoe-plugin-adapters/}; r=${t%/"${v#*/*/*/}"}/.run.$$; { echo > "$r"; } 2>/dev/null; "#,
+    r#"case $t in /*/aoe-plugin-adapters/*) b=$t;; *) break;; esac; "#,
+    r#"d=$t; while d=${d%/*}; [ "$d" ] && [ ! -e "$d/.aoe-root" ]; do :; done; "#,
+    r#"r=$d/.run.$$; [ "$d" ] && { echo > "$r"; } 2>/dev/null; "#,
     r#"[ "$(readlink "$l")" = "$t" ] && break; rm -f "$r"; done; fi; exec "$b" "$@""#,
 );
 

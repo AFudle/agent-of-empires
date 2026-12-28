@@ -188,7 +188,7 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$6"; [ -x "$t/$6/$3" ]; "#,
-    r#"mkdir -p "$p/bin"; o=$(readlink "$p/bin/$1" || :); "#,
+    r#"mkdir -p "$p/bin"; : > "$t/$6/.aoe-root"; o=$(readlink "$p/bin/$1" || :); "#,
     r#"ln -s "$t/$6/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
     r#"drop() { for r in "$1"/.run.*; do "#,
     r#"if [ -e "$r" ] && kill -0 "${r##*.}" 2>/dev/null; then return; fi; done; rm -rf "$1" || :; }; "#,
@@ -1404,15 +1404,15 @@ allowlist = ["ZZ_KEY"]
     fn a_reinstall_keeps_the_version_a_connector_runs_from() {
         use std::io::{BufRead, Write};
         let tmp = tempfile::tempdir().unwrap();
-        // An npm prefix may itself sit inside a `node_modules`.
+        // The prefix and the agent id may repeat the names the layout uses.
         let root = tmp.path().join("node_modules/prefix");
-        let versions = root.join("lib/aoe-plugin-adapters/acme.zeta/zeta");
+        let versions = root.join("lib/aoe-plugin-adapters/acme.zeta/aoe-plugin-adapters");
         let bin = "node_modules/pkg/cli.js";
         let plugin = NpmInstall {
             binary: "own-zeta".to_string(),
             package: "pkg@1.0.0".to_string(),
             plugin: Some(PluginLock {
-                key: "acme.zeta/zeta".to_string(),
+                key: "acme.zeta/aoe-plugin-adapters".to_string(),
                 bin: bin.to_string(),
                 image_binary: "zeta".to_string(),
                 dir: Default::default(),

@@ -71,6 +71,10 @@ pub struct ResolvedAcpAgent {
     /// `crate::acp::agent_profiles::resolve_session` for when its execution fields apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_profile: Option<aoe_plugin_api::agent_integration::AgentProfileDeclaration>,
+    /// The plugin revision this row was read under, so a replaced proxy at the same path
+    /// makes another row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_revision: Option<String>,
 }
 
 impl ResolvedAcpAgent {
@@ -115,6 +119,7 @@ impl ResolvedAcpAgent {
             proxy: None,
             unavailable: None,
             declared_profile: None,
+            approved_revision: None,
         }
     }
 
@@ -221,6 +226,7 @@ impl ResolvedAcpAgent {
             }),
             unavailable: None,
             declared_profile: None,
+            approved_revision: None,
         })
     }
 
