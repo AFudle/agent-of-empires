@@ -53,10 +53,16 @@ fn source_provenance(roots: &[SkillRoot], source: &str) -> Result<SkillProvenanc
 }
 
 async fn host_roots(state: &AppState) -> Result<Vec<SkillRoot>, Response> {
-    match state
-        .blocking_on_served_profile(skills_model::host_skill_roots)
+    let config = state
+        .blocking_on_served_profile(|profile| {
+            crate::session::config::profile_config::resolve_config_or_warn(
+                &crate::session::config::effective_profile(profile),
+            )
+        })
         .await
-    {
+        .map_err(task_error)?;
+    // Off the namespace lock: a store on a hung mount must not block profile changes.
+    match tokio::task::spawn_blocking(move || skills_model::host_skill_roots_in(&config)).await {
         Ok(Ok(roots)) => Ok(roots),
         Ok(Err(error)) => Err(skill_error(SkillError::Io(error))),
         Err(error) => Err(task_error(error)),

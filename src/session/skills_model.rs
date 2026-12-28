@@ -231,7 +231,13 @@ pub fn skill_roots(
 /// looked up as a launch does.
 pub fn host_skill_roots(profile: &str) -> Result<Vec<SkillRoot>> {
     let profile = super::config::effective_profile(profile);
-    let config = super::config::profile_config::resolve_config_or_warn(&profile);
+    host_skill_roots_in(&super::config::profile_config::resolve_config_or_warn(
+        &profile,
+    ))
+}
+
+/// [`host_skill_roots`] for a resolved config. Touches the store, which can be on a slow mount.
+pub fn host_skill_roots_in(config: &super::Config) -> Result<Vec<SkillRoot>> {
     let home = super::instance::host_home(&config.environment)
         .context("could not resolve home dir for skills discovery")?;
     Ok(skill_roots(
