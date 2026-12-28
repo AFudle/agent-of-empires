@@ -1584,7 +1584,7 @@ fn recover_abandoned(target: &AnchoredDir, abandoned_after: std::time::Duration)
         else {
             continue;
         };
-        if !matches!(target.entry_stat(Path::new(directory)), Ok(None)) {
+        if matches!(target.entry_stat(Path::new(directory)), Ok(Some(_))) {
             // The swap landed and only the cleanup was lost.
             let _ = target.remove_staged_dir(Path::new(&name));
         } else if rename_in(target, Path::new(&name), Path::new(directory)).is_ok() {
