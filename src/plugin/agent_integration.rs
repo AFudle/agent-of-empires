@@ -177,8 +177,20 @@ fn claims_bundled(entry: &AgentIntegrationContribution) -> bool {
 /// Whether `entry`'s `store` and `skills`, where declared, equal the fallback's.
 fn matches_bundled_store(entry: &AgentIntegrationContribution) -> bool {
     let fallback = super::bundled_agents::definition(&entry.tool);
-    (entry.store.is_none()
-        || fallback.and_then(|fallback| fallback.native_store) == entry.store.as_ref())
+    let store_matches = entry.store.as_ref().is_none_or(|declared| {
+        fallback
+            .and_then(|fallback| fallback.native_store)
+            .is_some_and(|bundled| {
+                let mut declared = declared.clone();
+                if declared.conversation_files.is_none() {
+                    declared
+                        .conversation_files
+                        .clone_from(&bundled.conversation_files);
+                }
+                declared == *bundled
+            })
+    });
+    store_matches
         && (entry.skills.is_none()
             || fallback.and_then(|fallback| fallback.native_skills) == entry.skills.as_ref())
 }
@@ -6562,12 +6574,17 @@ switches = ["--verbose", "--session"]
 
     #[test]
     fn a_store_that_differs_from_the_bundled_fallback_refuses_the_declaration() {
-        for (tool, id, var, dir, skills, applies) in [
+        let (bundled, other) = (
+            "projects/*/{session_id}.jsonl",
+            "chats/*/{session_id}.jsonl",
+        );
+        for (tool, id, var, dir, files, skills, applies) in [
             (
                 "claude",
                 "aoe.x",
                 "CLAUDE_CONFIG_DIR",
                 ".claude",
+                None,
                 "skills",
                 true,
             ),
@@ -6576,15 +6593,43 @@ switches = ["--verbose", "--session"]
                 "aoe.x",
                 "CLAUDE_CONFIG_DIR",
                 ".claude",
+                None,
                 "other",
                 false,
             ),
-            ("claude", "aoe.x", "CODEX_HOME", ".ssh", "skills", false),
+            (
+                "claude",
+                "aoe.x",
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+                Some(bundled),
+                "skills",
+                true,
+            ),
+            (
+                "claude",
+                "aoe.x",
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+                Some(other),
+                "skills",
+                false,
+            ),
+            (
+                "claude",
+                "aoe.x",
+                "CODEX_HOME",
+                ".ssh",
+                None,
+                "skills",
+                false,
+            ),
             (
                 "claude",
                 "acme.x",
                 "CLAUDE_CONFIG_DIR",
                 ".claude",
+                None,
                 "skills",
                 false,
             ),
@@ -6593,12 +6638,16 @@ switches = ["--verbose", "--session"]
                 "acme.x",
                 "EXAMPLE_HOME",
                 ".example",
+                None,
                 "skills",
                 false,
             ),
         ] {
+            let files = files.map_or(String::new(), |files| {
+                format!("conversation_files = \"{files}\"\n")
+            });
             let manifest = format!(
-                "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n\
+                "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n{files}\
                  [agent_integrations.skills]\nlabel = \"Claude\"\ndir = \"{skills}\"\n",
                 bundled_manifest(id, 75, tool, "launch command")
             );

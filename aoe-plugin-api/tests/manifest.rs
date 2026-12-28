@@ -142,6 +142,9 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
     assert!(parse(75, &skills("skills")).agent_integrations[0]
         .skills
         .is_some());
+    let files = |pattern: &str| format!("{ok}conversation_files = \"{pattern}\"\n");
+    let named = files("chats/*/{session_id}.jsonl");
+    assert!(parse(75, &named).agent_integrations[0].store.is_some());
     for (api, text, expected) in [
         (74, skills("skills"), "skills requires api_version >= 75"),
         (75, skills("/abs"), "skills.dir"),
@@ -163,6 +166,15 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
             body("EXAMPLE_HOME", ".example", false),
             "store.pin_per_conversation",
         ),
+        (74, named, "store.conversation_files requires"),
+        (75, files("chats/{session_id}"), "store.conversation_files"),
+        (75, files("*/../*/{session_id}"), "store.conversation_files"),
+        (
+            75,
+            files("/chats/*/{session_id}"),
+            "store.conversation_files",
+        ),
+        (75, files("chats/*/latest"), "store.conversation_files"),
     ] {
         let errors = invalid(api, &text);
         assert!(
