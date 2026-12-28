@@ -1201,9 +1201,9 @@ fn readiness_without_detector(
     }
 }
 
-/// MCP `send` refuses a pane whose status rules detect a dialog, one whose screen matches a
-/// declared blocked marker, one holding a draft, or one it could not read. An agent without
-/// status rules (`NoPromptRule`) gets no dialog check.
+/// MCP `send` refuses a pane whose status rules or hook read as waiting, one whose screen matches
+/// a declared blocked marker, one holding a draft, or one it could not read. An agent with no
+/// status rules and no waiting hook (`NoPromptRule`) gets no dialog check.
 fn refuses_send(readiness: PaneReadiness) -> bool {
     matches!(
         readiness,
