@@ -21,11 +21,6 @@ const CONTAINER_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_
 #[error("{0}")]
 pub struct SandboxRefusal(pub(crate) String);
 
-impl SandboxRefusal {
-    /// Stable machine-readable code for API error bodies.
-    pub const CODE: &'static str = "sandbox_refused";
-}
-
 pub(crate) struct UnmountedStore {
     store: VolumeMount,
     running: bool,

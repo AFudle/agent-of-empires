@@ -3602,8 +3602,6 @@ fn launch_rejection(
             Some(ApiErrorCode::SandboxLoginUnsupported)
         } else if error.is::<crate::session::BeforeStartHookError>() {
             Some(ApiErrorCode::BeforeStartHookFailed)
-        } else if error.is::<crate::session::SandboxRefusal>() {
-            Some(ApiErrorCode::StartFailed)
         } else {
             None
         };

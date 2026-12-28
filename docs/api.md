@@ -1482,9 +1482,10 @@ to the published launch generation and a live pane. If it started fresh
 after a failed resume, the receipt reports the prior session ID and the
 agent's declared recovery command when available. A session changed before
 admission is skipped.
-A target refused because its lifecycle is busy has a definite failure, not
-an unconfirmed result. A lost receipt is not evidence that no sessions
-restarted. Inspect the same Daemon and profile before issuing another restart.
+A target refused because its lifecycle is busy, or because of its sandbox
+container (`sandbox_refused`), has a definite failure, not an unconfirmed
+result. A lost receipt is not evidence that no sessions restarted. Inspect the
+same Daemon and profile before issuing another restart.
 
 ## POST /api/sessions/{id}/restart
 
@@ -1611,12 +1612,12 @@ AoE refuses a request that needs a new sandbox container when the current one ma
 
 | Request | Answer |
 | --- | --- |
-| The endpoints above, `/send` when it revives the session, `/container-terminal` and its WebSocket, `/acp/restart`, `/acp/switch-agent`, `/acp/switch-provider` | `409` `sandbox_refused`, also when the sandbox could not be set up |
+| The endpoints above, `/send` when it revives the session, `/container-terminal` and its WebSocket, `/acp/restart`, `/acp/switch-agent`, `/acp/switch-provider` | `409` `sandbox_refused`, as `AoE-Error-Code` too, also when the sandbox could not be set up |
 | `/restart` with a `tool` and `require_account_carry` | `409` `account_swap_unavailable` |
-| `POST /api/sessions/restart-all` | The target's outcome is `unconfirmed`, without the message |
+| `POST /api/sessions/restart-all` | The target's outcome is `failed` with the code `sandbox_refused`, without the message; restart that session alone to read it |
 | `/acp/disable` (switch to Terminal view) | `409` `sandbox_start_failed` |
 | `PATCH /api/sessions/{id}` and `PATCH /api/sessions/{id}/worktree-name`, when the edit moves the worktree or repairs its recorded path | `409` `worktree_edit_failed` |
-| `POST /api/sessions/{id}/projects` | `400` `attach_failed`, or `400` `attach_project_refused` with `expected_profile`, where only a local client gets the reason |
+| `POST /api/sessions/{id}/projects` | `400` `attach_failed`, or `400` `attach_project_refused` for a local client or with `expected_profile`; only a local client gets the reason |
 | Moving a session to the trash | Succeeds and leaves the worktree in place; `outcome.relocation` has the `reason` |
 
 A structured-view prompt, a switch to structured view and the reconciler report the message as the session's startup error.
