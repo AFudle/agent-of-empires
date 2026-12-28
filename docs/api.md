@@ -1564,7 +1564,7 @@ Apply lists the sessions again and imports the candidates that are still offered
 - `skipped_paths`: directories that are gone or being deleted.
 - `unlisted`: how many candidates the new list no longer offers. They are not
   imported.
-- `launch_selection`: what to start, when the plan asked for a launch, else `null`.
+- `launch_selection`: the sessions to start, or `null` when there is nothing to start: the plan asked for no launch or for structured sessions, nothing was imported, or `reconciliation_required` is true.
 - `reconciliation_required`: true when the import was saved but the Daemon could
   not take it over yet.
 
