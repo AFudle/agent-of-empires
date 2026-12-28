@@ -383,7 +383,7 @@ impl PluginAdapter {
         }
         .ok_or_else(missing)?;
         let bin = package.join(rel).canonicalize().map_err(|_| missing())?;
-        if bin.starts_with(&package) && bin.is_file() {
+        if bin.starts_with(&package) && which::which(&bin).is_ok() {
             Ok(bin)
         } else {
             Err(missing())
@@ -480,7 +480,7 @@ fn installed_bin_path(app_dir: &Path, binary: &str) -> PathBuf {
 /// `None`.
 pub fn bundled_adapter_bin(app_dir: &Path, binary: &str) -> Option<PathBuf> {
     let candidate = installed_bin_path(app_dir, binary);
-    candidate.is_file().then_some(candidate)
+    which::which(&candidate).is_ok().then_some(candidate)
 }
 
 /// Digest of everything the install is built from, so a source edit
@@ -599,7 +599,7 @@ pub fn install(
             } else {
                 produced
             };
-            if produced.is_file() {
+            if which::which(&produced).is_ok() {
                 Ok(None)
             } else {
                 Err(AdapterError::BinaryMissing(binary.to_string()))
@@ -1273,7 +1273,12 @@ pub(crate) mod test_fixtures {
     pub(crate) fn touch_bin(app_dir: &Path, binary: &str) {
         let bin = installed_bin_path(app_dir, binary);
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        std::fs::write(bin, b"#!/usr/bin/env node\n").unwrap();
+        std::fs::write(&bin, b"#!/usr/bin/env node\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     /// The version dir `binary` installs into, and its lease file.
@@ -1380,7 +1385,7 @@ mod tests {
 
         let installed = version.join("node_modules").join(package);
         std::fs::create_dir_all(installed.join("dist")).unwrap();
-        std::fs::write(installed.join("dist/index.js"), "").unwrap();
+        crate::session::test_support::write_stub_adapter(&installed.join("dist"), "index.js");
         let manifest = serde_json::json!({"name": package, "version": "1.0.0", "bin": {binary: "dist/index.js"}});
         std::fs::write(installed.join("package.json"), manifest.to_string()).unwrap();
         std::fs::write(
@@ -1544,7 +1549,7 @@ mod tests {
         std::fs::create_dir_all(&pkg_dir).unwrap();
         // Installed, so the orphan sweep leaves its versions to `remove_unused_versions`.
         std::fs::create_dir_all(crate::plugin::plugins_dir_in(&app).join("acme")).unwrap();
-        let fake_npm = "#!/bin/sh\nmkdir -p node_modules/up/dist\ntouch node_modules/up/dist/x.js\n\
+        let fake_npm = "#!/bin/sh\nmkdir -p node_modules/up/dist\ntouch node_modules/up/dist/x.js\nchmod +x node_modules/up/dist/x.js\n\
             echo '{\"name\":\"up\",\"version\":\"1.0.0\",\"bin\":{\"up\":\"dist/x.js\"}}' > node_modules/up/package.json\n";
         std::fs::write(&node_bin, fake_npm).unwrap();
         std::fs::set_permissions(&node_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
