@@ -2754,6 +2754,7 @@ pub(super) fn create_failure_response(
         crate::daemon::ApiErrorCode::CreateOutcomeUnknown,
         crate::daemon::ApiErrorCode::WorkingDirMissing,
         crate::daemon::ApiErrorCode::BranchNotFound,
+        crate::daemon::ApiErrorCode::SandboxStoreLinked,
     ]
     .into_iter()
     .find(|code| failure.code == code.as_str());
@@ -2899,7 +2900,13 @@ pub(super) fn create_failure(
         )
     } else {
         let (code, message) = public_create_session_error(e);
-        (StatusCode::BAD_REQUEST, code, message)
+        let linked = crate::daemon::ApiErrorCode::SandboxStoreLinked;
+        let status = if code == linked.as_str() {
+            linked.status()
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        (status, code, message)
     };
     Some(CreateFailure::new(status, code, &message, stage, reference))
 }

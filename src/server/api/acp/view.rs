@@ -245,6 +245,7 @@ async fn commit_structured_view(
         current.ensure_startable()?;
         // Again under the lock, before the terminal stops: the setting may have turned on since.
         crate::session::config::enforce_sandbox(current.is_sandboxed())?;
+        crate::session::ensure_safe_relaunch(&current, &[])?;
         anyhow::ensure!(
             current.lifecycle_generation == inst_for_transition.lifecycle_generation
                 && current.view == inst_for_transition.view
@@ -314,7 +315,10 @@ async fn commit_structured_view(
     let id = instance.id.clone();
     let lifecycle_generation = match transition {
         Ok(Ok(generation)) => generation,
-        Ok(Err(error)) if error.is::<crate::session::config::SandboxRequired>() => {
+        Ok(Err(error))
+            if error.is::<crate::session::config::SandboxRequired>()
+                || error.is::<crate::session::SandboxStoreLinked>() =>
+        {
             return Err(crate::server::api::sandbox_policy_response(&error));
         }
         Ok(Err(error)) => {

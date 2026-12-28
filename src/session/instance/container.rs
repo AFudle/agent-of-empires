@@ -582,6 +582,8 @@ impl Instance {
                 reloaded.context(
                     "cannot confirm the session's tool before removing its sandbox container",
                 )?;
+                // Again, for the tool the reload brought.
+                crate::session::store_links::ensure_safe_instance_stores(self, profile_config)?;
                 tracing::info!(
                     target: "containers.runtime",
                     session = %self.id,

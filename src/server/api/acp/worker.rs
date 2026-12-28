@@ -480,6 +480,9 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
     {
         return response;
     }
+    if let Some(refused) = refuse_restart_of_linked_store(&state, &preflight_instance).await {
+        return refused;
+    }
 
     let stop_request = state
         .acp_supervisor
@@ -570,6 +573,9 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
     }
     // `sandbox.required` may have turned on while this waited: keep the running worker.
     if let Some(refused) = crate::server::api::refuse_host_launch(instance.is_sandboxed()) {
+        return refused;
+    }
+    if let Some(refused) = refuse_restart_of_linked_store(&state, &instance).await {
         return refused;
     }
     // Running workers are stopped only after the submission barrier is held.
@@ -929,6 +935,19 @@ fn retry_origin(instance: &crate::session::Instance) -> RetryOrigin {
     } else {
         RetryOrigin::Error
     }
+}
+
+/// With no worker to keep, the launch itself refuses and publishes the cause.
+async fn refuse_restart_of_linked_store(
+    state: &AppState,
+    instance: &crate::session::Instance,
+) -> Option<Response> {
+    if state.acp_supervisor.worker_state(&instance.id).await
+        == crate::daemon::AcpWorkerState::Absent
+    {
+        return None;
+    }
+    crate::server::api::refuse_linked_store(instance).await
 }
 
 async fn validate_restart_agent(
@@ -1742,6 +1761,9 @@ pub async fn switch_acp_provider(
     };
     // `sandbox.required` may have turned on while this waited: keep the running worker.
     if let Some(refused) = crate::server::api::refuse_host_launch(instance.is_sandboxed()) {
+        return refused;
+    }
+    if let Some(refused) = crate::server::api::refuse_linked_store(&instance).await {
         return refused;
     }
     if let Err(e) = state
@@ -3116,6 +3138,49 @@ mod tests {
             commands.lock().unwrap().is_empty(),
             "no shutdown reached the worker"
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_linked_store_refuses_a_restart_and_keeps_the_worker() {
+        let home = crate::session::test_support::isolate_app_dir();
+        let project = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(project.path(), home.path().join(".claude")).unwrap();
+        let mut instance =
+            crate::session::Instance::new("linked", project.path().to_str().unwrap());
+        instance.view = crate::session::View::Structured;
+        instance.agent_name = Some("claude".into());
+        instance.source_profile = "default".into();
+        instance.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+        let id = instance.id.clone();
+        crate::server::test_support::seed_instances_on_disk_for_test(
+            "default",
+            vec![instance.clone()],
+        );
+        let state = crate::server::test_support::build_test_app_state(vec![instance]);
+        let commands = state
+            .acp_supervisor
+            .test_insert_worker_cmd_recording(&id)
+            .await;
+
+        let restart = serde_json::from_value(serde_json::json!({})).unwrap();
+        let restart = restart_acp(State(state.clone()), Path(id.clone()), Ok(Json(restart)))
+            .await
+            .into_response();
+        let switch = serde_json::from_value(serde_json::json!({ "provider": "bedrock" })).unwrap();
+        let switch = switch_acp_provider(State(state.clone()), Path(id.clone()), Ok(Json(switch)))
+            .await
+            .into_response();
+
+        for response in [restart, switch] {
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let code = &response.headers()[crate::daemon::ERROR_CODE_HEADER];
+            assert_eq!(code, "sandbox_store_linked");
+        }
+        let worker = state.acp_supervisor.worker_state(&id).await;
+        assert_eq!(worker, crate::daemon::AcpWorkerState::Running);
+        state.acp_supervisor.test_flush_worker_commands(&id).await;
+        assert!(commands.lock().unwrap().is_empty(), "nothing stopped it");
     }
 
     /// A prompt accepted before the worker's session was assigned

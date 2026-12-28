@@ -6507,6 +6507,12 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
         assert_eq!(got, expected, "{label}");
     }
 
+    let stage = crate::server::create_progress::CreateStage::StartingContainer;
+    let refused = create_failure_response(create_failure(&linked.into(), stage, "ref").unwrap());
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let code = &refused.headers()[crate::daemon::ERROR_CODE_HEADER];
+    assert_eq!(code, "sandbox_store_linked");
+
     // Direct responses and replayed failures share the same message cap.
     for (long, code) in [
         (

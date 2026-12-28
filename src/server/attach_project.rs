@@ -30,7 +30,8 @@ pub(crate) enum AttachError {
     Unconfirmed,
     /// A turn is in flight.
     TurnInFlight,
-    /// `sandbox.required` refuses the restart, or the global config could not be read.
+    /// `sandbox.required` or the sandbox's store refuses the restart, or the global config
+    /// could not be read.
     SandboxPolicy(anyhow::Error),
     /// Validation, git, or persistence failure from the session-domain half.
     Rejected(anyhow::Error),
@@ -118,6 +119,7 @@ pub(crate) async fn attach_project(
                 ensure_worktree_unshared(storage.storage(), &instance.id, worktree)?;
             }
             plan.check_placement_filesystems()?;
+            crate::session::ensure_safe_relaunch(&instance, &plan.added_mounts())?;
             let restarts =
                 crate::session::attach_project::needs_restart(&plan, instance.is_sandboxed());
             let original_identity = if restarts {
@@ -134,6 +136,8 @@ pub(crate) async fn attach_project(
         .map_err(|error| {
             if error.is::<crate::session::SessionGone>() {
                 AttachError::NotFound
+            } else if error.is::<crate::session::SandboxStoreLinked>() {
+                AttachError::SandboxPolicy(error)
             } else {
                 AttachError::Rejected(error)
             }
@@ -539,12 +543,23 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn sandbox_required_refuses_an_attachment_that_restarts_a_host_session() {
-        let _home = crate::session::test_support::isolate_app_dir();
+    async fn an_attachment_whose_restart_would_be_refused_keeps_the_worker() {
+        // A host session under `sandbox.required`, or a sandbox whose store the added repo holds.
+        for sandboxed in [false, true] {
+            refuse_attachment(sandboxed).await;
+        }
+    }
+
+    async fn refuse_attachment(sandboxed: bool) {
+        let home = crate::session::test_support::isolate_app_dir();
         let (main, _) = crate::git::test_support::init_repo();
         let (added, _) = crate::git::test_support::init_repo();
         let mut row = crate::session::Instance::new("Host", main.path().to_str().unwrap());
         row.view = crate::session::View::Structured;
+        if sandboxed {
+            row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+            std::os::unix::fs::symlink(added.path(), home.path().join(".claude")).unwrap();
+        }
         support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
         let state = support::build_test_app_state(vec![row.clone()]);
         support::refresh_canonical_metadata_for_test(&state).await;
@@ -556,7 +571,11 @@ mod tests {
         let Err(AttachError::SandboxPolicy(error)) = result else {
             panic!("attachment was not refused");
         };
-        assert!(error.is::<crate::session::config::SandboxRequired>());
+        if sandboxed {
+            assert!(error.is::<crate::session::SandboxStoreLinked>());
+        } else {
+            assert!(error.is::<crate::session::config::SandboxRequired>());
+        }
         assert!(state.acp_supervisor.is_running(&row.id).await);
         let stored = crate::session::Storage::open_unwatched("default").unwrap();
         assert!(stored.load().unwrap()[0].workspace_info.is_none());

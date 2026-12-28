@@ -582,6 +582,11 @@ impl AttachPlan {
         &self.workspace_dir
     }
 
+    /// The folders a sandbox mounts once the project is attached.
+    pub fn added_mounts(&self) -> [&Path; 2] {
+        [&self.workspace_dir, &self.added_main_repo]
+    }
+
     /// The session's own worktree, when attaching moves it.
     pub fn moved_worktree(&self) -> Option<&Path> {
         match &self.conversion {

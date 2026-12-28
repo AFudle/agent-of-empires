@@ -3960,17 +3960,11 @@ pub(crate) fn build_container_config(
                                 })
                                 .or_else(|| Some(sandbox_dir.join(relative)))
                         });
-                if let Some(config_file) = config_file {
-                    let real_parent =
-                        active_sandbox_config.as_ref().map_or(Ok(()), |(_, store)| {
-                            crate::session::store_links::ensure_real_parent(store, &config_file)
-                        });
-                    match real_parent.and_then(|()| {
-                        (sidecar.install)(
-                            &config_file,
-                            crate::hooks::HookInstallTarget::Sandbox,
-                            &events,
-                        )
+                if let Some((config_file, (_, store))) =
+                    config_file.zip(active_sandbox_config.as_ref())
+                {
+                    match crate::hooks::install_in_store(store, &config_file, |file| {
+                        (sidecar.install)(file, crate::hooks::HookInstallTarget::Sandbox, &events)
                     }) {
                         Ok(()) => {
                             let publishes_identity =
@@ -4024,37 +4018,30 @@ pub(crate) fn build_container_config(
                                 .ok()
                                 .map(|relative| sandbox_dir.join(relative))
                         });
-                if let Some(settings_file) = settings_file {
+                if let Some((settings_file, (_, store))) =
+                    settings_file.zip(active_sandbox_config.as_ref())
+                {
                     // `false` means nothing landed (Codex's `hooks` feature is off), so no
                     // publisher may be reported for this launch.
-                    let real_parent =
-                        active_sandbox_config.as_ref().map_or(Ok(()), |(_, store)| {
-                            crate::session::store_links::ensure_real_parent(store, &settings_file)
-                        });
-                    let result = match hook_cfg.format {
-                        _ if real_parent.is_err() => real_parent.map(|()| false),
-                        crate::agents::HookFormat::CodexJson => {
-                            crate::hooks::install_codex_json_hooks(
-                                &settings_file,
-                                &events,
-                                crate::hooks::HookInstallTarget::Sandbox,
-                            )
-                        }
-                        crate::agents::HookFormat::JsonSettings => crate::hooks::install_hooks(
+                    let target = crate::hooks::HookInstallTarget::Sandbox;
+                    let result =
+                        crate::hooks::install_in_store(
+                            store,
                             &settings_file,
-                            &events,
-                            crate::hooks::HookInstallTarget::Sandbox,
-                        )
-                        .map(|()| true),
-                        crate::agents::HookFormat::JsonNamedGroups => {
-                            crate::hooks::install_named_group_hooks(
-                                &settings_file,
-                                &events,
-                                crate::hooks::HookInstallTarget::Sandbox,
-                            )
-                            .map(|()| true)
-                        }
-                    };
+                            |file| match hook_cfg.format {
+                                crate::agents::HookFormat::CodexJson => {
+                                    crate::hooks::install_codex_json_hooks(file, &events, target)
+                                }
+                                crate::agents::HookFormat::JsonSettings => {
+                                    crate::hooks::install_hooks(file, &events, target)
+                                        .map(|()| true)
+                                }
+                                crate::agents::HookFormat::JsonNamedGroups => {
+                                    crate::hooks::install_named_group_hooks(file, &events, target)
+                                        .map(|()| true)
+                                }
+                            },
+                        );
                     match result {
                         Ok(installed) => {
                             let publishes_identity = installed
@@ -4445,12 +4432,15 @@ mod tests {
     #[serial_test::serial]
     fn a_store_symlink_is_refused_only_where_a_sandbox_can_write() {
         use crate::session::SandboxStoreLinked;
-        // (link below home, its target, the other sandboxed session's project, refused)
-        for (link, target, other, refused) in [
-            (".claude", "outside", "other", false),
-            (".claude", "project/claude", "other", true),
-            (".claude", "other/claude", "other", true),
-            (".claude/sandbox-v2", "outside", "home/.claude", true),
+        // (link below home, its target, the other sandboxed session's project, whether that
+        // session is trashed, refused)
+        for (link, target, other, trashed, refused) in [
+            (".claude", "outside", "other", false, false),
+            (".claude", "project/claude", "other", false, true),
+            (".claude", "other/claude", "other", false, true),
+            (".claude", "OTHER/claude", "other", false, true),
+            (".claude", "other/claude", "other", true, false),
+            (".claude/sandbox-v2", "outside", "home/.claude", false, true),
         ] {
             let isolated = IsolatedHome::new();
             let root = TempDir::new().unwrap();
@@ -4462,28 +4452,40 @@ mod tests {
             std::os::unix::fs::symlink(home, root.join("home")).unwrap();
             fs::create_dir_all(home.join(link).parent().unwrap()).unwrap();
             let target = root.join(target);
+            if !target.exists() {
+                continue; // This filesystem tells case apart.
+            }
             std::os::unix::fs::symlink(&target, home.join(link)).unwrap();
             let mut row =
                 crate::session::Instance::new("other", root.join(other).to_str().unwrap());
             row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+            if trashed {
+                row.trash();
+            }
             fs::write(
                 crate::session::get_app_dir().unwrap().join("sessions.json"),
                 serde_json::to_vec(&[row]).unwrap(),
             )
             .unwrap();
 
-            let built = Build::new("claude").run(&root.join("project"));
-
             let case = format!("{link} -> {}", target.display());
+            let project = root.join("project");
+            let mut launch = crate::session::Instance::new("launch", project.to_str().unwrap());
+            launch.tool = "claude".into();
+            launch.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+            if trashed {
+                // The migration's own check, which a build also runs, still counts it.
+                crate::session::ensure_safe_relaunch(&launch, &[]).expect(&case);
+                continue;
+            }
+
+            let built = Build::new("claude").run(&project);
+
             if refused {
                 let error = built.err().expect(&case);
                 assert!(error.is::<SandboxStoreLinked>(), "{case}: {error:#}");
                 assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{case}");
                 // A restart is refused before it stops the agent or discards its container.
-                let project = root.join("project");
-                let mut launch = crate::session::Instance::new("launch", project.to_str().unwrap());
-                launch.tool = "claude".into();
-                launch.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
                 for refusal in [launch.test_launchable_strict(), launch.test_launchable()] {
                     assert!(refusal.unwrap_err().is::<SandboxStoreLinked>(), "{case}");
                 }
@@ -4527,8 +4529,36 @@ mod tests {
         assert_eq!(read("known_marketplaces.json"), plugins);
         assert_eq!(read("config.toml"), "");
         assert!(!outside.join("auth.json").exists());
-        let nested = store.join("plugins/hooks.json");
-        assert!(crate::session::store_links::ensure_real_parent(&store, &nested).is_err());
+        let nested = store.join("agents/hooks.json");
+        let install = |swap: bool| {
+            crate::hooks::install_in_store(&store, &nested, |file| {
+                if swap {
+                    fs::remove_dir_all(store.join("agents"))?;
+                    std::os::unix::fs::symlink(&outside, store.join("agents"))?;
+                }
+                Ok(fs::write(file, format!("swap {swap}"))?)
+            })
+        };
+        install(false).unwrap();
+        assert_eq!(fs::read_to_string(&nested).unwrap(), "swap false");
+        assert!(install(true).is_err(), "the folder became a link meanwhile");
+        assert!(!outside.join("hooks.json").exists());
+    }
+
+    #[test]
+    fn a_replaced_mount_is_not_one_a_sandbox_can_write() {
+        let project = TempDir::new().unwrap();
+        let path = project.path().to_str().unwrap();
+        let mounts = |extra: &[String]| {
+            crate::session::store_links::planned_mounts(path, None, extra).unwrap()
+        };
+        let [mount] = &mounts(&[])[..] else {
+            panic!("one project mount");
+        };
+        assert!(!mount.read_only);
+        let at = &mount.container_path;
+        assert!(mounts(&[format!("{path}:{at}:ro")])[0].read_only);
+        assert!(mounts(&[format!("cache:{at}")]).is_empty());
     }
 
     /// `build_container_config` with the arguments these tests rarely vary.

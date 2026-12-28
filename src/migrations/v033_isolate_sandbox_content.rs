@@ -1055,7 +1055,11 @@ fn can_prove_mounts(
 /// it against this process's current directory and binds that path, so it is a
 /// host path and can reach the recovery namespace.
 fn extra_volume_host_source(entry: &str) -> Option<PathBuf> {
-    let (source, _) = entry.split_once(':')?;
+    host_source(entry.split_once(':')?.0)
+}
+
+/// [`extra_volume_host_source`] for the source alone.
+pub(crate) fn host_source(source: &str) -> Option<PathBuf> {
     let source = PathBuf::from(source);
     if source.is_absolute() {
         return Some(source);
@@ -1271,40 +1275,10 @@ impl Exposure {
     }
 }
 
-/// The project mounts of one stored session.
-fn row_workspace_mounts(row: &Value) -> Result<Vec<crate::containers::VolumeMount>> {
-    let Some(project) = row.get("project_path").and_then(Value::as_str) else {
-        return Ok(Vec::new());
-    };
-    let workspace = row
-        .get("workspace_info")
-        .filter(|value| !value.is_null())
-        .map(|value| serde_json::from_value(value.clone()))
-        .transpose()?;
-    let (volumes, _) = if let Some(workspace) = workspace {
-        container_config::compute_workspace_volume_paths(Path::new(project), &workspace)?
-    } else {
-        container_config::compute_volume_paths(Path::new(project), project)?
-    };
-    Ok(volumes)
-}
-
-/// The `extra_volumes` that mount a host folder; a named volume has none.
-pub(crate) fn extra_volume_mounts(entries: &[String]) -> Vec<crate::containers::VolumeMount> {
-    entries
-        .iter()
-        .filter_map(|entry| {
-            let mut mount = container_config::parse_extra_volume(entry)?;
-            mount.host_path = extra_volume_host_source(entry)?
-                .to_string_lossy()
-                .into_owned();
-            Some(mount)
-        })
-        .collect()
-}
-
-/// The project mounts and `extra_volumes` of every stored sandboxed session.
+/// What the sandbox of every stored session can mount. A trashed session has none until it is
+/// restored.
 pub(crate) fn sandbox_mounts(app: &Path) -> Result<Vec<crate::containers::VolumeMount>> {
+    use crate::session::store_links::{host_mount, planned_mounts};
     let mut mounts = Vec::new();
     for (path, registry) in read_registries(app)? {
         let rows = registry
@@ -1316,6 +1290,7 @@ pub(crate) fn sandbox_mounts(app: &Path) -> Result<Vec<crate::containers::Volume
                 row.pointer("/sandbox_info/enabled")
                     .and_then(Value::as_bool)
                     == Some(true)
+                    && row.get("trashed_at").is_none_or(Value::is_null)
             })
             .peekable();
         if sandboxed.peek().is_none() {
@@ -1323,19 +1298,30 @@ pub(crate) fn sandbox_mounts(app: &Path) -> Result<Vec<crate::containers::Volume
         }
         let profile = layout::profile_for_registry(app, &path);
         let config = crate::session::config::profile_config::resolve_config_or_warn(&profile);
-        mounts.extend(extra_volume_mounts(&config.sandbox.extra_volumes));
+        let extra_volumes = &config.sandbox.extra_volumes;
         for row in sandboxed {
+            let Some(project) = row.get("project_path").and_then(Value::as_str) else {
+                continue;
+            };
+            let planned = row
+                .get("workspace_info")
+                .filter(|value| !value.is_null())
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(anyhow::Error::from)
+                .and_then(|workspace| planned_mounts(project, workspace.as_ref(), extra_volumes));
             // One session whose project cannot be read must not stop every other launch.
-            mounts.extend(row_workspace_mounts(row).unwrap_or_else(|error| {
-                tracing::warn!(target: "session.store", %error, "using a sandboxed session's project path as its only mount");
-                row.get("project_path")
-                    .and_then(Value::as_str)
-                    .map(|project| crate::containers::VolumeMount {
+            mounts.extend(planned.unwrap_or_else(|error| {
+                tracing::warn!(target: "session.store", %error, "using a sandboxed session's project path as its only project mount");
+                extra_volumes
+                    .iter()
+                    .filter_map(|entry| container_config::parse_extra_volume(entry))
+                    .chain([crate::containers::VolumeMount {
                         host_path: project.to_owned(),
                         container_path: String::new(),
                         read_only: false,
-                    })
-                    .into_iter()
+                    }])
+                    .filter_map(host_mount)
                     .collect()
             }));
         }
@@ -1386,11 +1372,26 @@ fn recovery_exposure(
                     sources.push(source);
                 }
             }
-            sources.extend(
-                row_workspace_mounts(row)?
-                    .into_iter()
-                    .map(|mount| PathBuf::from(mount.host_path)),
-            );
+            if let Some(project) = row.get("project_path").and_then(Value::as_str) {
+                let workspace = row
+                    .get("workspace_info")
+                    .filter(|value| !value.is_null())
+                    .map(|value| serde_json::from_value(value.clone()))
+                    .transpose()?;
+                let (volumes, _) = if let Some(workspace) = workspace {
+                    container_config::compute_workspace_volume_paths(
+                        Path::new(project),
+                        &workspace,
+                    )?
+                } else {
+                    container_config::compute_volume_paths(Path::new(project), project)?
+                };
+                sources.extend(
+                    volumes
+                        .into_iter()
+                        .map(|mount| PathBuf::from(mount.host_path)),
+                );
+            }
             for source in sources {
                 let canonical = match canonical_expected_path(&source) {
                     Ok(canonical) => canonical,

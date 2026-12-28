@@ -302,10 +302,11 @@ describe("StartupErrorBanner cause", () => {
     },
     { label: "without one", path: "/home/u/.claude/skills", repair: undefined },
   ])("names an unreadable sandbox config folder, not the connector: $label", async ({ path, repair }) => {
-    stubApi({ info: json(claude({ sandboxed: true, install_allowed: !repair })) });
+    stubApi({ info: json(claude({ display_name: "Claude Beta", sandboxed: true, install_allowed: !repair })) });
     const cause = { kind: "sandbox_config_unreadable", path, repair } satisfies StartupCause;
     const { container, queryByTestId, findByText } = renderBanner({ cause });
-    await findByText("Claude couldn't start in Structured view");
+    // Named from the install info, so this waits for it.
+    await findByText("Claude Beta couldn't start in Structured view");
     expect(container.textContent).toContain(path);
     expect(queryByTestId("startup-error-banner-command")?.textContent ?? null).toBe(repair ?? null);
     expect(container.textContent).not.toMatch(/connector.*didn't start|isn't installed/i);
@@ -314,10 +315,11 @@ describe("StartupErrorBanner cause", () => {
   });
 
   it("names a refused sandbox symlink, not the connector", async () => {
-    stubApi({ info: json(claude({ sandboxed: true, install_allowed: true })) });
+    stubApi({ info: json(claude({ display_name: "Claude Beta", sandboxed: true, install_allowed: true })) });
     const cause = { kind: "sandbox_store_linked", link: "/home/u/.claude", folder: "/home/u/dotfiles" } as const;
     const { container, queryByTestId, findByText } = renderBanner({ cause });
-    await findByText("Claude couldn't start in Structured view");
+    // Named from the install info, so this waits for it.
+    await findByText("Claude Beta couldn't start in Structured view");
     expect(container.textContent).toContain("Make /home/u/.claude a real folder");
     expect(container.textContent).toContain("/home/u/dotfiles");
     expect(container.textContent).not.toMatch(/connector.*didn't start|isn't installed/i);

@@ -1374,6 +1374,9 @@ async fn quiesce_structured_worker(
     if let Some(refused) = crate::server::api::refuse_host_launch(row.is_sandboxed()) {
         return Err(refused);
     }
+    if let Some(refused) = crate::server::api::refuse_linked_store(row).await {
+        return Err(refused);
+    }
     match state
         .acp_supervisor
         .shutdown_and_wait(id, std::time::Duration::from_secs(5))

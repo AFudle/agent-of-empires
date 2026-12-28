@@ -279,8 +279,12 @@ pub(crate) fn refuse_host_launch(sandboxed: bool) -> Option<Response> {
 pub(crate) const SANDBOX_CONFIG_UNREADABLE: &str =
     "Failed to read the global config, which may require a sandbox";
 
-/// The response for an `enforce_sandbox` error: the setting's refusal, or a config read failure.
+/// The response for an `enforce_sandbox` or `ensure_safe_relaunch` error: the refusal, or a
+/// config read failure.
 pub(crate) fn sandbox_policy_response(error: &anyhow::Error) -> Response {
+    if let Some(linked) = error.downcast_ref() {
+        return sandbox_store_linked_response(linked);
+    }
     match error.downcast_ref() {
         Some(required) => sandbox_required_response(required),
         None => {
@@ -323,6 +327,28 @@ pub(crate) fn sandbox_store_linked_response(
         crate::daemon::ApiErrorCode::SandboxStoreLinked,
         linked.to_string(),
     )
+}
+
+/// Refuses to stop a session that [`crate::session::SandboxStoreLinked`] would keep from
+/// starting again.
+pub(crate) async fn refuse_linked_store(instance: &crate::session::Instance) -> Option<Response> {
+    let row = instance.clone();
+    let checked =
+        tokio::task::spawn_blocking(move || crate::session::ensure_safe_relaunch(&row, &[])).await;
+    match checked {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) if error.is::<crate::session::SandboxStoreLinked>() => {
+            Some(sandbox_policy_response(&error))
+        }
+        failed => {
+            tracing::error!(target: "http.api", session = %instance.id, ?failed, "cannot check the sandbox store");
+            Some(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_failed",
+                "Couldn't check the folders of this Session's sandbox. The Session was not stopped.",
+            ))
+        }
+    }
 }
 
 /// 502 for a launch whose `host_hooks.before_start` hook produced no environment. The

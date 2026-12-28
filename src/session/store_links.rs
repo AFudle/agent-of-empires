@@ -73,17 +73,32 @@ fn resolve(mut at: PathBuf, path: &Path, links: &mut Vec<Link>) -> Result<PathBu
     Ok(at)
 }
 
-/// What the project and `extra_volumes` of a session mount in its sandbox.
+/// The host folders a session's sandbox mounts, after an `extra_volumes` entry has replaced
+/// another mount at its container path.
 pub(crate) fn planned_mounts(
     project_path: &str,
     workspace: Option<&super::WorkspaceInfo>,
     extra_volumes: &[String],
 ) -> Result<Vec<VolumeMount>> {
-    let (mut mounts, _) = planned_workspace_mounts(project_path, workspace, &[])?;
-    mounts.extend(
-        crate::migrations::v033_isolate_sandbox_content::extra_volume_mounts(extra_volumes),
-    );
-    Ok(mounts)
+    let (mounts, _) = planned_workspace_mounts(project_path, workspace, extra_volumes)?;
+    Ok(mounts.into_iter().filter_map(host_mount).collect())
+}
+
+/// `mount` with an absolute source, or `None` for a named volume.
+pub(crate) fn host_mount(mut mount: VolumeMount) -> Option<VolumeMount> {
+    let source = crate::migrations::v033_isolate_sandbox_content::host_source(&mount.host_path)?;
+    mount.host_path = source.to_string_lossy().into_owned();
+    Some(mount)
+}
+
+/// Whether `path` is `folder` or below it. Compares folder identity too, because a filesystem
+/// that ignores case gives one folder many spellings.
+fn is_within(path: &Path, folder: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let identity = |path: &Path| std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+    path.starts_with(folder)
+        || identity(folder)
+            .is_some_and(|folder| path.ancestors().any(|dir| identity(dir) == Some(folder)))
 }
 
 /// Refuses a symlink on the way to `paths` that is in, or leads to, a folder mounted writable in
@@ -113,11 +128,11 @@ pub(crate) fn ensure_safe_links(
         let source = PathBuf::from(mount.host_path);
         let folder = resolve(PathBuf::from("/"), &source, &mut Vec::new()).unwrap_or(source);
         if let Some(link) = links.iter().find(|link| {
-            link.target.starts_with(&folder)
+            is_within(&link.target, &folder)
                 || link
                     .path
                     .parent()
-                    .is_some_and(|dir| dir.starts_with(&folder))
+                    .is_some_and(|dir| is_within(dir, &folder))
         }) {
             return Err(SandboxStoreLinked {
                 link: link.path.clone(),
@@ -152,6 +167,14 @@ pub(crate) fn ensure_safe_instance_stores(
     instance: &Instance,
     config: &super::config::Config,
 ) -> Result<()> {
+    ensure_safe_stores_with(instance, config, &[])
+}
+
+fn ensure_safe_stores_with(
+    instance: &Instance,
+    config: &super::config::Config,
+    added: &[&Path],
+) -> Result<()> {
     if !instance.is_sandboxed() {
         return Ok(());
     }
@@ -161,24 +184,27 @@ pub(crate) fn ensure_safe_instance_stores(
         &config.session,
         &instance.id,
         || {
-            planned_mounts(
+            let mut mounts = planned_mounts(
                 &instance.project_path,
                 instance.workspace_info.as_ref(),
                 &config.sandbox.extra_volumes,
-            )
+            )?;
+            mounts.extend(added.iter().map(|folder| VolumeMount {
+                host_path: folder.to_string_lossy().into_owned(),
+                container_path: String::new(),
+                read_only: false,
+            }));
+            Ok(mounts)
         },
     )
 }
 
-/// Refuses a file whose folder below `store` is reached through a symlink: a sandbox writes there.
-pub(crate) fn ensure_real_parent(store: &Path, file: &Path) -> Result<()> {
-    let linked = file
-        .ancestors()
-        .skip(1)
-        .take_while(|dir| *dir != store && dir.starts_with(store))
-        .find(|dir| dir.is_symlink());
-    match linked {
-        Some(link) => anyhow::bail!("{} is a symlink inside a sandbox store", link.display()),
-        None => Ok(()),
+/// [`ensure_safe_instance_stores`] with the settings on disk, for a caller about to stop
+/// something it means to launch again. `added` are folders the next launch mounts as well.
+pub fn ensure_safe_relaunch(instance: &Instance, added: &[&Path]) -> Result<()> {
+    if !instance.is_sandboxed() {
+        return Ok(());
     }
+    let config = super::config::profile_config::resolve_config(&instance.effective_profile())?;
+    ensure_safe_stores_with(instance, &config, added)
 }
