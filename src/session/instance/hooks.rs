@@ -632,12 +632,15 @@ impl Instance {
         environment: &[String],
     ) -> Vec<crate::session::skills_model::SkillRoot> {
         let recorded = self.selected_claude_store_pin().map(|pin| pin.store);
+        let config = crate::session::config::profile_config::resolve_config_or_warn(
+            &self.effective_profile(),
+        );
         crate::session::skills_model::skill_roots(
             home,
             |tool| {
                 recorded
                     .clone()
-                    .or_else(|| self.declared_agent_config_dir_for(tool))
+                    .or_else(|| config.session.agent_config_dir_for(tool, home))
             },
             |var| crate::hooks::resolve_config_dir_override(var, environment),
         )
@@ -1763,6 +1766,28 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_declared_skills_root_is_under_the_home_it_is_resolved_for() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _app = crate::session::test_support::isolate_app_dir_at(&tmp.path().join("app"));
+        let _home_guard = crate::session::test_support::isolate_home(tmp.path());
+        write_profile(
+            "skills-home",
+            "environment = [\"HOME=/profile/home\"]\n[session.agent_config_dir]\nclaude = \"~/custom\"\n",
+        );
+        let mut inst = hook_inst("claude");
+        inst.source_profile = "skills-home".to_string();
+        assert_eq!(
+            inst.declared_agent_config_dir_for("claude"),
+            Some(PathBuf::from("/profile/home/custom"))
+        );
+
+        let roots = inst.host_skill_roots(tmp.path(), &[]);
+        let root = crate::session::skills_model::primary_root_for_agent(&roots, "claude").unwrap();
+        assert_eq!(root.configured, tmp.path().join("custom/skills"));
     }
 
     // The host pre-trust is opt-in and host-only. Both gates are what stop it
