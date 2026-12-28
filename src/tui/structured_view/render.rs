@@ -3432,7 +3432,11 @@ mod tests {
             state: Box::new(snapshot),
             unchanged: Vec::new(),
         };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        state.session_info_tx = Some(tx);
         super::super::apply_ws_message(&mut state, &mut None, Ok(frame)).await;
+        let read = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
+        super::super::apply_side_info(&mut state, read.await.unwrap().unwrap());
 
         let painted = render_dump(&state, 100, 20);
         assert!(painted.contains("Other Agent"), "{painted}");

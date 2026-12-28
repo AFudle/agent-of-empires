@@ -90,8 +90,11 @@ pub struct StructuredViewState {
     pub file_index: FileIndex,
     /// The daemon's display names by agent id.
     pub agent_names: HashMap<String, String>,
-    /// The session row was read again after open.
-    pub session_info_refreshed: bool,
+    /// Where later reads of the session row are sent; `None` reads none.
+    pub(super) session_info_tx: Option<tokio::sync::mpsc::Sender<super::ViewSideInfo>>,
+    /// Sequence of the last such read requested, and of the last one applied (0: none).
+    pub(super) session_info_requested: u64,
+    pub(super) session_info_applied: u64,
     /// Session roots used to shorten tool-call paths in the transcript.
     /// Fetched best-effort from the daemon; `None` keeps raw paths.
     pub path_roots: Option<SessionPathRoots>,
@@ -521,7 +524,9 @@ impl StructuredViewState {
             dismissed_slash_query: None,
             file_index: FileIndex::Unloaded,
             agent_names: HashMap::new(),
-            session_info_refreshed: false,
+            session_info_tx: None,
+            session_info_requested: 0,
+            session_info_applied: 0,
             path_roots: None,
             mention: None,
             dismissed_mention: None,

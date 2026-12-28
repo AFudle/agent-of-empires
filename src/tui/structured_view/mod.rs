@@ -201,6 +201,8 @@ pub(crate) enum ViewSideInfo {
     /// Sent on its own, so a slow agent list holds nothing else back.
     AgentNames(std::collections::HashMap<String, String>),
     View(ViewReads),
+    /// A later read of the session row, numbered so an older one cannot win.
+    Refreshed(u64, crate::acp::session_paths::SessionViewInfo),
 }
 
 pub(crate) struct ViewReads {
@@ -233,6 +235,7 @@ async fn setup_view(endpoint: DaemonEndpoint, session_id: &str) -> Result<ViewSe
     state.focus = Focus::Composer;
 
     let (session_info_tx, session_info_rx) = tokio::sync::mpsc::channel(2);
+    state.session_info_tx = Some(session_info_tx.clone());
     {
         let http = state.http.clone();
         let session_id = state.session_id.clone();
@@ -506,15 +509,6 @@ fn apply_session_info(
     state.path_roots = Some(info.paths);
 }
 
-/// A later read of the row, which the read spawned at open must not overwrite.
-fn apply_refreshed_session_info(
-    state: &mut StructuredViewState,
-    info: crate::acp::session_paths::SessionViewInfo,
-) {
-    state.session_info_refreshed = true;
-    apply_session_info(state, info);
-}
-
 /// Fold the one-shot side-channel payload into the view. Shared by the
 /// full-screen loop and the embedded preview.
 pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInfo) {
@@ -527,13 +521,21 @@ pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInf
             return;
         }
         ViewSideInfo::View(reads) => reads,
+        ViewSideInfo::Refreshed(seq, info) => {
+            if seq > state.session_info_applied {
+                state.session_info_applied = seq;
+                apply_session_info(state, info);
+            }
+            return;
+        }
     };
     state.compaction_reminder_percent = side.compaction_reminder;
     state.notice_policy = side.notice_policy;
     state.set_message_times(side.show_message_times);
     state.set_queue_snapshot(side.queued);
     match side.session {
-        _ if state.session_info_refreshed => {}
+        // A later read got here first.
+        _ if state.session_info_applied > 0 => {}
         Ok(info) => apply_session_info(state, info),
         Err(e) => {
             tracing::warn!(target: "acp.tui", "session info fetch failed; rendering fallback header and raw paths: {e}");
@@ -568,7 +570,7 @@ async fn apply_ws_message(
                 .transcript
                 .apply_reduced_state(seq, *reduced, &unchanged);
             if state.transcript.agent_switched_at != prior_switch {
-                refresh_session_info(state).await;
+                refresh_session_info(state);
             }
             toast_new_switch_failure(state, toast_deadline, prior_failure);
             state.reconcile_selection();
@@ -2526,21 +2528,31 @@ async fn load_older_rows(state: &mut StructuredViewState, toast_deadline: &mut O
     }
 }
 
+/// Read the session row again, for the agent name only the daemon knows. Off the
+/// event loop: the result comes back through [`apply_side_info`].
+fn refresh_session_info(state: &mut StructuredViewState) {
+    let Some(tx) = state.session_info_tx.clone() else {
+        return;
+    };
+    state.session_info_requested += 1;
+    let seq = state.session_info_requested;
+    let http = state.http.clone();
+    let session_id = state.session_id.clone();
+    tokio::spawn(async move {
+        match http.session_view_info(&session_id).await {
+            Ok(info) => {
+                let _ = tx.send(ViewSideInfo::Refreshed(seq, info)).await;
+            }
+            Err(e) => {
+                tracing::warn!(target: "acp.tui", "session info refresh failed; keeping the last agent name: {e}")
+            }
+        }
+    });
+}
+
 /// Pull a fresh daemon queue snapshot into the mirror, preserving an active
 /// recall browse. Best-effort: a transient failure keeps the last snapshot
 /// rather than blanking the strip.
-/// Read the session row again, for the agent name only the daemon knows.
-async fn refresh_session_info(state: &mut StructuredViewState) {
-    let http = state.http.clone();
-    let session_id = state.session_id.clone();
-    match http.session_view_info(&session_id).await {
-        Ok(info) => apply_refreshed_session_info(state, info),
-        Err(e) => {
-            tracing::warn!(target: "acp.tui", "session info refresh failed; keeping the last agent name: {e}")
-        }
-    }
-}
-
 async fn refresh_queue(state: &mut StructuredViewState) {
     let http = state.http.clone();
     let session_id = state.session_id.clone();
@@ -2626,7 +2638,8 @@ mod tests {
             row.acp_agent_display_name = Some(name.into());
             crate::acp::session_paths::SessionViewInfo::from(row)
         };
-        apply_refreshed_session_info(&mut state, info("New Agent"));
+        apply_side_info(&mut state, ViewSideInfo::Refreshed(2, info("New Agent")));
+        apply_side_info(&mut state, ViewSideInfo::Refreshed(1, info("Stale Agent")));
         apply_side_info(
             &mut state,
             ViewSideInfo::View(ViewReads {
