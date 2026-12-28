@@ -1549,7 +1549,10 @@ async fn ask_provider(
     match client.call_plugin_provider(plugin_id, name, params).await {
         Ok(reply) => Ok(Some(reply)),
         Err(
-            error @ (HttpError::ReadOnly | HttpError::CityhallMode | HttpError::LocalOwnerRequired),
+            error @ (HttpError::ReadOnly
+            | HttpError::CityhallMode
+            | HttpError::LocalOwnerRequired
+            | HttpError::ProviderHostNotRunning),
         ) => {
             eprintln!("note: {error}; reading without plugin {plugin_id}");
             Ok(None)
@@ -1891,6 +1894,7 @@ mod tests {
             (ApiErrorCode::ReadOnly, true),
             (ApiErrorCode::CityhallMode, true),
             (ApiErrorCode::LocalOwnerRequired, true),
+            (ApiErrorCode::NoHost, true),
             (ApiErrorCode::ProviderWorkerGone, false),
         ];
         let app = Router::new().route(

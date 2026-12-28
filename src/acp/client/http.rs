@@ -161,6 +161,9 @@ pub enum HttpError {
     /// Only [`HttpClient::call_plugin_provider`] answers this; other calls keep `Server`.
     #[error("this provider call returns secrets, so the daemon takes it only from its owner on the Unix socket; request refused")]
     LocalOwnerRequired,
+    /// Only [`HttpClient::call_plugin_provider`] answers this.
+    #[error("the daemon runs no plugin host; request refused")]
+    ProviderHostNotRunning,
     #[error("local plugin directories and --dev require a verified local Daemon Unix socket peer; remote endpoints cannot read Client paths")]
     LocalPluginSourceRequired,
     #[error("plugin preview failed; check the source, manifest, host compatibility and GitHub access on the Daemon host{}", cause_suffix(.0))]
@@ -805,6 +808,7 @@ impl HttpClient {
                 Some(ApiErrorCode::LocalOwnerRequired) => {
                     return Err(HttpError::LocalOwnerRequired)
                 }
+                Some(ApiErrorCode::NoHost) => return Err(HttpError::ProviderHostNotRunning),
                 _ => {}
             }
             let error = status_error(&res, None, false);

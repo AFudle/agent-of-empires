@@ -1120,9 +1120,8 @@ pub async fn invoke_plugin_provider_call(
         Err(rejection) => return rejection.into_response(),
     };
     let Some(host) = state.plugin_host.as_ref() else {
-        return api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "no_host",
+        return super::api_error_with_code_header(
+            crate::daemon::ApiErrorCode::NoHost,
             "Plugin host is not running",
         );
     };
