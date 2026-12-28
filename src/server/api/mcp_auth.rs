@@ -9,8 +9,8 @@ use axum::{
 use serde::Deserialize;
 
 use super::mcp::{
-    internal_error, non_empty, project_not_found, registered_project, require_listed_profile,
-    resolve_agent, JsonBody,
+    internal_error, non_empty, profile_not_found, project_not_found, registered_project,
+    require_listed_profile, resolve_agent, JsonBody,
 };
 use super::mutation_guard::ElevatedMutationGuard;
 use super::{api_error, api_error_with_code_header, AppState};
@@ -341,7 +341,13 @@ async fn resolve_key(
         .map_err(|_| internal_error())??;
     let provider = native_data::read_mcp(call).await;
     state
-        .blocking_on_served_profile(move |_| {
+        .blocking_on_served_profile(move |served| {
+            // A profile renamed during the call must not resolve to a same-named global server.
+            match profile.as_deref() {
+                Some(name) if explicit_profile => require_listed_profile(name)?,
+                Some(name) if name != served => return Err(profile_not_found(name)),
+                _ => {}
+            }
             let toggles = mcp_toggle::load_toggle_layers(
                 &McpToggles::new(),
                 profile.as_deref(),

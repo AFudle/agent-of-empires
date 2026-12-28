@@ -508,7 +508,7 @@ fn session_not_found() -> axum::response::Response {
     api_error_with_code_header(ApiErrorCode::SessionNotFound, "Session not found")
 }
 
-fn profile_not_found(name: &str) -> axum::response::Response {
+pub(super) fn profile_not_found(name: &str) -> axum::response::Response {
     api_error_with_code_header(
         ApiErrorCode::ProfileNotFound,
         format!("Profile '{}' does not exist", name.escape_debug()),
