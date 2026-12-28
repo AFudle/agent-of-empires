@@ -280,12 +280,12 @@ With `skills.auto_propagate` on, a sandboxed launch copies AoE's skills into the
 session's own store only; the agent's skills folder on the host is filled by
 sessions without a sandbox and by `aoe skill sync`. A sandbox can write its store
 and could replace the skills folder there with a symlink to anywhere on the host,
-so AoE refuses to follow symlinks here: when that folder, or any folder between
-it and your home directory, is a symlink, AoE copies nothing there, and a skill
-whose own entry is a symlink is left alone. For a store outside your home
-directory, that covers every folder below the first one in the path. The session
-still starts and says what was skipped. Sessions without a sandbox, and
-`aoe skill sync`, still follow a symlinked skills folder.
+so AoE does not follow symlinks from `sandbox-v2` down: when `sandbox-v2`, the
+session's store in it, or the skills folder there is a symlink, AoE copies
+nothing, and a skill whose own entry is a symlink is left alone. The session
+still starts and says what was skipped. Symlinks above that, such as a
+`~/.claude` that points into a dotfiles folder, are followed. Sessions without a
+sandbox, and `aoe skill sync`, also follow a symlinked skills folder.
 
 A sandboxed Codex session does not get AoE's skills: they go into
 `~/.agents/skills`, which is not part of its store.

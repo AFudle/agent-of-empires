@@ -664,7 +664,9 @@ impl Instance {
         );
         let skips: Vec<String> = targets
             .iter()
-            .filter_map(|target| skills_model::sandboxed_sync_skips(&home, target, &app_dir))
+            .filter_map(|(config_dir, target)| {
+                skills_model::sandboxed_sync_skips(config_dir, target, &app_dir)
+            })
             .collect();
         (!skips.is_empty()).then(|| skips.join(" "))
     }

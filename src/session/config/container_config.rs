@@ -1867,7 +1867,7 @@ fn seed_sandbox_dir_from(
 
     let app_dir = crate::session::get_app_dir().ok();
     if let Some(app_dir) = app_dir {
-        sync_managed_skills_into_sandbox(mount, home, &sandbox_dir, &app_dir, auto_propagate);
+        sync_managed_skills_into_sandbox(mount, &sandbox_dir, &app_dir, auto_propagate);
     }
 
     Ok(sandbox_dir)
@@ -1877,7 +1877,6 @@ fn seed_sandbox_dir_from(
 /// Only roots within the mirrored agent directory have a sandbox target.
 fn sync_managed_skills_into_sandbox(
     mount: &AgentConfigMount,
-    home: &Path,
     sandbox_dir: &Path,
     app_dir: &Path,
     auto_propagate: bool,
@@ -1885,27 +1884,32 @@ fn sync_managed_skills_into_sandbox(
     if !auto_propagate {
         return;
     }
-    let Some((root_id, target)) = sandbox_skills_target(mount, sandbox_dir) else {
+    let Some((root_id, config_dir, target)) = sandbox_skills_target(mount, sandbox_dir) else {
         return;
     };
     // Never replaces: a container starting must not overwrite a skill the user
     // put in the sandbox by hand.
-    let outcomes =
-        crate::session::skills_model::sync_skills_into_sandboxed(home, &target, app_dir, &root_id);
+    let outcomes = crate::session::skills_model::sync_skills_into_sandboxed(
+        &config_dir,
+        &target,
+        app_dir,
+        &root_id,
+    );
     crate::session::skills_model::log_sync_outcomes(
         &format!("sandbox:{}", mount.tool_name),
         &outcomes,
     );
 }
 
-/// The skills folders the launch of `tool` fills in the session's own agent stores.
+/// The skills folders the launch of `tool` fills in the session's own agent stores, each after
+/// the agent config folder that holds the store.
 pub(crate) fn sandbox_skills_dirs(
     tool: &str,
     command: Option<&str>,
     session: &super::SessionConfig,
     home: &Path,
     instance_id: &str,
-) -> Vec<PathBuf> {
+) -> Vec<(PathBuf, PathBuf)> {
     let Some(agent) = resolve_active_agent(tool, command, session) else {
         return Vec::new();
     };
@@ -1919,16 +1923,18 @@ pub(crate) fn sandbox_skills_dirs(
                 Some(dir) => dir.join(SANDBOX_PRIVATE_SUBDIR).join(instance_id),
                 None => sandbox_dir_for(mount, home, Some(instance_id)).ok()?,
             };
-            Some(sandbox_skills_target(mount, &store)?.1)
+            let (_, config_dir, target) = sandbox_skills_target(mount, &store)?;
+            Some((config_dir, target))
         })
         .collect()
 }
 
-/// The root id and folder of `mount`'s skills inside `sandbox_dir`.
+/// The root id of `mount`'s skills, the agent config folder that holds `sandbox_dir`, and the
+/// skills folder inside `sandbox_dir`.
 fn sandbox_skills_target(
     mount: &AgentConfigMount,
     sandbox_dir: &Path,
-) -> Option<(String, PathBuf)> {
+) -> Option<(String, PathBuf, PathBuf)> {
     // The sandbox mirrors the default layout, wherever the host store is.
     let roots = crate::session::skills_model::skill_roots(Path::new("/"), |_| None, |_| None);
     let root = crate::session::skills_model::primary_root_for_agent(&roots, mount.tool_name)?;
@@ -1940,8 +1946,16 @@ fn sandbox_skills_target(
         );
         return None;
     };
+    // The older shared store is directly in the config folder.
+    let parent = sandbox_dir.parent()?;
+    let config_dir = if parent.ends_with(SANDBOX_PRIVATE_SUBDIR) {
+        parent.parent()?
+    } else {
+        parent
+    };
     Some((
         root.id.to_string(),
+        config_dir.to_path_buf(),
         sandbox_dir.join(suffix.trim_start_matches('/')),
     ))
 }
@@ -5355,9 +5369,9 @@ mod tests {
                 .find(|mount| mount.tool_name == tool && mount.container_suffix == role)
                 .unwrap();
             let skill = sandbox.join("skills/shared/SKILL.md");
-            sync_managed_skills_into_sandbox(mount, dir.path(), &sandbox, &app_dir, false);
+            sync_managed_skills_into_sandbox(mount, &sandbox, &app_dir, false);
             assert!(!skill.exists(), "{tool} propagated without opt-in");
-            sync_managed_skills_into_sandbox(mount, dir.path(), &sandbox, &app_dir, true);
+            sync_managed_skills_into_sandbox(mount, &sandbox, &app_dir, true);
             assert_eq!(skill.is_file(), expected, "{tool} at {role}");
         }
     }

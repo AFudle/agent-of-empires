@@ -1108,10 +1108,10 @@ pub fn sync_skills_into(
     })
 }
 
-/// [`sync_skills_into`] for a sandboxed session, which may be able to replace `target_dir` or a
-/// folder above it with a symlink to anywhere on the host.
+/// [`sync_skills_into`] for a sandboxed session's store in `config_dir`, the agent's config folder.
+/// Symlinks are followed down to `config_dir` and refused below it.
 pub fn sync_skills_into_sandboxed(
-    home: &Path,
+    config_dir: &Path,
     target_dir: &Path,
     app_dir: &Path,
     root_id: &str,
@@ -1122,33 +1122,30 @@ pub fn sync_skills_into_sandboxed(
         &[root_id.to_string().into()],
         &SyncOptions::default(),
         || {
-            let (base, below) = linkless_base(home, target_dir)?;
-            base.create_child(&below)
+            let (base, below) = config_folder(config_dir, target_dir)?;
+            base.create_child(below)
         },
     )
 }
 
-/// The deepest folder above `target` that no sandbox can replace, and the path from there, which
-/// must hold no symlink: `home`, else the entry of `/` that `target` is under.
-fn linkless_base(home: &Path, target: &Path) -> Result<(AnchoredDir, PathBuf)> {
-    let base = if target.starts_with(home) {
-        home.to_path_buf()
-    } else {
-        target.components().take(2).collect()
-    };
-    let below = target.strip_prefix(&base)?.to_path_buf();
-    Ok((AnchoredDir::open(&std::fs::canonicalize(base)?)?, below))
+/// Opens `config_dir`, following its symlinks. Also returns the path from there to `target`.
+fn config_folder<'a>(config_dir: &Path, target: &'a Path) -> Result<(AnchoredDir, &'a Path)> {
+    let below = target.strip_prefix(config_dir)?;
+    Ok((
+        AnchoredDir::open(&std::fs::canonicalize(config_dir)?)?,
+        below,
+    ))
 }
 
 /// What [`sync_skills_into_sandboxed`] leaves out of `target` because of a symlink, for the user.
-pub fn sandboxed_sync_skips(home: &Path, target: &Path, app_dir: &Path) -> Option<String> {
+pub fn sandboxed_sync_skips(config_dir: &Path, target: &Path, app_dir: &Path) -> Option<String> {
     use nix::errno::Errno;
     let mut managed = list_managed(&app_dir.join("skills"));
     if managed.is_empty() {
         return None;
     }
     let path = target.display();
-    let opened = linkless_base(home, target).and_then(|(base, below)| base.child(&below));
+    let opened = config_folder(config_dir, target).and_then(|(base, below)| base.child(below));
     match opened {
         Ok(dir) => {
             managed.retain(|name| matches!(dir.read_link(Path::new(name)), Ok(Some(_))));
@@ -1161,12 +1158,14 @@ pub fn sandboxed_sync_skips(home: &Path, target: &Path, app_dir: &Path) -> Optio
                 )
             })
         }
+        Err(error) if is_missing(&error) => None,
         Err(error) => match error.downcast_ref::<Errno>() {
             Some(Errno::ENOENT) => None,
             Some(Errno::ELOOP | Errno::ENOTDIR) => Some(format!(
-                "AoE did not copy your skills to {path}, because that path goes through a \
-                 symlink or a file, which AoE does not follow for a sandboxed session. To get \
-                 them, use real folders there and restart the session."
+                "AoE did not copy your skills to {path}, because that folder, or one \
+                 between it and {}, is a symlink or a file. To get them, replace it with a real \
+                 folder and restart the session.",
+                config_dir.display()
             )),
             _ => Some(format!(
                 "AoE did not copy your skills to {path}, because it could not open that folder. \
@@ -2308,13 +2307,24 @@ mod tests {
     }
 
     #[test]
-    fn a_sandboxed_sync_never_writes_through_a_symlink() {
+    fn a_sandboxed_sync_follows_symlinks_only_above_the_store() {
         use std::os::unix::fs::symlink;
-        for (link, outside, sandboxed) in [
-            ("work/store/skills", ".claude/skills", true),
-            ("work/store", ".claude", true),
-            ("work/store/skills/shared", "elsewhere", true),
-            ("work/store/skills", "elsewhere", false),
+        for (link, outside, sandboxed, refused) in [
+            (
+                "work/store/sandbox-v2/one/skills",
+                ".claude/skills",
+                true,
+                true,
+            ),
+            ("work/store/sandbox-v2", "elsewhere", true, true),
+            (
+                "work/store/sandbox-v2/one/skills/shared",
+                "elsewhere",
+                true,
+                true,
+            ),
+            ("work/store", ".claude", true, false),
+            ("work/store/skills", "elsewhere", false, false),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             let (home, app) = (tmp.path().join("home"), tmp.path().join("app"));
@@ -2329,17 +2339,18 @@ mod tests {
                 |_| None,
             );
 
-            let target = home.join("work/store/skills");
+            let config_dir = home.join("work/store");
+            let target = config_dir.join("sandbox-v2/one/skills");
             if sandboxed {
-                sync_skills_into_sandboxed(&home, &target, &app, "claude-user");
+                sync_skills_into_sandboxed(&config_dir, &target, &app, "claude-user");
             } else {
                 sync_for_agent(&roots, &app, "claude").unwrap();
             }
 
             let written = std::fs::read_dir(&outside).unwrap().count();
-            assert_eq!(written == 0, sandboxed, "{link}");
-            let skipped = sandboxed_sync_skips(&home, &target, &app);
-            assert!(skipped.is_some(), "{link}");
+            assert_eq!(written == 0, refused, "{link}");
+            let skipped = sandboxed_sync_skips(&config_dir, &target, &app);
+            assert_eq!(skipped.is_some(), refused, "{link}");
         }
     }
 
