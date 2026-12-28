@@ -582,13 +582,17 @@ impl AgentRegistry {
         let row = match launched {
             Some(Launched::Row { id, source }) => {
                 let row = self.agents.get(id).filter(|row| row.source == *source);
+                // No wrapper records a row, so a later `agent_detect_as` must not hide it.
+                if let Some(row) = row {
+                    return Cow::Borrowed(row.display_name.as_str());
+                }
                 // A takeover removed the built-in row the worker still runs.
-                if let (None, AcpAgentSource::Builtin) = (row, source) {
+                if *source == AcpAgentSource::Builtin {
                     if let Some(shown) = display_name_for(id) {
                         return Cow::Borrowed(shown);
                     }
                 }
-                row
+                None
             }
             Some(Launched::OwnCommand) => None,
             None => self.launched_row(name, session),
@@ -1438,6 +1442,15 @@ mod tests {
         custom
             .custom_agents
             .insert("zzrunner".into(), "my-runner".into());
+        let mut detect = plain.clone();
+        detect
+            .agent_detect_as
+            .insert("zzacp".into(), "codex".into());
+        let held = Launched::of(&registry, &plain, "zzacp");
+        assert_eq!(
+            Launched::of(&registry, &detect, "zzacp"),
+            Launched::OwnCommand
+        );
         for (tool, session, launched, shown) in [
             ("zzrunner", &plain, None, "Zz Runner"),
             ("zzrunner", &custom, None, "zzrunner"),
@@ -1446,6 +1459,9 @@ mod tests {
             ("zzacp", &own, None, "zzacp"),
             // The override is gone from config; the worker still runs it.
             ("zzacp", &plain, Some(Launched::OwnCommand), "zzacp"),
+            // A mapping added later applies to the next launch, not to the running row.
+            ("zzacp", &detect, Some(held), "Acp"),
+            ("zzacp", &detect, None, "zzacp"),
         ] {
             let running = registry.running_display_name(tool, session, launched.as_ref());
             assert_eq!(running, shown, "{tool} {launched:?} {session:?}");
