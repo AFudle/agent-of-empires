@@ -1306,11 +1306,48 @@ pub(crate) struct MountOwner {
     pub trashed: Option<String>,
 }
 
+/// The folders of its own that AoE mounts writable in the sandbox of `row`: its stores, unless
+/// an `extra_volumes` entry replaces them, its artifacts and its hook status.
+fn private_mounts(
+    row: &Value,
+    id: &str,
+    home: &Path,
+    config: &crate::session::Config,
+) -> Result<Vec<crate::containers::VolumeMount>> {
+    let tool = row.get("tool").and_then(Value::as_str).unwrap_or_default();
+    let mut folders = vec![(crate::hooks::hook_status_dir(id)?, String::new())];
+    folders
+        .extend(crate::session::artifacts::artifact_dir_path(id).map(|dir| (dir, String::new())));
+    for root in row_roots(row, tool, home, config)? {
+        for role in &root.roles {
+            let at = container_config::store_container_path(role, id);
+            folders.push((root.path.clone(), at));
+        }
+    }
+    let replaced: BTreeSet<_> = config
+        .sandbox
+        .extra_volumes
+        .iter()
+        .filter_map(|entry| container_config::parse_extra_volume(entry))
+        .map(|mount| mount.container_path)
+        .collect();
+    Ok(folders
+        .into_iter()
+        .filter(|(_, container_path)| !replaced.contains(container_path))
+        .map(|(folder, container_path)| crate::containers::VolumeMount {
+            host_path: folder.to_string_lossy().into_owned(),
+            container_path,
+            read_only: false,
+        })
+        .collect())
+}
+
 /// What the sandbox of every stored session can mount.
 pub(crate) fn sandbox_mounts(
     app: &Path,
 ) -> Result<Vec<(Option<MountOwner>, crate::containers::VolumeMount)>> {
     use crate::session::store_links::{host_mount, planned_mounts};
+    let home = dirs::home_dir().context("Could not find home directory")?;
     let mut mounts = Vec::new();
     for (path, registry) in read_registries(app)? {
         let rows = registry
@@ -1342,7 +1379,7 @@ pub(crate) fn sandbox_mounts(
                 .map_err(anyhow::Error::from)
                 .and_then(|workspace| planned_mounts(project, workspace.as_ref(), extra_volumes));
             // One session whose project cannot be read must not stop every other launch.
-            let planned = planned.unwrap_or_else(|error| {
+            let mut planned = planned.unwrap_or_else(|error| {
                 tracing::warn!(target: "session.store", %error, "using a sandboxed session's project path as its only project mount");
                 extra_volumes
                     .iter()
@@ -1364,6 +1401,12 @@ pub(crate) fn sandbox_mounts(
                 ""
             };
             let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+            match private_mounts(row, id, &home, &config) {
+                Ok(private) => planned.extend(private),
+                Err(error) => {
+                    tracing::warn!(target: "session.store", session = %id, %error, "cannot tell which store a sandboxed session mounts");
+                }
+            }
             let owner = MountOwner {
                 name: format!("\"{title}\"{place}"),
                 trashed: is_trashed(row).then(|| id.to_owned()),

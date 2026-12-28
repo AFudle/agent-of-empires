@@ -6551,7 +6551,7 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
     }
 }
 
-/// The user fixes the link and sends the same create again.
+/// The user fixes the link and sends the same create again, with or without a create hook.
 #[tokio::test]
 async fn a_linked_store_refusal_is_not_replayed() {
     let linked = crate::session::SandboxStoreLinked(crate::session::LinkedStore {
@@ -6562,9 +6562,16 @@ async fn a_linked_store_refusal_is_not_replayed() {
         trashed_container: None,
         folder: "/home/u/dotfiles".into(),
     });
+    // Container setup, and with it the check, runs inside the on_create hooks.
+    let in_hook = || anyhow::Error::new(CreateHookFailed::new(linked.clone().into(), None, true));
+    assert!(local_create_hook_error_response(&in_hook(), true).is_none());
+    let stage = crate::server::create_progress::CreateStage::StartingContainer;
+    let failure = create_failure(&in_hook(), stage, "ref").unwrap();
+    assert_eq!(failure.status, StatusCode::CONFLICT);
     let registry = crate::server::create_progress::CreateProgressRegistry::default();
     for (key, error, replayed) in [
-        ("linked", linked.into(), false),
+        ("linked", linked.clone().into(), false),
+        ("in a hook", in_hook(), false),
         ("other", anyhow::anyhow!("boom"), true),
     ] {
         let create = async { Err::<(), _>(error) };

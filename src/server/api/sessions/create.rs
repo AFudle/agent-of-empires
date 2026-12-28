@@ -2981,9 +2981,12 @@ pub(super) fn local_create_hook_error_response(
     if !local_owner {
         return None;
     }
-    let hook_failed = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<CreateHookFailed>())?;
+    // Container setup runs inside the hooks, and this refusal has its own response.
+    let (cause, hook_failed) = create_cause(error);
+    if cause.is::<crate::session::SandboxStoreLinked>() {
+        return None;
+    }
+    let hook_failed = hook_failed?;
     Some(
         (
             StatusCode::BAD_REQUEST,

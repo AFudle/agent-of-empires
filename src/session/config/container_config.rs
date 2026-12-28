@@ -2107,9 +2107,10 @@ pub(crate) fn compute_workspace_volume_paths(
     workspace_path: &Path,
     ws_info: &crate::session::WorkspaceInfo,
 ) -> Result<(Vec<VolumeMount>, String)> {
-    let workspace_canonical = workspace_path
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_path.to_path_buf());
+    // A workspace that is still to be created gets the path it will have.
+    let workspace_canonical =
+        crate::migrations::v033_isolate_sandbox_content::canonical_expected_path(workspace_path)
+            .unwrap_or_else(|_| workspace_path.to_path_buf());
 
     // Collect all unique main repo paths
     let mut main_repo_paths: Vec<PathBuf> = Vec::new();
@@ -2825,6 +2826,16 @@ pub(crate) fn managed_codex_home_from_config(
     })?;
     let config_tool = resolve_active_agent(tool, command, session_config).map_or(tool, |a| a.name);
     Ok((config_tool == "codex").then(|| format!("/root/.codex/{instance_id}")))
+}
+
+/// Where a session's sandbox mounts the store with `role`, unless its environment moves it.
+pub(crate) fn store_container_path(role: &str, instance_id: &str) -> String {
+    let path = format!("{CONTAINER_HOME}/{role}");
+    if role == ".codex" {
+        format!("{path}/{instance_id}")
+    } else {
+        path
+    }
 }
 
 fn agent_config_container_path(
@@ -4550,6 +4561,69 @@ mod tests {
         assert_eq!(fs::read_to_string(&nested).unwrap(), "swap false");
         assert!(install(true).is_err(), "the folder became a link meanwhile");
         assert!(!outside.join("hooks.json").exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_store_symlink_into_another_sandboxs_own_folders_is_refused() {
+        use crate::session::SandboxStoreLinked;
+        let isolated = IsolatedHome::new();
+        let home = isolated._home_dir.path();
+        let project = TempDir::new().unwrap();
+        let mut row = crate::session::Instance::new("other", "/nonexistent/other");
+        row.tool = "codex".into();
+        row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+        let sessions = crate::session::get_app_dir().unwrap().join("sessions.json");
+        fs::write(sessions, serde_json::to_vec(&[&row]).unwrap()).unwrap();
+        let store = home
+            .join(".codex")
+            .join(SANDBOX_PRIVATE_SUBDIR)
+            .join(&row.id);
+        let link = home.join(".claude");
+        for folder in [
+            crate::session::artifacts::artifact_dir_path(&row.id).unwrap(),
+            crate::hooks::hook_status_dir(&row.id).unwrap(),
+            store.clone(),
+        ] {
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(folder.join("claude"), &link).unwrap();
+            let error = Build::new("claude").run(project.path()).err().unwrap();
+            let linked = error.downcast_ref::<SandboxStoreLinked>().unwrap();
+            assert_eq!(linked.0.session.as_deref(), Some("\"other\""));
+        }
+        // A mount at the store's container path replaces it.
+        let entry = format!("cache:{}", store_container_path(".codex", &row.id));
+        crate::session::update_config(|config| config.sandbox.extra_volumes = vec![entry]).unwrap();
+        fs::create_dir_all(store.join("claude")).unwrap();
+        Build::new("claude").run(project.path()).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_plans_the_same_mounts_before_and_after_it_exists() {
+        let root = TempDir::new().unwrap();
+        let real = root.path().join("real");
+        fs::create_dir_all(real.join("main")).unwrap();
+        std::os::unix::fs::symlink(&real, root.path().join("alias")).unwrap();
+        let workspace = root.path().join("alias/ws");
+        let info: crate::session::WorkspaceInfo = serde_json::from_value(serde_json::json!({
+            "branch": "b", "workspace_dir": workspace, "created_at": "2026-01-01T00:00:00Z",
+            "repos": [{
+                "name": "main", "source_path": real.join("main"), "branch": "b",
+                "worktree_path": workspace.join("main"), "main_repo_path": real.join("main"),
+                "managed_by_aoe": true,
+            }],
+        }))
+        .unwrap();
+        let mounts = || {
+            let (mounts, _) = compute_workspace_volume_paths(&workspace, &info).unwrap();
+            mounts
+                .into_iter()
+                .map(|mount| (mount.host_path, mount.container_path))
+                .collect::<Vec<_>>()
+        };
+        let planned = mounts();
+        fs::create_dir(&workspace).unwrap();
+        assert_eq!(planned, mounts());
     }
 
     #[test]
