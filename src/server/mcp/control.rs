@@ -722,7 +722,7 @@ impl McpServer {
             ));
         }
         // Keys sent into a dialog answer it, so MCP refuses a pane whose status rules detect one;
-        // an agent without status rules gets no check. HTTP `POST /send` refuses only Claude's
+        // an agent without status rules gets no dialog check. HTTP `POST /send` refuses only Claude's
         // first-run questions and declared dialogs: a person at the dashboard sees the pane.
         let checked_pane = self.terminal_pane_refusal(&id).await?;
         // No revival: a restarted agent can open on a dialog the check above never saw.
@@ -956,9 +956,8 @@ impl McpServer {
     /// Why `send` refuses a terminal session's pane, read once, without waiting: its status rules
     /// detect a dialog or question waiting on a person, its screen matches a blocked marker its
     /// plugin integration declares, or its input box holds a person's draft.
-    /// A check that fails to run counts as waiting, as does, for an agent with a status manifest,
-    /// a pane that can't be captured. `send` is explicit, so an agent without one
-    /// (`NoPromptRule`) is not refused. A session with no pane to check is refused as not
+    /// A check that fails to run counts as waiting, as does a pane that can't be captured. `send`
+    /// is explicit, so an agent without a status manifest (`NoPromptRule`) is not refused. A session with no pane to check is refused as not
     /// running, so `send` never types into a pane that appeared after the check. Otherwise
     /// answers the pane it checked, for the send.
     async fn terminal_pane_refusal(
@@ -1083,8 +1082,7 @@ enum PaneReadiness {
     DeclaredBlock,
     /// The input box holds text a person typed and has not sent.
     Drafted,
-    /// Neither yet: still starting, working, idle by a rule that does not see the prompt box, or
-    /// the pane could not be captured.
+    /// Neither yet: still starting, working, or idle by a rule that does not see the prompt box.
     NotYet,
     /// The agent has no detection manifest, so nothing can show it is at its prompt.
     NoPromptRule,
@@ -1166,7 +1164,14 @@ fn readiness_in(
     });
     let readiness = match detected {
         Some(detected) => readiness_of(Some(detected), input_line, declared),
-        None => readiness_without_detector(instance, screen.as_deref(), input_line, declared),
+        None => match readiness_without_detector(instance, screen.as_deref(), input_line, declared)
+        {
+            // The capture failed, and nothing is typed into a pane AoE cannot read.
+            PaneReadiness::NotYet | PaneReadiness::NoPromptRule if screen.is_none() => {
+                PaneReadiness::Unreadable
+            }
+            readiness => readiness,
+        },
     };
     #[cfg(test)]
     crate::tmux::test_helpers::after_input_check(&pane);
@@ -1783,6 +1788,31 @@ blocked_markers = ["reached the concurrent session limit"]
             return;
         }
         let _guard = crate::session::test_support::isolate_app_dir();
+        let manifest: aoe_plugin_api::PluginManifest = toml::from_str(
+            r#"
+id = "acme.reporter"
+name = "Reporter"
+version = "1.0.0"
+api_version = 36
+capabilities = ["session.integration"]
+[[agent_integrations]]
+tool = "reporting-helper"
+command = "reporting-helper"
+provider_versions = [">=1.0.0"]
+"#,
+        )
+        .unwrap();
+        let _registry =
+            crate::plugin::install_test_registry(vec![crate::plugin::registry::LoadedPlugin {
+                manifest,
+                enabled: true,
+                trust: aoe_plugin_api::TrustLevel::Community,
+                validation: crate::plugin::registry::ValidationState::Local,
+                source: None,
+                dir: None,
+                manifest_hash: String::new(),
+                granted: true,
+            }]);
         // (case, tool, readiness captures that fail, replaced after its capture, want)
         for (case, tool, failures, replaced, want) in [
             (
@@ -1811,7 +1841,22 @@ blocked_markers = ["reached the concurrent session limit"]
                 "no-manifest-agent",
                 2,
                 false,
-                PaneReadiness::NoPromptRule,
+                PaneReadiness::Unreadable,
+            ),
+            // NotYet, not NoPromptRule: the integration owns the status.
+            (
+                "integration",
+                "reporting-helper",
+                0,
+                false,
+                PaneReadiness::NotYet,
+            ),
+            (
+                "integration-both-fail",
+                "reporting-helper",
+                2,
+                false,
+                PaneReadiness::Unreadable,
             ),
             ("omp-no-detector", "omp", 0, false, PaneReadiness::Waiting),
         ] {

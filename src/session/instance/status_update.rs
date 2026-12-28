@@ -1393,18 +1393,13 @@ impl Instance {
             .as_ref()
             .map_or(0, |plan| plan.capture_policy().scope.lines());
         let Some(capture) = (0..2).find_map(|_| readiness_capture(session, pane, lines)) else {
-            // Without a manifest, or with an integration owning it, the status never reads the
-            // screen, so it is decided as usual; any other status is unreadable.
-            let needs_no_screen = plan.is_none()
-                || crate::plugin::agent_integration::owned_status(
-                    self,
-                    tmux::utils::is_pane_dead_at(pane),
-                )
-                .is_some();
-            let status = if needs_no_screen {
-                self.detect_pane_now(profile, session, None, Some(pane))
-            } else {
-                Some((None, CAPTURE_FAILED_RULE))
+            // An integration's own wait still refuses input as one. Without a plan the caller
+            // decides, and any other pane is unreadable.
+            let owned = self.owned_frame_status(tmux::utils::is_pane_dead_at(pane));
+            let status = match owned {
+                Some((Some(Status::Waiting), _)) => owned,
+                None if plan.is_none() => None,
+                _ => Some((None, CAPTURE_FAILED_RULE)),
             };
             return (status, tmux::InputLine::Unknown, None);
         };
