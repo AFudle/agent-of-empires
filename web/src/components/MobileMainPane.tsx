@@ -199,6 +199,7 @@ export function MobileMainPane({
                   active={active}
                   selected={selected}
                   feedOnly={session.view !== "structured"}
+                  paneApprovals={session.pending_approvals}
                   sessionId={session.id}
                   acpWorkerState={session.acp_worker_state ?? "absent"}
                   rateLimitAutoResume={session.rate_limit_auto_resume}
@@ -217,6 +218,7 @@ export function MobileMainPane({
                   tool={session.tool}
                   acpAgent={session.acp_agent ?? null}
                   startedBefore={hasStartedBefore(session)}
+                  sessionStopped={session.status === "Stopped"}
                   acpProvider={session.acp_provider ?? null}
                   agentProfile={session.agent_profile}
                   onStartSession={onStartSession && (() => onStartSession(session.id))}

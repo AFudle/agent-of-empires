@@ -78,9 +78,10 @@ export function failureView(
   failure: CreateFailure,
   {
     sandboxEnabled,
+    sandboxRequired = false,
     runtimeDown,
     canSkipSetup = true,
-  }: { sandboxEnabled: boolean; runtimeDown: boolean; canSkipSetup?: boolean },
+  }: { sandboxEnabled: boolean; sandboxRequired?: boolean; runtimeDown: boolean; canSkipSetup?: boolean },
 ): FailureView {
   const base = {
     step: failure.stage ? STEP[failure.stage] : null,
@@ -88,7 +89,7 @@ export function failureView(
     showOutput: false,
   };
   // Only a Sandbox that is on can be turned off.
-  const withoutSandbox = sandboxEnabled ? ("launch_without_sandbox" as const) : null;
+  const withoutSandbox = sandboxEnabled && !sandboxRequired ? ("launch_without_sandbox" as const) : null;
   switch (failure.code) {
     case "sandbox_unavailable":
       return {
@@ -162,8 +163,8 @@ export function failureView(
         title: "The Session couldn't be created",
         primary: "try_again",
         secondary: inContainer ? withoutSandbox : null,
-        row: inContainer && withoutSandbox ? "sandbox" : null,
-        cue: inContainer && withoutSandbox ? "couldn't start" : null,
+        row: inContainer ? "sandbox" : null,
+        cue: inContainer ? "couldn't start" : null,
       };
     }
   }

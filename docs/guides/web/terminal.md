@@ -53,7 +53,7 @@ For a sandboxed session, a **Host** / **Container** control on the dock's tab st
 
 **This computer** is a shell that belongs to no session. It runs on the machine the Daemon runs on, as your user, starts in your home folder and is never sandboxed. The first one keeps running when you close the tab, the page or the browser, until you type `exit`.
 
-On desktop the terminal button in the top bar and `` Cmd+` `` / `` Ctrl+` `` open it in a panel at the bottom of every page without a session: the landing page, a plugin's page, Settings. The panel also has the terminal tabs you opened in sessions. The **+** starts another shell on this computer. Those keep running when you close the page or the browser, but closing the tab ends them. In a session, pick **This computer** from the **⌄** on the terminal's tab strip to open it beside the session's own terminals. The panel stays open or closed as you left it, in that browser.
+On desktop the terminal button in the top bar and `` Cmd+` `` / `` Ctrl+` `` open it in a panel at the bottom of every page without a session: the landing page, a plugin's page, Settings. The panel also has the terminal tabs you opened in sessions. The **+** starts another shell on this computer. Those keep running when you close the page or the browser, but closing the tab ends them. In a session, pick **This computer** from the **⌄** on the terminal's tab strip to open it beside the session's own terminals. The panel stays open or closed as you left it, in that browser. It also closes once every tab in it belongs to a session that was trashed or deleted.
 
 On a phone, **⋯ › Terminal** opens it full screen, and in a session **⋯ › This computer** does. Phones show only the first shell, and Settings and full-width plugin pages have no **⋯** there.
 
@@ -71,7 +71,7 @@ When the browser fails to reach a working terminal, the disconnect banner shows 
 
 | Code | Reason string     | Meaning                                                                                   | Client behavior            |
 | ---- | ----------------- | ----------------------------------------------------------------------------------------- | -------------------------- |
-| 1001 | `server shutdown` | Daemon is shutting down (SIGINT/SIGTERM).                                                 | Retry with normal backoff. |
+| 1001 | `connection closed` | Daemon is shutting down (SIGINT/SIGTERM), or the login ended.                             | Retry with normal backoff. |
 | 1013 | `tmux_not_ready`  | Pane did not become capturable within 2s. Usually a benign warm-up on first session open. | Retry with normal backoff. |
 | 1013 | `capture_lost`    | An established live view lost its pane while the Session lives on (for example a rename or a restart replaced the agent's tmux session). | Redial with normal backoff. |
 | 4001 | `pty_dead`        | The pane is gone for good: it exited, its shell was killed, or the Session is Stopped with no tmux session.   | Show "Agent exited" or "Shell ended" with **Restart**. |
