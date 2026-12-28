@@ -119,6 +119,7 @@ pub struct SkillSyncArgs {
 
 /// `profile` applies to a list or view that reads local files. A `-p` one
 /// (`profile_explicit`) always does, since the Daemon answers for its own profile.
+/// For the same reason `adopt` and `sync` refuse a `-p` naming another one.
 pub async fn run(profile: &str, profile_explicit: bool, command: SkillCommands) -> Result<()> {
     let local = profile_explicit && !profile.is_empty();
     match command {
@@ -126,9 +127,9 @@ pub async fn run(profile: &str, profile_explicit: bool, command: SkillCommands) 
         SkillCommands::View(args) => view(profile, local, args).await,
         SkillCommands::Add(args) => add(args).await,
         SkillCommands::Edit(args) => edit(args).await,
-        SkillCommands::Adopt(args) => adopt(args).await,
+        SkillCommands::Adopt(args) => adopt(local.then_some(profile), args).await,
         SkillCommands::Remove(args) => remove(args).await,
-        SkillCommands::Sync(args) => sync(args).await,
+        SkillCommands::Sync(args) => sync(local.then_some(profile), args).await,
     }
 }
 
@@ -324,14 +325,33 @@ fn read_stdin_capped() -> Result<String> {
     String::from_utf8(buf).context("stdin is not valid UTF-8")
 }
 
-async fn adopt(args: SkillAdoptArgs) -> Result<()> {
+/// A client for a write that uses the served profile's skills roots.
+async fn served_client(named: Option<&str>) -> Result<HttpClient> {
+    let client = super::daemon_client().await?;
+    if let Some(named) = named {
+        let about = client.mutate(Method::GET, "/api/about", None).await?;
+        let served = about["profile"]
+            .as_str()
+            .context("the daemon did not report its profile; run this without -p")?;
+        let served = crate::session::config::effective_profile(served);
+        if served != named {
+            bail!(
+                "-p {named} cannot apply: the daemon serves profile {served} \
+                 and would use that profile's skills directories"
+            );
+        }
+    }
+    Ok(client)
+}
+
+async fn adopt(named: Option<&str>, args: SkillAdoptArgs) -> Result<()> {
     let path = format!(
         "/api/skills/{}/{}/adopt",
         path_segment(&args.source)?,
         path_segment(&args.directory)?
     );
     let body = serde_json::json!({ "destination": args.destination });
-    let reply = super::daemon_client()
+    let reply = served_client(named)
         .await?
         .mutate(Method::POST, &path, Some(body))
         .await?;
@@ -353,13 +373,13 @@ async fn remove(args: SkillRemoveArgs) -> Result<()> {
     Ok(())
 }
 
-async fn sync(args: SkillSyncArgs) -> Result<()> {
+async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
     let body = serde_json::json!({
         "roots": args.roots,
         "replace": args.replace,
         "directories": args.only,
     });
-    let reply = super::daemon_client()
+    let reply = served_client(named)
         .await?
         .mutate(Method::POST, "/api/skills/sync", Some(body))
         .await?;

@@ -538,7 +538,9 @@ async fn run(
             cli::project::run(&profile, profile_explicit, command).await
         }
         Some(Commands::Worktree { command }) => cli::worktree::run(&profile, command).await,
-        Some(Commands::Skill { command }) => cli::skill::run(&profile, false, command).await,
+        Some(Commands::Skill { command }) => {
+            cli::skill::run(&profile, profile_explicit, command).await
+        }
         Some(Commands::Cityhall { command }) => cli::cityhall::run(command).await,
         Some(Commands::Telemetry { command }) => {
             return exit_zero(cli::telemetry::run(command).await)
