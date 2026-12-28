@@ -201,7 +201,7 @@ pub(crate) enum ViewSideInfo {
     /// Sent on its own, so a slow agent list holds nothing else back.
     AgentNames(std::collections::HashMap<String, String>),
     View(ViewReads),
-    /// A later read of the session row, numbered so an older one cannot win.
+    /// A later read of the session row; only the newest request's result applies.
     Refreshed(u64, crate::acp::session_paths::SessionViewInfo),
 }
 
@@ -522,7 +522,7 @@ pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInf
         }
         ViewSideInfo::View(reads) => reads,
         ViewSideInfo::Refreshed(seq, info) => {
-            if seq > state.session_info_applied {
+            if seq == state.session_info_requested {
                 state.session_info_applied = seq;
                 apply_session_info(state, info);
             }
@@ -2638,6 +2638,7 @@ mod tests {
             row.acp_agent_display_name = Some(name.into());
             crate::acp::session_paths::SessionViewInfo::from(row)
         };
+        state.session_info_requested = 2;
         apply_side_info(&mut state, ViewSideInfo::Refreshed(2, info("New Agent")));
         apply_side_info(&mut state, ViewSideInfo::Refreshed(1, info("Stale Agent")));
         apply_side_info(
