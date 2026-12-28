@@ -239,7 +239,7 @@ pub fn skill_roots(
         }),
     }
     for root in &mut roots {
-        root.location = real(&root.dir).to_string_lossy().into_owned();
+        root.location = physical_location(&root.dir);
     }
     roots
 }
@@ -268,14 +268,20 @@ pub fn skill_root<'a>(roots: &'a [SkillRoot], id: &str) -> Option<&'a SkillRoot>
     roots.iter().find(|root| root.id == id)
 }
 
+fn physical_location(dir: &Path) -> String {
+    super::capture::canonicalize_or_raw(dir)
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Refuse a write the user decided on while root `id` was at `reviewed`, if it is elsewhere now.
+/// Resolves the directory again, since `roots` can be older than a repointed symlink.
 pub fn ensure_not_moved(roots: &[SkillRoot], id: &str, reviewed: &str) -> Result<(), SkillError> {
-    match skill_root(roots, id) {
-        Some(root) if root.location == reviewed => Ok(()),
-        Some(root) => Err(SkillError::Moved(format!(
-            "The {} skills folder is now {}, not {reviewed}. Nothing was changed. \
-             Look at the skill in the new folder, then try again.",
-            root.label, root.location
+    match skill_root(roots, id).map(|root| (root.label, physical_location(&root.dir))) {
+        Some((_, now)) if now == reviewed => Ok(()),
+        Some((label, now)) => Err(SkillError::Moved(format!(
+            "The {label} skills folder is now {now}, not {reviewed}. Nothing was changed. \
+             Look at the skill in the new folder, then try again."
         ))),
         None => Err(SkillError::Moved(format!(
             "AoE no longer uses the skills folder {reviewed}. Nothing was changed. \

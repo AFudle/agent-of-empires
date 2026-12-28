@@ -15,7 +15,7 @@ use ratatui_textarea::TextArea;
 
 use super::{centered_rect, DialogResult};
 use crate::session::skills_model::{
-    self, DiscoveredSkill, SkillError, SkillRoot, SyncOutcome, SyncStatus,
+    self, DiscoveredSkill, SkillError, SkillProvenance, SkillRoot, SyncOutcome, SyncStatus,
 };
 use crate::tui::components::hint_buttons::ListMouse;
 use crate::tui::components::text::wrapped_line_count_with;
@@ -477,6 +477,16 @@ impl SkillsManagerDialog {
         }
         let provenance = row.provenance.clone();
         let directory = row.directory.clone();
+        if let SkillProvenance::External { root } = &provenance {
+            let listed = skills_model::skill_root(&self.roots, root).map(|root| &root.location);
+            if let Some(Err(e)) =
+                listed.map(|at| skills_model::ensure_not_moved(&self.roots, root, at))
+            {
+                let error = describe_skill_error(e);
+                self.info = Some(format!("{error} Press r to refresh the list."));
+                return;
+            }
+        }
         match skills_model::adopt_skill(&self.roots, &self.app_dir, &provenance, &directory, None) {
             Ok(dest) => self.reload_after(format!("Adopted {directory} as {dest}.")),
             Err(e) => self.info = Some(describe_skill_error(e)),
@@ -843,9 +853,9 @@ mod tests {
     /// message and whether a popup opened.
     fn press_on(directory: &str, code: KeyCode) -> (Option<String>, bool) {
         let tmp = tempfile::tempdir().unwrap();
+        write_host_skill(&tmp.path().join("home"), "host1");
         let mut dialog = dialog_in(tmp.path());
         skills_model::create_skill(&dialog.app_dir, "managed1", Some("d")).unwrap();
-        write_host_skill(&tmp.path().join("home"), "host1");
         dialog.reload();
         dialog.selected = dialog
             .rows
@@ -887,9 +897,15 @@ mod tests {
 
     #[test]
     fn adopt_copies_the_listed_skill_until_moved_roots_are_shown() {
+        use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let store = tmp.path().join("seen");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        symlink(&store, home.join(".claude")).unwrap();
+        write_host_skill(&home, "host1");
         let mut dialog = dialog_in(tmp.path());
-        write_host_skill(&tmp.path().join("home"), "host1");
         let moved = tmp.path().join("moved");
         write_host_skill(&moved, "host1");
         std::fs::write(
@@ -898,6 +914,16 @@ mod tests {
         )
         .unwrap();
         dialog.reload();
+
+        let repoint = |to: &std::path::Path| {
+            std::fs::remove_file(home.join(".claude")).unwrap();
+            symlink(to, home.join(".claude")).unwrap();
+        };
+        repoint(&moved.join(".claude"));
+        dialog.handle_key(key(KeyCode::Char('a')));
+        assert!(!dialog.app_dir.join("skills").exists());
+        repoint(&store);
+
         dialog.worker = Worker::seeded_for_test(
             "aoe-skills-roots-test",
             ResolvedRoots {

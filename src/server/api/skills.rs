@@ -223,13 +223,11 @@ pub async fn adopt_skill(
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, "invalid_skill_source", message),
     };
-    if let Some(reviewed) = &body.location {
-        if let Err(error) = skills_model::ensure_not_moved(&roots, &source, reviewed) {
-            return skill_error(error);
-        }
-    }
-    let (adopted, requested) = (provenance.clone(), directory.clone());
+    let (adopted, requested, root) = (provenance.clone(), directory.clone(), source.clone());
     let result = tokio::task::spawn_blocking(move || {
+        if let Some(reviewed) = &body.location {
+            skills_model::ensure_not_moved(&roots, &root, reviewed)?;
+        }
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
         skills_model::adopt_skill(
             &roots,
@@ -303,13 +301,11 @@ pub async fn sync_skills(
             );
         }
     }
-    for (root, reviewed) in &body.locations {
-        if let Err(error) = skills_model::ensure_not_moved(&known, root, reviewed) {
-            return skill_error(error);
-        }
-    }
     let (roots, directories) = (body.roots.clone(), body.directories.clone());
     let result = tokio::task::spawn_blocking(move || {
+        for (root, reviewed) in &body.locations {
+            skills_model::ensure_not_moved(&known, root, reviewed)?;
+        }
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
         let options = skills_model::SyncOptions {
             replace: body.replace.into_iter().collect(),
