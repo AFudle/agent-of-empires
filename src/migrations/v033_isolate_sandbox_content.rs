@@ -2669,13 +2669,6 @@ pub(crate) fn admit_fresh_instance(
     let home = dirs::home_dir().context("home directory unavailable for content isolation")?;
     let config =
         crate::session::config::profile_config::resolve_config(&instance.effective_profile())?;
-    container_config::ensure_stores_unlinked(
-        &instance.tool,
-        Some(&instance.get_tool_command()),
-        &config.session,
-        &home,
-        &instance.id,
-    )?;
     ensure_fresh_content(
         &app,
         &home,

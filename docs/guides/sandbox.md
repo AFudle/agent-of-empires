@@ -286,9 +286,6 @@ outside your home directory, that covers every folder below the first one in the
 path. The session still starts and says what was skipped. Sessions without a
 sandbox, and `aoe skill sync`, still follow a symlinked skills folder.
 
-The session's own store is stricter: the agent's config folder and `sandbox-v2`
-must be real folders, reached without a symlink, or the sandbox does not start.
-
 ### Shared credentials
 
 Claude Code rotates refresh tokens and invalidates the old token, so per-session credential copies would log each other out. All Claude sandboxes mount `sandbox-v2/.credentials.json`; login or refresh in one reaches all. Conversation stores remain private.

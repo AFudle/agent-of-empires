@@ -635,15 +635,6 @@ impl ConversationCarry {
     }
 
     pub fn run_for(&self, instance: &mut Instance) -> Result<bool> {
-        if instance.is_sandboxed() {
-            container_config::ensure_stores_unlinked(
-                &instance.tool,
-                Some(&instance.get_tool_command()),
-                &resolve_config_or_warn(&instance.effective_profile()).session,
-                &dirs::home_dir().context("Could not find home directory")?,
-                &instance.id,
-            )?;
-        }
         let destination = instance.attested_carry_destination()?;
         let fork_parent = instance.unwritten_fork_parent();
         let unwritten_fork = fork_parent.is_some();

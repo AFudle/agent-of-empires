@@ -743,19 +743,30 @@ const BUILTIN_MOUNTS: &[BuiltinMount] = &[
 ];
 
 fn rewrite_claude_plugin_paths(sandbox_dir: &Path, host_home: &Path) -> Result<()> {
+    let plugins_dir = sandbox_dir.join("plugins");
+    if !plugins_dir.exists() {
+        return Ok(());
+    }
+
     let host_home_str = host_home.to_string_lossy();
     let targets = [
-        "plugins/known_marketplaces.json",
-        "plugins/installed_plugins.json",
-        "plugins/marketplaces/known_marketplaces.json",
-        "plugins/marketplaces/installed_plugins.json",
-    ]
-    .map(Path::new);
+        plugins_dir.join("known_marketplaces.json"),
+        plugins_dir.join("installed_plugins.json"),
+        plugins_dir
+            .join("marketplaces")
+            .join("known_marketplaces.json"),
+        plugins_dir
+            .join("marketplaces")
+            .join("installed_plugins.json"),
+    ];
 
     for path in targets {
-        let content = match crate::session::read_file_no_follow(sandbox_dir, path) {
-            Ok(Some(c)) => c,
-            Ok(None) => continue,
+        if !path.exists() {
+            continue;
+        }
+
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
             Err(e) => {
                 tracing::warn!(target: "session.profile", "Failed to read {}: {}", path.display(), e);
                 continue;
@@ -775,9 +786,7 @@ fn rewrite_claude_plugin_paths(sandbox_dir: &Path, host_home: &Path) -> Result<(
 
         if changed {
             let serialized = serde_json::to_string(&value)?;
-            if let Err(e) =
-                crate::session::replace_file_no_follow(sandbox_dir, path, serialized.as_bytes())
-            {
+            if let Err(e) = std::fs::write(&path, serialized) {
                 tracing::warn!(target: "session.profile", "Failed to write {}: {}", path.display(), e);
             }
         }
@@ -1306,47 +1315,6 @@ pub(crate) fn sandbox_store_dirs(
         .collect())
 }
 
-/// The symlink nearest to [`trusted_base`](crate::session::skills_model::trusted_base) on the
-/// way to `path`, `path` included.
-fn symlink_on_path(home: &Path, path: &Path) -> Option<PathBuf> {
-    let base = crate::session::skills_model::trusted_base(home, path);
-    path.ancestors()
-        .take_while(|part| *part != base)
-        .filter(|part| part.is_symlink())
-        .last()
-        .map(Path::to_path_buf)
-}
-
-/// Refuses to set up a sandbox whose files at `path` are reached through a symlink.
-pub(crate) fn ensure_unlinked(home: &Path, path: &Path) -> Result<()> {
-    if let Some(link) = symlink_on_path(home, path) {
-        anyhow::bail!(
-            "The sandbox did not start, because {} is a symlink and AoE does not set up a \
-             sandbox's files through one. Replace it with a real folder, or point \
-             session.agent_config_dir at a real folder for this agent, then start it again.",
-            link.display()
-        );
-    }
-    Ok(())
-}
-
-/// [`ensure_unlinked`] for every store the launch of `tool` fills.
-pub(crate) fn ensure_stores_unlinked(
-    tool: &str,
-    command: Option<&str>,
-    session: &super::SessionConfig,
-    home: &Path,
-    instance_id: &str,
-) -> Result<()> {
-    let Some(agent) = resolve_active_agent(tool, command, session) else {
-        return Ok(());
-    };
-    let declared = session.agent_config_dir_for(tool, home);
-    sandbox_store_dirs(agent.name, home, declared.as_deref(), instance_id)?
-        .iter()
-        .try_for_each(|store| ensure_unlinked(home, store))
-}
-
 pub fn sandbox_content_roots(
     tool: &str,
     command: Option<&str>,
@@ -1684,26 +1652,16 @@ pub(crate) fn agent_config_mount_tools() -> Vec<&'static str> {
 /// credential that prior AoE versions migrated there. SQLite state is deliberately
 /// not copied: it is process-local and is the source of the single-instance lock.
 fn seed_legacy_codex_auth(sandbox_dir: &Path, home: &Path) {
-    let name = Path::new("auth.json");
-    if sandbox_dir.join(name).symlink_metadata().is_ok() {
+    let auth = sandbox_dir.join("auth.json");
+    let legacy_auth = home.join(".codex").join(SANDBOX_SUBDIR).join("auth.json");
+    if auth.exists() || !legacy_auth.is_file() {
         return;
     }
-    let legacy = home.join(".codex");
-    let seeded =
-        crate::session::read_file_no_follow_bytes(&legacy, &Path::new(SANDBOX_SUBDIR).join(name))
-            .and_then(|content| match content {
-                Some(content) => crate::session::replace_file_no_follow_as(
-                    sandbox_dir,
-                    name,
-                    &content,
-                    nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-                ),
-                None => Ok(()),
-            });
-    if let Err(e) = seeded {
+
+    if let Err(e) = std::fs::copy(&legacy_auth, &auth) {
         tracing::warn!(target: "session.profile",
-            "Failed to seed isolated Codex auth from {} to {}: {:#}",
-            legacy.display(), sandbox_dir.display(), e
+            "Failed to seed isolated Codex auth from {} to {}: {}",
+            legacy_auth.display(), auth.display(), e
         );
     }
 }
@@ -1747,7 +1705,6 @@ fn prepare_sandbox_dir_from(
     session_config: &super::SessionConfig,
     workspace: &Path,
 ) -> Result<PathBuf> {
-    ensure_unlinked(home, &sandbox_dir)?;
     let _admission = crate::migrations::v033_isolate_sandbox_content::guard_preparation(
         &host_dir,
         &sandbox_dir,
@@ -1793,7 +1750,7 @@ fn seed_sandbox_dir_from(
         // no concurrent writer is expected.
         let preserved_codex_state = if agent_format_is_codex_json(mount.tool_name) {
             let sandbox_config = sandbox_dir.join("config.toml");
-            crate::hooks::snapshot_codex_hooks_state(&sandbox_config, SymlinkPolicy::Never)
+            crate::hooks::snapshot_codex_hooks_state(&sandbox_config)
                 .inspect_err(|e| {
                     tracing::warn!(target: "session.profile",
                         "Failed to snapshot Codex [hooks.state] from {}: {}",
@@ -3831,13 +3788,6 @@ pub(crate) fn build_container_config(
     let mut identity_publisher_path: Option<(PathBuf, String)> = None;
     let mut identity_output_path: Option<(PathBuf, String)> = None;
     let mut plugin_sidecar_publisher = false;
-    ensure_stores_unlinked(
-        agent_selection.tool,
-        agent_selection.command,
-        profile_session_config,
-        &home,
-        instance_id,
-    )?;
     let content_roots = sandbox_content_roots(
         agent_selection.tool,
         agent_selection.command,
@@ -4033,16 +3983,11 @@ pub(crate) fn build_container_config(
                                 .or_else(|| Some(sandbox_dir.join(relative)))
                         });
                 if let Some(config_file) = config_file {
-                    let installed =
-                        ensure_unlinked(&home, config_file.parent().unwrap_or(&config_file))
-                            .and_then(|()| {
-                                (sidecar.install)(
-                                    &config_file,
-                                    crate::hooks::HookInstallTarget::Sandbox,
-                                    &events,
-                                )
-                            });
-                    match installed {
+                    match (sidecar.install)(
+                        &config_file,
+                        crate::hooks::HookInstallTarget::Sandbox,
+                        &events,
+                    ) {
                         Ok(()) => {
                             let publishes_identity =
                                 events.iter().any(|event| event.identity_field.is_some());
@@ -4098,10 +4043,7 @@ pub(crate) fn build_container_config(
                 if let Some(settings_file) = settings_file {
                     // `false` means nothing landed (Codex's `hooks` feature is off), so no
                     // publisher may be reported for this launch.
-                    let linked =
-                        ensure_unlinked(&home, settings_file.parent().unwrap_or(&settings_file));
                     let result = match hook_cfg.format {
-                        _ if linked.is_err() => linked.map(|()| false),
                         crate::agents::HookFormat::CodexJson => {
                             crate::hooks::install_codex_json_hooks(
                                 &settings_file,
@@ -4508,61 +4450,6 @@ mod tests {
                 _base: base,
             }
         }
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn sandbox_setup_requires_real_folders() {
-        for link in [
-            ".claude",
-            ".claude/sandbox-v2",
-            ".claude/sandbox-v2/test-instance-id",
-        ] {
-            let isolated = IsolatedHome::new();
-            let (home, outside) = (isolated._home_dir.path(), TempDir::new().unwrap());
-            fs::create_dir_all(home.join(link).parent().unwrap()).unwrap();
-            std::os::unix::fs::symlink(outside.path(), home.join(link)).unwrap();
-
-            let error = Build::new("claude").run(outside.path()).err().unwrap();
-
-            assert!(
-                error.to_string().contains("is a symlink"),
-                "{link}: {error:#}"
-            );
-            assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0, "{link}");
-        }
-    }
-
-    #[test]
-    fn store_rewrites_stay_in_the_store() {
-        let root = TempDir::new().unwrap();
-        let [home, store, outside] = ["home", "store", "outside"].map(|dir| root.path().join(dir));
-        for dir in [&home.join(".codex/sandbox"), &store, &outside] {
-            fs::create_dir_all(dir).unwrap();
-        }
-        let plugins = serde_json::json!({ "installLocation": home.join("plugin") }).to_string();
-        fs::write(outside.join("known_marketplaces.json"), &plugins).unwrap();
-        fs::write(outside.join("config.toml"), "").unwrap();
-        fs::write(home.join(".codex/sandbox/auth.json"), "{}").unwrap();
-        for (target, link) in [
-            ("", "plugins"),
-            ("auth.json", "auth.json"),
-            ("config.toml", "config.toml"),
-        ] {
-            std::os::unix::fs::symlink(outside.join(target), store.join(link)).unwrap();
-        }
-
-        let _ = rewrite_claude_plugin_paths(&store, &home);
-        seed_legacy_codex_auth(&store, &home);
-        let _ = crate::hooks::restore_codex_hooks_state(
-            &store.join("config.toml"),
-            toml_edit::value(1),
-        );
-
-        let read = |name: &str| fs::read_to_string(outside.join(name)).unwrap();
-        assert_eq!(read("known_marketplaces.json"), plugins);
-        assert_eq!(read("config.toml"), "");
-        assert!(!outside.join("auth.json").exists());
     }
 
     /// `build_container_config` with the arguments these tests rarely vary.

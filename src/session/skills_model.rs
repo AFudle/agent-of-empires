@@ -1094,19 +1094,14 @@ pub fn sync_skills_into_sandboxed(
     )
 }
 
-/// The deepest folder above `target` that no sandbox can replace: `home`, else the entry of `/`
-/// that `target` is under.
-pub(crate) fn trusted_base(home: &Path, target: &Path) -> PathBuf {
-    if target.starts_with(home) {
+/// The deepest folder above `target` that no sandbox can replace, and the path from there, which
+/// must hold no symlink: `home`, else the entry of `/` that `target` is under.
+fn linkless_base(home: &Path, target: &Path) -> Result<(AnchoredDir, PathBuf)> {
+    let base = if target.starts_with(home) {
         home.to_path_buf()
     } else {
         target.components().take(2).collect()
-    }
-}
-
-/// [`trusted_base`], and the path from there, which must hold no symlink.
-fn linkless_base(home: &Path, target: &Path) -> Result<(AnchoredDir, PathBuf)> {
-    let base = trusted_base(home, target);
+    };
     let below = target.strip_prefix(&base)?.to_path_buf();
     Ok((AnchoredDir::open(&std::fs::canonicalize(base)?)?, below))
 }
