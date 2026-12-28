@@ -786,10 +786,16 @@ mod import_tests {
         headers.insert(crate::daemon::RUNTIME_EPOCH_HEADER, "test".parse().unwrap());
         let local = || Some(Extension(Principal::LocalPeer { uid: 1000 }));
         let plan = || {
-            let body = serde_json::json!({
-                "claude_config_dir": &named, "structured": false, "prepare_apply": true
+            let body = Json(SessionImportPlanBody {
+                profile: Some("default".into()),
+                roots: None,
+                claude_config_dir: named.clone(),
+                structured: false,
+                group: None,
+                prepare_apply: true,
+                launch: false,
+                size: None,
             });
-            let body = Json(serde_json::from_value(body).unwrap());
             plan_session_import(State(state.clone()), headers.clone(), local(), body)
         };
         let failed = ApiErrorCode::MaintenanceUnavailable.status();
