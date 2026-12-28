@@ -2252,6 +2252,7 @@ pub(crate) async fn create_session_with(
             &state,
             &body.tool,
             validation_profile,
+            None,
         )
         .await
         {

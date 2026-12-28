@@ -620,11 +620,13 @@ pub struct ImportableSessionsQuery {
 
 /// Native sessions `agent` can import, newest first, minus the ones AoE owns. An agent answers ACP
 /// `session/list`, else the plugin that owns it. Claude has no `session/list` here, since its
-/// import needs a store binding: its plugin answers, else AoE scans its disk store.
+/// import needs a store binding: its plugin answers, else AoE scans its disk store. `namespace`
+/// is released before the plugin is asked, which can take a minute.
 pub(crate) async fn importable_sessions(
     state: &AppState,
     agent: &str,
     profile: &str,
+    namespace: Option<tokio::sync::RwLockReadGuard<'_, ()>>,
 ) -> Result<crate::session::import::ImportableList, crate::acp::acp_client::ListSessionsError> {
     use crate::acp::acp_client::ListSessionsError;
     use crate::session::import::{retain_importable, worktree_dir_markers, Owned};
@@ -658,6 +660,7 @@ pub(crate) async fn importable_sessions(
         .map_err(join_failed)?
     };
     if let Some(call) = call {
+        drop(namespace);
         let failed = |e: anyhow::Error| ListSessionsError::Failed(format!("{e:#}"));
         let call = call.map_err(failed)?;
         let reply = call.dispatch().await.map_err(failed)?;
@@ -710,7 +713,7 @@ pub async fn list_importable_sessions(
     if let Some(resp) = read_only_block(&state) {
         return resp;
     }
-    let _namespace = state.profile_namespace.read().await;
+    let namespace = state.profile_namespace.read().await;
     let profile = q.profile.filter(|p| !p.is_empty());
     if let Some(resp) = profile
         .as_deref()
@@ -719,7 +722,7 @@ pub async fn list_importable_sessions(
         return resp;
     }
     let profile = profile.unwrap_or_else(|| state.served_profile().clone());
-    match importable_sessions(&state, &q.agent, &profile).await {
+    match importable_sessions(&state, &q.agent, &profile, Some(namespace)).await {
         Ok(list) => Json(list).into_response(),
         Err(e) => list_error_response(e),
     }
@@ -1010,7 +1013,9 @@ done
             { "id": "relative", "cwd": "work" },
             { "cwd": "/work" },
         ] })));
-        let list = importable_sessions(&state, "claude", "").await.unwrap();
+        let list = importable_sessions(&state, "claude", "", None)
+            .await
+            .unwrap();
         let [session] = list.sessions.as_slice() else {
             panic!("{list:?}");
         };
@@ -1025,7 +1030,7 @@ done
 
         provider.answer(None);
         assert!(matches!(
-            importable_sessions(&state, "claude", "").await,
+            importable_sessions(&state, "claude", "", None).await,
             Err(crate::acp::acp_client::ListSessionsError::Failed(_))
         ));
     }
