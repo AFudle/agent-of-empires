@@ -173,16 +173,6 @@ pub(crate) async fn project_sessions(
     let mut session_cfg_cache =
         SessionCfgCache::new(&mut session_cfg_store, &state.list_sessions_resolver_misses);
     let mut project_override_cache = ProjectRegistryCache::new();
-    let worker_agent_keys = state
-        .acp_supervisor
-        .worker_agent_keys(
-            scoped_instances
-                .iter()
-                .filter(|inst| inst.is_structured())
-                .map(|inst| inst.id.clone())
-                .collect(),
-        )
-        .await;
     let pinned_executions = state
         .acp_supervisor
         .pinned_executions(
@@ -239,8 +229,8 @@ pub(crate) async fn project_sessions(
                     .running_display_name(name, cfg, launched)
                     .to_string()
             });
-            let agent = match worker_agent_keys.get(&inst.id) {
-                Some(key) => SessionAgent::Worker(key.clone()),
+            let agent = match pinned_executions.get(&inst.id) {
+                Some(pin) => SessionAgent::Worker(pin.agent.clone()),
                 None => SessionAgent::Next {
                     tool: inst.tool.clone(),
                     explicit: inst.agent_name.clone(),
