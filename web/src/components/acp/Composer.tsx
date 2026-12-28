@@ -12,7 +12,7 @@ import { useFocusTerminalTarget } from "../../hooks/useFocusTerminalTarget";
 import { useIsWideViewport } from "../../hooks/useIsWideViewport";
 import { useMobileKeyboard } from "../../hooks/useMobileKeyboard";
 import { useSkillIndex } from "../../hooks/useSkillIndex";
-import { consumeComposerPrefill, subscribeComposerPrefill } from "../../lib/composerPrefill";
+import { consumeComposerPrefill, requestComposerPrefill, subscribeComposerPrefill } from "../../lib/composerPrefill";
 import {
   clearScheduleAttempt,
   clearSentDraft,
@@ -439,27 +439,28 @@ export function Composer(props: Props) {
     [draftTextRef, recallRef],
   );
   useDraftPersistence(sessionId, client, composerText, readDraftText, taRef, cancelPendingSend, dictated);
-  // Prefilled text joins what the user already typed. A remounted composer replays the primer, so once is enough.
-  const joinDraft = useCallback(
-    (text: string, place: "before" | "after") => {
+  // A handoff recap ends where the user's next request goes, so the draft follows it.
+  // A remounted composer replays the primer, so once is enough.
+  const prefillRecap = useCallback(
+    (recap: string) => {
       const current = draftTextRef.current;
-      if (current.includes(text)) return;
-      loadEdit((place === "before" ? [text, current] : [current, text]).filter(Boolean).join("\n\n"));
+      if (!current.includes(recap)) loadEdit([recap, current].filter(Boolean).join("\n\n"));
     },
     [draftTextRef, loadEdit],
   );
-  // A handoff recap ends where the user's next request goes, so the draft follows it.
-  const prefillRecap = useCallback((recap: string) => joinDraft(recap, "before"), [joinDraft]);
   usePrimerPrefill(props.primerPrefill, prefillRecap);
+  const consumePrefill = useEffectEvent(() => {
+    // Neither a recalled queued edit nor an unfinished recording is the Session draft.
+    if (recallRef.current || dictation.running()) return;
+    const text = consumeComposerPrefill(sessionId, draftTextRef.current);
+    if (text !== null) loadEdit(text);
+  });
   useEffect(() => {
-    const consume = () => {
-      const text = consumeComposerPrefill(sessionId);
-      if (text !== null) joinDraft(text, "after");
-    };
+    const consume = () => consumePrefill();
     const unsubscribe = subscribeComposerPrefill(consume);
     consume();
     return unsubscribe;
-  }, [sessionId, joinDraft]);
+  }, [sessionId, recall.recallId, dictation.busy]);
   useInitialFocus(isMobile, taRef);
   // Sidebar session selection focuses the composer even when already mounted.
   useFocusTerminalTarget("composer", taRef, props.active);
@@ -881,9 +882,10 @@ export function Composer(props: Props) {
       <SwitchAgentModal
         open={pendingSwitchAgentSessionId === sessionId}
         sessionId={sessionId}
+        sessionTitle={props.sessionTitle}
         currentAgent={props.currentAgent}
         onClose={() => consumePendingSwitchAgent(sessionId)}
-        onPrefill={prefillRecap}
+        onPrefill={(text) => requestComposerPrefill(sessionId, text, "before")}
         trigger="manual"
       />
       {phoneLayout && addSheetOpen && (
