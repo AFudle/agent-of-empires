@@ -1306,40 +1306,25 @@ pub(crate) struct MountOwner {
     pub trashed: Option<String>,
 }
 
-/// The folders of its own that AoE mounts writable in the sandbox of `row`: its stores, unless
-/// an `extra_volumes` entry replaces them, its artifacts and its hook status.
-fn private_mounts(
+/// The folders of its own that AoE mounts writable in the sandbox of `row`: hook status, staged
+/// settings, artifacts and agent stores. Counted even when an `extra_volumes` entry shadows one.
+fn private_folders(
     row: &Value,
     id: &str,
     home: &Path,
     config: &crate::session::Config,
-) -> Result<Vec<crate::containers::VolumeMount>> {
+) -> Vec<PathBuf> {
     let tool = row.get("tool").and_then(Value::as_str).unwrap_or_default();
-    let mut folders = vec![(crate::hooks::hook_status_dir(id)?, String::new())];
-    folders
-        .extend(crate::session::artifacts::artifact_dir_path(id).map(|dir| (dir, String::new())));
-    for root in row_roots(row, tool, home, config)? {
-        for role in &root.roles {
-            let at = container_config::store_container_path(role, id);
-            folders.push((root.path.clone(), at));
+    let mut folders: Vec<_> = crate::hooks::hook_status_dir(id).into_iter().collect();
+    folders.extend(crate::hooks::declared_sandbox_dir(id).map(|dir| dir.join("config")));
+    folders.extend(crate::session::artifacts::artifact_dir_path(id));
+    match row_roots(row, tool, home, config) {
+        Ok(roots) => folders.extend(roots.into_iter().map(|root| root.path)),
+        Err(error) => {
+            tracing::warn!(target: "session.store", session = %id, %error, "cannot tell which store a sandboxed session mounts");
         }
     }
-    let replaced: BTreeSet<_> = config
-        .sandbox
-        .extra_volumes
-        .iter()
-        .filter_map(|entry| container_config::parse_extra_volume(entry))
-        .map(|mount| mount.container_path)
-        .collect();
-    Ok(folders
-        .into_iter()
-        .filter(|(_, container_path)| !replaced.contains(container_path))
-        .map(|(folder, container_path)| crate::containers::VolumeMount {
-            host_path: folder.to_string_lossy().into_owned(),
-            container_path,
-            read_only: false,
-        })
-        .collect())
+    folders
 }
 
 /// What the sandbox of every stored session can mount.
@@ -1401,12 +1386,15 @@ pub(crate) fn sandbox_mounts(
                 ""
             };
             let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
-            match private_mounts(row, id, &home, &config) {
-                Ok(private) => planned.extend(private),
-                Err(error) => {
-                    tracing::warn!(target: "session.store", session = %id, %error, "cannot tell which store a sandboxed session mounts");
-                }
-            }
+            planned.extend(
+                private_folders(row, id, &home, &config)
+                    .into_iter()
+                    .map(|folder| crate::containers::VolumeMount {
+                        host_path: folder.to_string_lossy().into_owned(),
+                        container_path: String::new(),
+                        read_only: false,
+                    }),
+            );
             let owner = MountOwner {
                 name: format!("\"{title}\"{place}"),
                 trashed: is_trashed(row).then(|| id.to_owned()),

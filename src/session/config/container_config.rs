@@ -2828,16 +2828,6 @@ pub(crate) fn managed_codex_home_from_config(
     Ok((config_tool == "codex").then(|| format!("/root/.codex/{instance_id}")))
 }
 
-/// Where a session's sandbox mounts the store with `role`, unless its environment moves it.
-pub(crate) fn store_container_path(role: &str, instance_id: &str) -> String {
-    let path = format!("{CONTAINER_HOME}/{role}");
-    if role == ".codex" {
-        format!("{path}/{instance_id}")
-    } else {
-        path
-    }
-}
-
 fn agent_config_container_path(
     mount: &AgentConfigMount,
     container_home: &str,
@@ -4583,7 +4573,8 @@ mod tests {
         for folder in [
             crate::session::artifacts::artifact_dir_path(&row.id).unwrap(),
             crate::hooks::hook_status_dir(&row.id).unwrap(),
-            store.clone(),
+            staged.join("config"),
+            store,
         ] {
             let _ = fs::remove_file(&link);
             std::os::unix::fs::symlink(folder.join("claude"), &link).unwrap();
@@ -4591,11 +4582,6 @@ mod tests {
             let linked = error.downcast_ref::<SandboxStoreLinked>().unwrap();
             assert_eq!(linked.0.session.as_deref(), Some("\"other\""));
         }
-        // A mount at the store's container path replaces it.
-        let entry = format!("cache:{}", store_container_path(".codex", &row.id));
-        crate::session::update_config(|config| config.sandbox.extra_volumes = vec![entry]).unwrap();
-        fs::create_dir_all(store.join("claude")).unwrap();
-        Build::new("claude").run(project.path()).unwrap();
     }
 
     #[test]
@@ -5651,12 +5637,12 @@ mod tests {
     fn workspace_workdir_uses_the_multi_repo_mount_layout() {
         let workspace = crate::session::WorkspaceInfo {
             branch: "main".into(),
-            workspace_dir: "/home/u/ws".into(),
+            workspace_dir: "/nonexistent/ws".into(),
             repos: vec![crate::session::WorkspaceRepo {
                 name: "repo".into(),
                 source_path: "/mnt/repo".into(),
                 branch: "main".into(),
-                worktree_path: "/home/u/ws/repo".into(),
+                worktree_path: "/nonexistent/ws/repo".into(),
                 main_repo_path: "/mnt/repo".into(),
                 managed_by_aoe: true,
                 branch_preexisting: false,
@@ -5669,11 +5655,11 @@ mod tests {
         };
 
         assert_eq!(
-            container_workdir_for("/home/u/ws", None, Some(&workspace)),
-            "/workspace/home/u/ws"
+            container_workdir_for("/nonexistent/ws", None, Some(&workspace)),
+            "/workspace/nonexistent/ws"
         );
         assert_eq!(
-            container_workdir_for("/home/u/ws", Some("/pinned/workdir"), Some(&workspace)),
+            container_workdir_for("/nonexistent/ws", Some("/pinned/workdir"), Some(&workspace)),
             "/pinned/workdir"
         );
     }
