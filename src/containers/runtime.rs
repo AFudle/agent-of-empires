@@ -914,6 +914,30 @@ impl ContainerRuntime {
         }
     }
 
+    /// The container's ID and whether it ever ran, or `None` when there is none. A failed
+    /// `run` can leave a container that never did. Docker and Podman only.
+    pub(super) fn id_and_has_run(&self, name: &str) -> Result<Option<(String, bool)>> {
+        let mut cmd = self.base.command();
+        cmd.args([
+            "container",
+            "inspect",
+            "-f",
+            "{{.Id}} {{.State.StartedAt}}",
+            name,
+        ]);
+        let output = self.base.probe_output(&mut cmd)?;
+        if !output.status.success() {
+            self.base
+                .classify_probe_failure(&String::from_utf8_lossy(&output.stderr))?;
+            return Ok(None);
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let (id, started) = stdout.trim().split_once(' ').ok_or_else(|| {
+            DockerError::InspectFailed("container inspect returned no start time".into())
+        })?;
+        Ok(Some((id.to_string(), !started.starts_with("0001-01-01"))))
+    }
+
     pub fn exec_command(
         &self,
         name: &str,

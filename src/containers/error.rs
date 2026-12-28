@@ -51,6 +51,9 @@ pub enum DockerError {
     #[error("Failed to remove container: {0}")]
     RemoveFailed(String),
 
+    #[error("Failed to rename container: {0}")]
+    RenameFailed(String),
+
     #[error("Failed to inspect container: {0}")]
     InspectFailed(String),
 

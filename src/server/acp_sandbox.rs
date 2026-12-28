@@ -482,6 +482,7 @@ case "$1" in
             exit 1
         fi
         id=$(cat "$root/next-id")
+        if [ -e "$root/deny-run" ]; then id=never-ran; fi
         resource="$root/resources/$id"
         mkdir "$resource"
         printf '%s' "$name" > "$resource/name"
@@ -490,6 +491,13 @@ case "$1" in
         printf '%s' "$agent" > "$resource/agent"
         printf '%s' "$fingerprint" > "$resource/fingerprint"
         if [ -n "${wsroot+x}" ]; then printf '%s' "$wsroot" > "$resource/root"; fi
+        if [ -e "$root/deny-run" ]; then
+            # A failed start leaves the created container under its name.
+            printf '%s' false > "$resource/running"
+            : > "$resource/never-ran"
+            echo 'fixture start refused' >&2
+            exit 1
+        fi
         printf '%s' true > "$resource/running"
         printf '%s\n' "$id"
         ;;
@@ -504,6 +512,9 @@ case "$1" in
         else
             case "$4" in
                 '{{.Id}}') printf '%s\n' "$id" ;;
+                '{{.Id}} {{.State.StartedAt}}')
+                    if [ -e "$resource/never-ran" ]; then year=0001; else year=2026; fi
+                    printf '%s %s-01-01T00:00:00Z\n' "$id" "$year" ;;
                 '{{.State.Running}}') cat "$resource/running" ;;
                 '{{.Config.WorkingDir}}') cat "$resource/workdir" ;;
                 *sandbox-store-generation*) cat "$resource/generation" ;;
@@ -523,6 +534,19 @@ case "$1" in
     start)
         find_resource "$2" || exit 1
         printf '%s' true > "$resource/running"
+        ;;
+    inspect|top) exit 1 ;;
+    stop)
+        find_resource "$2" || exit 1
+        printf '%s' false > "$resource/running"
+        ;;
+    rename)
+        if find_resource "$3" 2>/dev/null; then
+            echo 'name already in use' >&2
+            exit 1
+        fi
+        find_resource "$2" || exit 1
+        printf '%s' "$3" > "$resource/name"
         ;;
     rm)
         for target do :; done
@@ -747,6 +771,50 @@ mod tests {
         let refused = refused_construction(store, instance).await;
         assert!(refused.contains("could not record"), "{refused}");
         assert!(old.exists(), "the old container was removed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    #[serial_test::serial(hook_base)]
+    async fn a_failed_replacement_gives_the_old_container_its_name_back() {
+        let _app = crate::session::test_support::isolate_app_dir();
+        crate::session::config::update_config(|config| {
+            config.sandbox.container_runtime = crate::session::ContainerRuntimeName::Docker;
+        })
+        .unwrap();
+        let (runtime, _path) = construction_runtime();
+        let project = runtime.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let instance = construction_instance(&project);
+        let _hooks = ConstructionHookCleanup(instance.id.clone());
+        let name = crate::containers::DockerContainer::generate_name(&instance.id);
+        seed_running_resource(runtime.path(), "old", &name);
+        let old = runtime.path().join("resources/old");
+        std::fs::write(old.join("agent"), "another-tool").unwrap();
+        let (_state, store) = native(&instance).await;
+        let resources = || {
+            std::fs::read_dir(runtime.path().join("resources"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        let deny_run = runtime.path().join("deny-run");
+        std::fs::write(&deny_run, "").unwrap();
+        let refused = refused_construction(store.clone(), instance.clone()).await;
+        assert!(refused.contains("fixture start refused"), "{refused}");
+        assert_eq!(resources(), ["old"]);
+        assert_eq!(std::fs::read_to_string(old.join("name")).unwrap(), name);
+
+        // The process died between the set-aside and the create: the next start still finds it.
+        std::fs::write(old.join("name"), format!("{name}-replaced")).unwrap();
+        refused_construction(store.clone(), instance.clone()).await;
+        assert_eq!(std::fs::read_to_string(old.join("name")).unwrap(), name);
+
+        std::fs::remove_file(&deny_run).unwrap();
+        construct_for_test(store, instance).await;
+        assert_eq!(resources(), ["built-original"]);
     }
 
     #[cfg(unix)]

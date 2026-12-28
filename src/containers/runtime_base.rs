@@ -163,6 +163,8 @@ pub(crate) struct RuntimeBase {
     /// Apple Container's `run` has no Docker-style `--network` modes.
     pub supports_network_mode: bool,
     pub supports_labels: bool,
+    /// Apple Container has no `rename`.
+    pub supports_rename: bool,
     /// `info --format` template plus the marker in its output that means a rootless daemon; `None` where `run` has no `--cgroup-parent`.
     pub cgroup_probe: Option<(&'static str, &'static str)>,
     pub supported_run_flags: &'static [RunFlag],
@@ -200,6 +202,7 @@ impl RuntimeBase {
         supports_selinux_relabel: true,
         supports_network_mode: true,
         supports_labels: true,
+        supports_rename: true,
         cgroup_probe: Some(("{{.CgroupDriver}} {{.SecurityOptions}}", "name=rootless")),
         supported_run_flags: ALL_RUN_FLAGS,
         init_takes_value: true,
@@ -232,6 +235,7 @@ impl RuntimeBase {
         supports_selinux_relabel: false,
         supports_network_mode: false,
         supports_labels: true,
+        supports_rename: false,
         cgroup_probe: None,
         supported_run_flags: &[RunFlag::CapAdd, RunFlag::CapDrop],
         init_takes_value: false,
@@ -256,6 +260,7 @@ impl RuntimeBase {
         supports_selinux_relabel: true,
         supports_network_mode: true,
         supports_labels: true,
+        supports_rename: true,
         cgroup_probe: Some((
             "{{.Host.CgroupManager}} {{.Host.Security.Rootless}}",
             "true",
@@ -1006,6 +1011,17 @@ impl RuntimeBase {
             return Err(DockerError::RemoveFailed(sanitize_stderr(&stderr)));
         }
 
+        Ok(())
+    }
+
+    pub(super) fn rename(&self, container: &str, name: &str) -> Result<()> {
+        let mut cmd = self.command();
+        cmd.args(["rename", container, name]);
+        let output = self.probe_output(&mut cmd)?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(DockerError::RenameFailed(sanitize_stderr(&stderr)));
+        }
         Ok(())
     }
 

@@ -5692,7 +5692,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     #[serial_test::serial]
-    async fn the_pre_flight_removes_the_source_container_only_when_stopped() -> anyhow::Result<()> {
+    async fn the_pre_flight_replaces_the_source_container_only_when_stopped() -> anyhow::Result<()>
+    {
         for running in [true, false] {
             let home = crate::session::test_support::isolate_app_dir();
             let (_runtime, calls) = crate::session::test_support::existing_container_runtime(
@@ -5734,7 +5735,7 @@ mod tests {
             );
             let calls = std::fs::read_to_string(&calls).unwrap_or_default();
             assert_eq!(
-                calls.lines().any(|call| call.starts_with("rm -f ")),
+                calls.lines().any(|call| call.starts_with("rename ")),
                 !running,
                 "running {running}: {calls}"
             );

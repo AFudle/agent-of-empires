@@ -309,11 +309,62 @@ impl DockerContainer {
     #[tracing::instrument(target = "containers.runtime", skip_all, fields(name = %self.name, force))]
     pub fn remove(&self, force: bool) -> Result<()> {
         tracing::info!(target: "containers.runtime", "removing container");
-        let result = self.runtime.remove(&self.name, force);
+        let mut result = self.runtime.remove(&self.name, force);
+        // One an interrupted replacement set aside is this session's too.
+        if self.runtime.base.supports_rename
+            && matches!(
+                result,
+                Ok(()) | Err(error::DockerError::ContainerNotFound(_))
+            )
+        {
+            match self.runtime.remove(&self.replaced_name(), force) {
+                Err(error::DockerError::ContainerNotFound(_)) => {}
+                replaced => result = replaced,
+            }
+        }
         if let Err(e) = &result {
             tracing::warn!(target: "containers.runtime", error = %e, "remove failed");
         }
         result
+    }
+
+    fn replaced_name(&self) -> String {
+        format!("{}-replaced", self.name)
+    }
+
+    /// Frees the name for a replacement of the stopped container `id`, whose files stay until
+    /// [`Self::settle_replaced`]. A runtime without `rename` removes it instead.
+    pub fn set_aside(&self, id: &str) -> Result<()> {
+        if self.runtime.base.supports_rename {
+            self.runtime.base.rename(id, &self.replaced_name())
+        } else {
+            self.runtime.remove(id, false)
+        }
+    }
+
+    /// Ends a replacement, also one a dead process left: removes the container that was set
+    /// aside when its replacement ran, and otherwise gives it its name back. Acts on IDs, so a
+    /// concurrent start cannot make it remove a container it did not look at.
+    pub fn settle_replaced(&self) -> Result<()> {
+        if !self.runtime.base.supports_rename {
+            return Ok(());
+        }
+        let Some((replaced, _)) = self.runtime.id_and_has_run(&self.replaced_name())? else {
+            return Ok(());
+        };
+        match self.runtime.id_and_has_run(&self.name)? {
+            Some((_, true)) => {
+                // Left over is harmless, so it does not fail a start that has its container.
+                if let Err(error) = self.runtime.remove(&replaced, false) {
+                    tracing::warn!(target: "containers.runtime", name = %self.name, %error, "could not remove the replaced container");
+                }
+                return Ok(());
+            }
+            Some((never_ran, false)) => self.runtime.remove(&never_ran, true)?,
+            None => {}
+        }
+        tracing::info!(target: "containers.runtime", name = %self.name, "restoring the container that was set aside");
+        self.runtime.base.rename(&replaced, &self.name)
     }
 
     pub fn remove_created(&self, container_id: &str) -> Result<()> {
@@ -341,8 +392,8 @@ impl DockerContainer {
     /// Remove the named ignore volumes a worktree move stranded (#3742).
     ///
     /// `names` is an allowlist, and the caller owns what belongs in it;
-    /// `stranded_named_ignore_volumes` computes it. Must be called before the create,
-    /// while no container holds the volumes.
+    /// `stranded_named_ignore_volumes` computes it. Must be called once the container that
+    /// mounted the volumes is gone.
     ///
     /// Logs at `info`: this is an irreversible delete of a build cache, and a wrong one
     /// would otherwise reach the user as an unexplained cold rebuild with nothing to
@@ -396,7 +447,7 @@ impl DockerContainer {
     /// path is unchanged. Used on the worktree-move discard path where the
     /// container is dropped to pick up a new bind mount and will be recreated
     /// immediately; [`Self::remove_stranded_named_ignore_volumes`] reclaims the rest
-    /// at that create.
+    /// after that create.
     ///
     /// The same invariant as [`Self::teardown`] applies: callers must invoke
     /// this unconditionally and act on the returned outcome; it must never
