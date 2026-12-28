@@ -5580,19 +5580,29 @@ async fn prepare_agent_session_inner(
                     .as_ref()
                     .is_some_and(|tool| *tool != instance.tool)
         });
+        let mut discard = None;
         if discard_sandbox_container && started.is_sandboxed() {
             let user_asked = worker_restart
                 .as_ref()
                 .is_some_and(|body| body.discard_sandbox_container);
-            let mut discarded =
-                started.pick_discard_runtime(store, reservation_generation, user_asked);
-            if discarded.is_ok() && started.is_structured() {
-                discarded =
-                    started.discard_reserved_restart_container(store, reservation_generation);
-            }
-            if let Err(error) = discarded {
-                restore_replaced_arguments(&mut started, reservation_generation, store);
-                return Err(error);
+            let picked = started
+                .pick_discard_runtime(store, reservation_generation, user_asked)
+                .and_then(|picked| {
+                    if started.is_structured() {
+                        started.discard_reserved_restart_container(
+                            store,
+                            reservation_generation,
+                            &picked,
+                        )?;
+                    }
+                    Ok(picked)
+                });
+            match picked {
+                Ok(picked) => discard = Some(picked),
+                Err(error) => {
+                    restore_replaced_arguments(&mut started, reservation_generation, store);
+                    return Err(error);
+                }
             }
         }
         #[cfg(test)]
@@ -5605,7 +5615,7 @@ async fn prepare_agent_session_inner(
         let reservation = match started.prepare_reserved_launch_hooks(
             store,
             worker_restart.is_none(),
-            discard_sandbox_container,
+            discard.as_deref(),
             crate::session::LaunchReservation {
                 generation: reservation_generation,
                 revival,

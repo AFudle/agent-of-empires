@@ -14525,6 +14525,76 @@ async fn a_tool_switch_keeps_a_container_that_holds_the_only_copy() -> anyhow::R
     Ok(())
 }
 
+/// The runtime setting changes after a tool switch checked its containers. An older container on
+/// the new runtime, which no pin names, was never checked, so the switch must not remove it.
+#[cfg(unix)]
+#[tokio::test]
+#[serial_test::serial]
+async fn a_tool_switch_removes_only_the_containers_it_checked() -> anyhow::Result<()> {
+    use crate::session::{test_support, ContainerRuntimeName};
+    let home = test_support::isolate_app_dir();
+    let apple = test_support::FakeAppleContainer::new(home.path());
+    let docker = home.path().join("docker-calls");
+    let _docker = test_support::install_login_shell_path_command(
+        home.path(),
+        "docker",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = rm ] || {{ echo 'Error: No such container' >&2; exit 1; }}\n",
+            docker.display()
+        ),
+    );
+    let set_runtime =
+        |runtime| crate::session::config::update_config(|c| c.sandbox.container_runtime = runtime);
+    crate::session::config::update_app_state(|s| s.has_acknowledged_agent_hooks = true)?;
+    crate::session::config::update_config(|c| {
+        c.host_hooks.before_start =
+            vec!["echo ANTHROPIC_API_KEY=sk-hook; echo OPENAI_API_KEY=sk-hook".into()];
+    })?;
+    set_runtime(ContainerRuntimeName::Docker)?;
+    let mut row = Instance::new("late", &test_support::project_dir(home.path()));
+    row.source_profile = "default".into();
+    row.tool = "claude".into();
+    row.status = Status::Stopped;
+    row.sandbox_store_generation = 2;
+    row.sandbox_info = Some(serde_json::from_value(serde_json::json!({
+        "enabled": true, "image": "ubuntu:latest", "container_name": "late",
+    }))?);
+    apple.create_old(&row.id, false, false, &[]);
+    crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+    let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
+    crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+
+    let stage = lifecycle::launch_hook_gate::Stage::BeforeSandboxRetirement;
+    let (entered, release) = lifecycle::launch_hook_gate::arm(&row.id, stage);
+    let switch = lifecycle::prepare_agent_session(
+        state.clone(),
+        row.id.clone(),
+        Ok(None),
+        lifecycle::AgentPreparation::Restart,
+        Some(Arc::new(crate::daemon::RestartSessionBody {
+            tool: Some("codex".into()),
+            ..Default::default()
+        })),
+    );
+    let (_, changed) = tokio::join!(Box::pin(switch), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered).await??;
+        set_runtime(ContainerRuntimeName::AppleContainer)?;
+        release.send(()).expect("the switch waits");
+        anyhow::Ok(())
+    });
+    changed?;
+    let removed = std::fs::read_to_string(docker)?;
+    assert!(
+        removed.lines().any(|call| call.starts_with("rm ")),
+        "{removed}"
+    );
+    assert!(
+        apple.calls("delete").is_empty(),
+        "removed an unchecked container"
+    );
+    Ok(())
+}
+
 /// A restart that changes the tool is admitted on the launch it makes, not on the row it
 /// leaves: the hook runs for the incoming tool, and a restart into a tool without a sandbox
 /// login is not held by the outgoing tool's login.

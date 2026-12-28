@@ -165,6 +165,22 @@ fn classify_running_probe(result: Result<bool>) -> Probe {
     }
 }
 
+/// Removes each container with `remove`, up to the first failure.
+pub fn remove_each(
+    containers: &[DockerContainer],
+    remove: impl Fn(&DockerContainer) -> Teardown,
+) -> Teardown {
+    let mut outcome = Teardown::AlreadyGone;
+    for container in containers {
+        match remove(container) {
+            Teardown::AlreadyGone => {}
+            Teardown::Removed => outcome = Teardown::Removed,
+            failed @ Teardown::Failed(_) => return failed,
+        }
+    }
+    outcome
+}
+
 pub struct DockerContainer {
     pub name: String,
     pub image: String,

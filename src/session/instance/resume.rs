@@ -734,10 +734,14 @@ impl Instance {
         options: ResumeLaunchOptions,
     ) -> Result<StartOutcome> {
         let generation = reservation.generation;
+        let discard = options
+            .discard_sandbox_container
+            .then(|| self.pick_discard_runtime(storage, generation, false))
+            .transpose()?;
         let reservation = match self.prepare_reserved_launch_hooks(
             storage,
             options.restart,
-            options.discard_sandbox_container,
+            discard.as_deref(),
             reservation,
         ) {
             Ok(reservation) => reservation,
@@ -893,25 +897,25 @@ impl Instance {
         }
     }
 
-    /// Picks the runtime this restart removes its container on. A removal the user did not
-    /// ask for is refused there while the container may hold the only copy.
+    /// Picks the runtime this restart launches on and the containers it removes. A removal the
+    /// user did not ask for is refused while one of them may hold the only copy.
     pub fn pick_discard_runtime(
         &mut self,
         storage: &dyn crate::session::SessionStore,
         generation: u64,
         user_asked: bool,
-    ) -> Result<()> {
+    ) -> Result<Vec<DockerContainer>> {
         let picked = (|| {
             let config = storage.launch_configuration(self.repo_config_path())?;
             let runtime = config.global.sandbox.container_runtime;
             let Some(sandbox) = self.sandbox_info.as_mut() else {
-                return Ok(());
+                return Ok(Vec::new());
             };
             sandbox.container_runtime = Some(runtime);
-            if !user_asked {
-                self.ensure_sandbox_removable()?;
+            if user_asked {
+                return Ok(self.sandbox_containers());
             }
-            Ok(())
+            Ok(self.ensure_sandbox_removable()?)
         })();
         if let Err(error) = &picked {
             self.fail_reserved_launch(storage, generation, error, None, None);
@@ -923,24 +927,27 @@ impl Instance {
         &mut self,
         storage: &dyn crate::session::SessionStore,
         generation: u64,
+        discard: &[DockerContainer],
     ) -> Result<()> {
         let planned = if self.is_structured() && self.sandbox_info.is_some() {
             self.ensure_workspace_mount_is_project(storage, true)
         } else {
             Ok(())
         };
-        if let Err(error) = planned.and_then(|()| self.discard_stale_sandbox_container()) {
+        if let Err(error) = planned.and_then(|()| self.discard_stale_sandbox_containers(discard)) {
             self.fail_reserved_launch(storage, generation, &error, None, None);
             return Err(error);
         }
         Ok(())
     }
 
+    /// `discard` holds the containers [`Self::pick_discard_runtime`] picked, if this launch
+    /// replaces them.
     pub fn prepare_reserved_launch_hooks(
         &mut self,
         storage: &dyn crate::session::SessionStore,
         restart: bool,
-        discard_sandbox_container: bool,
+        discard: Option<&[DockerContainer]>,
         reservation: LaunchReservation,
     ) -> Result<PreparedLaunchReservation> {
         let LaunchReservation {
@@ -956,8 +963,9 @@ impl Instance {
             }
         }
 
-        let retired = if discard_sandbox_container && self.is_sandboxed() && !self.is_structured() {
-            let result = self.retire_and_discard_terminal_sandbox(revival.as_ref());
+        let discard = discard.filter(|_| self.is_sandboxed() && !self.is_structured());
+        let retired = if let Some(discard) = discard {
+            let result = self.retire_and_discard_terminal_sandbox(revival.as_ref(), discard);
             match result {
                 Ok(publication) => Some(publication),
                 Err(error) => {
@@ -1659,20 +1667,21 @@ impl Instance {
     fn retire_and_discard_terminal_sandbox(
         &self,
         revival: Option<&RevivalTarget>,
+        discard: &[DockerContainer],
     ) -> Result<Option<PrimeRootPublication>> {
         let publication = self.prime_root_publication(true);
         self.kill_for_revival_locked(revival)?;
-        self.discard_stale_sandbox_container()?;
+        self.discard_stale_sandbox_containers(discard)?;
         Ok(publication)
     }
 
     /// A failure fails the restart: relaunching into the old container would run the new tool
     /// against the previous tool's config store.
-    fn discard_stale_sandbox_container(&self) -> Result<()> {
+    fn discard_stale_sandbox_containers(&self, containers: &[DockerContainer]) -> Result<()> {
         let Some(sandbox) = self.sandbox_info.as_ref().filter(|sandbox| sandbox.enabled) else {
             return Ok(());
         };
-        match self.discard_sandbox_containers_for(sandbox.runtime().kind) {
+        match self.discard_sandbox_containers_for(containers, sandbox.runtime().kind) {
             crate::containers::Teardown::Removed => {
                 tracing::info!(
                     target: "containers.runtime",
@@ -3647,7 +3656,8 @@ command = "prime-agent"
         let (_pane, observation) = observed_dead_resume_fixture(&instance);
         let target = instance.capture_revival_target().unwrap().unwrap();
         let (peer, pid, birth) = add_live_probe_peer(&observation.identity.pane_id);
-        let result = instance.retire_and_discard_terminal_sandbox(Some(&target));
+        let result = instance
+            .retire_and_discard_terminal_sandbox(Some(&target), &instance.sandbox_containers());
         assert!(matches!(result, Err(error) if error.is::<LaunchIndeterminateCause>()));
         assert!(crate::process::process_birth_is_live(pid, &birth).unwrap());
         assert_eq!(
@@ -3890,10 +3900,10 @@ sandbox = "pane_scoped"
                 .unwrap();
             started.inherit_process_runtime(inst);
             inst = started;
-            inst.prepare_reserved_launch_hooks(&storage, false, false, reservation)
+            inst.prepare_reserved_launch_hooks(&storage, false, None, reservation)
                 .unwrap();
         } else {
-            inst.prepare_reserved_launch_hooks(&storage, true, false, reservation)
+            inst.prepare_reserved_launch_hooks(&storage, true, None, reservation)
                 .unwrap();
         }
         inst.reconcile_from_store(&storage).unwrap();

@@ -240,12 +240,15 @@ pub fn discard_sandbox_container_after_move(instance: &super::Instance) {
         return;
     }
     let session_id = &instance.id;
-    if let Err(refusal) = instance.ensure_sandbox_removable() {
-        tracing::warn!(target: "containers.runtime", session = %session_id, %refusal,
-            "kept a stale sandbox container after the worktree move");
-        return;
-    }
-    match instance.remove_sandbox_containers(|container| container.discard()) {
+    let containers = match instance.ensure_sandbox_removable() {
+        Ok(containers) => containers,
+        Err(refusal) => {
+            tracing::warn!(target: "containers.runtime", session = %session_id, %refusal,
+                "kept a stale sandbox container after the worktree move");
+            return;
+        }
+    };
+    match crate::containers::remove_each(&containers, DockerContainer::discard) {
         Teardown::Removed => tracing::info!(
             target: "containers.runtime",
             session = %session_id,

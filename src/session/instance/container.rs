@@ -486,37 +486,33 @@ impl Instance {
     }
 
     /// Refuses when removing the session's containers would delete the only copy of its
-    /// conversation. Asks the containers [`Self::remove_sandbox_containers`] removes.
-    pub fn ensure_sandbox_removable(&self) -> Result<(), SandboxRefusal> {
-        self.sandbox_containers()
-            .iter()
-            .try_for_each(|container| unmounted_store::ensure_removable(container, &self.id))
+    /// conversation. Returns the containers it checked: an automatic removal removes only those,
+    /// because the runtime setting may change before the next [`Self::sandbox_containers`].
+    pub fn ensure_sandbox_removable(&self) -> Result<Vec<DockerContainer>, SandboxRefusal> {
+        let containers = self.sandbox_containers();
+        for container in &containers {
+            unmounted_store::ensure_removable(container, &self.id)?;
+        }
+        Ok(containers)
     }
 
+    /// Removes every container of the session, unchecked: for a removal the user asked for.
     pub fn remove_sandbox_containers(
         &self,
         remove: impl Fn(&DockerContainer) -> containers::Teardown,
     ) -> containers::Teardown {
-        use containers::Teardown;
-        let mut outcome = Teardown::AlreadyGone;
-        for container in self.sandbox_containers() {
-            match remove(&container) {
-                Teardown::AlreadyGone => {}
-                Teardown::Removed => outcome = Teardown::Removed,
-                failed @ Teardown::Failed(_) => return failed,
-            }
-        }
-        outcome
+        containers::remove_each(&self.sandbox_containers(), remove)
     }
 
-    /// Discards the session's containers for a launch on `runtime`. The launch cannot reuse one
-    /// on another runtime, so a failure there does not stop it.
+    /// Discards `containers` for a launch on `runtime`. The launch cannot reuse one on another
+    /// runtime, so a failure there does not stop it.
     pub fn discard_sandbox_containers_for(
         &self,
+        containers: &[DockerContainer],
         runtime: containers::RuntimeKind,
     ) -> containers::Teardown {
         use containers::Teardown;
-        self.remove_sandbox_containers(|container| match container.discard() {
+        containers::remove_each(containers, |container| match container.discard() {
             Teardown::Failed(error) if container.runtime().kind != runtime => {
                 tracing::warn!(target: "containers.runtime", session = %self.id, name = %container.name, %error,
                     "left the old sandbox container on another runtime");

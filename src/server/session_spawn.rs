@@ -874,7 +874,7 @@ pub(crate) async fn spawn_structured_session(
                 instance.prepare_reserved_launch_hooks(
                     store,
                     false,
-                    false,
+                    None,
                     crate::session::LaunchReservation {
                         generation,
                         revival: None,

@@ -2327,8 +2327,8 @@ pub(crate) fn reset_sandbox_container(
     }
 
     let session_id = &instance.id;
-    instance.ensure_sandbox_removable()?;
-    match instance.remove_sandbox_containers(|container| container.discard()) {
+    let containers = instance.ensure_sandbox_removable()?;
+    match crate::containers::remove_each(&containers, |container| container.discard()) {
         crate::containers::Teardown::Removed => tracing::info!(
             target: "containers.runtime",
             session = %session_id,
