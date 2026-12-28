@@ -14200,6 +14200,7 @@ async fn a_tool_switch_keeps_a_container_that_holds_the_only_copy() -> anyhow::R
         assert!(runtime.calls("delete").is_empty(), "{structured}: {body}");
         assert_eq!(status, StatusCode::CONFLICT, "{structured}: {body}");
         assert!(body.contains("container cp"), "{structured}: {body}");
+        assert!(body.contains("tool_switch_refused"), "{structured}: {body}");
         let stored = crate::session::Storage::open_unwatched("default")?.load()?;
         assert_eq!(stored[0].tool, "claude");
 

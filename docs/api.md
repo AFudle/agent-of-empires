@@ -1613,6 +1613,7 @@ AoE refuses a request that needs a new sandbox container when the current one ma
 | Request | Answer |
 | --- | --- |
 | The endpoints above, `/send` when it revives the session, `/container-terminal` and its WebSocket, `/acp/restart`, `/acp/switch-agent`, `/acp/switch-provider` | `409` `sandbox_refused`, as `AoE-Error-Code` too, also when the sandbox could not be set up |
+| `/restart` with another `tool`, refused before anything changed | `409` `tool_switch_refused`; once the new tool is stored, a refusal is `sandbox_refused` |
 | `/restart` with a `tool` and `require_account_carry` | `409` `account_swap_unavailable` |
 | `POST /api/sessions/restart-all` | The target's outcome is `failed` with the code `sandbox_refused`, without the message; restart that session alone to read it |
 | `/acp/disable` (switch to Terminal view) | `409` `sandbox_start_failed` |

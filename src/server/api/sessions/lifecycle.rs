@@ -1498,6 +1498,9 @@ pub(super) enum LifecycleTargetError {
     /// A requested account swap that would not keep the conversation.
     #[error("{0}")]
     AccountSwapRefused(String),
+    /// A tool switch whose container must stay, refused before anything changed.
+    #[error("{0}")]
+    ToolSwitchRefused(String),
     /// A sandboxed restart onto an agent that only runs on the host.
     #[error("{0}")]
     HostOnlyRefused(String),
@@ -1548,6 +1551,12 @@ pub(crate) fn lifecycle_rejection(
         Some(LifecycleTargetError::AccountSwapRefused(message)) => {
             return Some(crate::server::api::api_error_with_code_header(
                 crate::daemon::ApiErrorCode::AccountSwapUnavailable,
+                message.clone(),
+            ))
+        }
+        Some(LifecycleTargetError::ToolSwitchRefused(message)) => {
+            return Some(crate::server::api::api_error_with_code_header(
+                crate::daemon::ApiErrorCode::ToolSwitchRefused,
                 message.clone(),
             ))
         }
@@ -3693,13 +3702,14 @@ async fn admit_restart_sandbox_login(
             if let Err(refusal) =
                 crate::session::unmounted_store::ensure_removable(&container, &row.id)
             {
+                let refusal = refusal.to_string();
                 // Lets a preferred-account move fall back to the current account.
-                if require_carry {
-                    return Err(
-                        LifecycleTargetError::AccountSwapRefused(refusal.to_string()).into(),
-                    );
+                return Err(if require_carry {
+                    LifecycleTargetError::AccountSwapRefused(refusal)
+                } else {
+                    LifecycleTargetError::ToolSwitchRefused(refusal)
                 }
-                return Err(refusal.into());
+                .into());
             }
         }
         apply_restart_settings(
