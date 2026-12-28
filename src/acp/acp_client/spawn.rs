@@ -418,6 +418,17 @@ fn apply_stdio_env(
     keys
 }
 
+/// The native store a runner started from `config` reads on the host, when its agent declares one.
+pub fn host_store(config: &SpawnConfig) -> Option<PathBuf> {
+    let mut cmd = std::process::Command::new(&config.spec.command);
+    cmd.env_clear();
+    apply_env_filter(&mut cmd, config, &[]);
+    apply_claude_store_route(&mut cmd, config);
+    let agent_environment = super::runner::carrier_environment(config, false);
+    let mut stores = native_store_snapshot(config, &cmd, &agent_environment)?.stores;
+    stores.pop()
+}
+
 pub(super) fn native_store_snapshot(
     config: &SpawnConfig,
     command: &std::process::Command,

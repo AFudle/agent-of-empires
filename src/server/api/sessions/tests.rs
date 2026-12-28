@@ -5193,6 +5193,9 @@ async fn a_structured_fork_create_hands_the_parents_subagents_to_the_launch() {
         row.source_profile = profile.into();
         if sandboxed {
             std::fs::write(transcript(id, acp), format!("{id}\n")).unwrap();
+        } else {
+            let store = dirs::home_dir().unwrap().join(".claude");
+            support::observe_host_store(&mut row, acp, store);
         }
         row
     });
@@ -5254,6 +5257,70 @@ async fn a_structured_fork_create_hands_the_parents_subagents_to_the_launch() {
         assert_eq!(saved, children, "{acp}");
     }
     assert_eq!(launched.lock().unwrap().len(), 4);
+}
+
+/// Two stores of one Agent and profile hold the same conversation id. A host fork's agent reads
+/// the store its launch names, so only the row proven to run from that store gives its children.
+#[cfg(unix)]
+#[tokio::test]
+#[serial_test::serial]
+async fn a_host_fork_copies_children_only_from_the_store_its_agent_reads() {
+    use crate::server::test_support as support;
+    let _home = crate::session::test_support::isolate_app_dir();
+    crate::session::config::update_app_state(|s| s.has_acknowledged_agent_hooks = true).unwrap();
+    let _adapter = crate::session::test_support::stub_claude_adapter_on_agent_path();
+    let project = tempfile::tempdir().unwrap();
+    let acp = "11111111-1111-4111-8111-111111111111";
+    let home = dirs::home_dir().unwrap().canonicalize().unwrap();
+    let store_of = |id: &str| home.join(if id == "main" { ".claude" } else { "work" });
+    let rows = ["main", "work", "unproven"].map(|id| {
+        let mut row = fork_source(id, acp, false);
+        if id != "unproven" {
+            support::observe_host_store(&mut row, acp, store_of(id));
+        }
+        row
+    });
+    support::seed_instances_on_disk_for_test("test", rows.to_vec());
+    let (launcher, launched) = support::capturing_launcher(|config| {
+        let ids = config.fork_children.iter().map(|c| c.session_id.clone());
+        let store = crate::acp::acp_client::host_store(config);
+        (store, ids.collect::<Vec<_>>())
+    });
+    let state = support::build_test_app_state_with_launcher(rows.to_vec(), launcher);
+    support::refresh_canonical_metadata_for_test(&state).await;
+    for row in &rows {
+        let event = serde_json::from_value(serde_json::json!({ "SubagentUpdated": {
+            "subagent": { "session_id": format!("{}-child", row.id), "parent_session_id": acp },
+            "at": crate::time::Timestamp::now(),
+        }}));
+        let log = &state.acp_event_store;
+        log.record(&row.id, 1, &event.unwrap()).unwrap();
+    }
+
+    for reads in ["main", "work"] {
+        let route = format!("CLAUDE_CONFIG_DIR={}", store_of(reads).display());
+        crate::session::config::update_config(|c| {
+            c.environment.truncate(1); // the stub adapter's PATH
+            c.environment.push(route);
+        })
+        .unwrap();
+        for source in ["main", "work", "unproven"] {
+            let request = serde_json::json!({
+                "path": project.path(), "tool": "claude", "view": "structured",
+                "fork_session_id": source,
+            });
+            let (status, _, body) = post_create_raw(&state, request).await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            wait_for("the create", || {
+                !state.session_service.has_profile_creation("test")
+            })
+            .await;
+            let copied = (source == reads).then(|| format!("{source}-child"));
+            let expected = (Some(store_of(reads)), Vec::from_iter(copied));
+            let launch = launched.lock().unwrap().pop();
+            assert_eq!(launch, Some(expected), "{source} read from {reads}");
+        }
+    }
 }
 
 /// Installs a plugin that takes over `claude` and declares no store of its own.

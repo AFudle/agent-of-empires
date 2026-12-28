@@ -124,7 +124,7 @@ fn append_to_log(path: &std::path::Path) -> std::process::Stdio {
 /// What the runner hands the adapter as `ACP_AGENT_ENV`. The minted MCP credentials ride
 /// it last; a sandbox forwards them through `docker exec -e` instead, so the carrier never
 /// holds them there.
-fn carrier_environment(config: &SpawnConfig, sandboxed: bool) -> Vec<(String, String)> {
+pub(super) fn carrier_environment(config: &SpawnConfig, sandboxed: bool) -> Vec<(String, String)> {
     let credentials = (!sandboxed)
         .then_some(&config.mcp_credentials)
         .into_iter()

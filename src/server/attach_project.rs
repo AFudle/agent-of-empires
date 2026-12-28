@@ -839,7 +839,12 @@ mod tests {
             inst.fork_parent_session_id = Some("parent-row".into());
             inst.import_pending = Some(true);
             let id = inst.id.clone();
-            support::seed_instances_on_disk_for_test("default", vec![inst.clone()]);
+            let mut parent = crate::session::Instance::new("parent", dir.path().to_str().unwrap());
+            parent.id = "parent-row".into();
+            parent.source_profile = "default".into();
+            let store = dirs::home_dir().unwrap().join(".claude");
+            support::observe_host_store(&mut parent, "parent-conversation", store);
+            support::seed_instances_on_disk_for_test("default", vec![inst.clone(), parent.clone()]);
             let (launcher, seen) = support::capturing_launcher(|config| {
                 let children = config.fork_children.iter().map(|c| c.session_id.clone());
                 (
@@ -847,7 +852,7 @@ mod tests {
                     children.collect::<Vec<_>>(),
                 )
             });
-            let state = support::build_test_app_state_with_launcher(vec![inst], launcher);
+            let state = support::build_test_app_state_with_launcher(vec![inst, parent], launcher);
             support::refresh_canonical_metadata_for_test(&state).await;
             let store = &state.acp_event_store;
             store.record(&id, 1, &child("c-old", "old-fork")).unwrap();

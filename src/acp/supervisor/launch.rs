@@ -415,7 +415,9 @@ impl<S: BroadcastSink> Supervisor<S> {
         if let (true, Some(from), Some(parent)) =
             (host, &config.fork_from, &req.fork_parent_session_id)
         {
-            let capture = self.fork_capture(&req, parent.clone(), from.clone()).await;
+            let capture = self
+                .fork_capture(&req, parent.clone(), from.clone(), Some(&config))
+                .await;
             let roster = tokio::task::spawn_blocking(capture)
                 .await
                 .unwrap_or_else(|error| Err(error.into()));
@@ -708,25 +710,53 @@ impl<S: BroadcastSink> Supervisor<S> {
     }
 
     /// The blocking read of the `parent` row's children for a fork of `from`, which stores them
-    /// on the fork's row, so a retry or an adopted runner can use the same ones.
+    /// on the fork's row, so a retry or an adopted runner can use the same ones. A fork on the
+    /// host passes its `host` launch, whose agent resolves the transcript itself: it gets no
+    /// children unless that launch reads the store the parent row proves holds `from`.
     async fn fork_capture(
         &self,
         req: &SpawnRequest,
         parent: String,
         from: String,
+        host: Option<&SpawnConfig>,
     ) -> impl FnOnce() -> anyhow::Result<Vec<crate::acp::state::SubagentRecord>> + Send + 'static
     {
         let (sink, id) = (Arc::clone(&self.sink), req.session_id.clone());
         let admission = req.launch_admission.clone();
+        let host = host.cloned();
         let namespace = match admission.as_ref().and_then(|a| a.namespace.clone()) {
             Some(namespace) => Some(namespace.read_owned().await),
             None => None,
         };
         move || {
             let _namespace = namespace;
-            let children = sink
-                .latest_subagents(&parent, &from)
-                .context("read the fork parent's subagents")?;
+            let same_store = match (&host, &admission) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(launch), Some(admission)) => {
+                    let rows = admission
+                        .store
+                        .load()
+                        .context("read the fork's parent row")?;
+                    let proven = rows
+                        .iter()
+                        .find(|row| row.id == parent)
+                        .and_then(|row| row.proven_host_store(&from));
+                    proven.is_some() && proven == crate::acp::acp_client::host_store(launch)
+                }
+            };
+            let children = if same_store {
+                sink.latest_subagents(&parent, &from)
+                    .context("read the fork parent's subagents")?
+            } else {
+                warn!(
+                    target: "acp.supervisor",
+                    session = %id,
+                    %parent,
+                    "the fork's agent is not proven to read the parent's conversation store; copying no subagent children"
+                );
+                Vec::new()
+            };
             if let Some(admission) = admission {
                 let (store, generation) = (&*admission.store, admission.generation);
                 record_fork_children(store, generation, &id, &from, &children)
@@ -895,7 +925,7 @@ impl<S: BroadcastSink> Supervisor<S> {
                     (context.fork_copy, context.fork_from.clone())
                 {
                     let capture = match child.fork_parent_session_id.clone() {
-                        Some(row) => Some(self.fork_capture(req, row, parent.clone()).await),
+                        Some(row) => Some(self.fork_capture(req, row, parent.clone(), None).await),
                         None => None,
                     };
                     fork_children = tokio::task::spawn_blocking(move || {

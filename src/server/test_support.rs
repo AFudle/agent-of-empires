@@ -943,6 +943,25 @@ pub(crate) fn capturing_launcher<T: Send + 'static>(
     (launcher, seen)
 }
 
+/// Record that a worker of `row` ran conversation `sid` from the host store `store`.
+#[cfg(test)]
+pub(crate) fn observe_host_store(row: &mut Instance, sid: &str, store: std::path::PathBuf) {
+    row.agent_session_binding = Some(crate::session::ConversationBinding {
+        session_id: sid.into(),
+        provenance: crate::session::ConversationProvenance::Observed,
+        transcript_path: None,
+        execution: Some(crate::session::ExecutionBinding {
+            agent: "claude".into(),
+            stores: vec![store],
+            configuration: vec![],
+            cwd: row.project_path.clone().into(),
+            cwd_filesystem: "host".into(),
+            filesystem: "host".into(),
+            exported_default_store: None,
+        }),
+    });
+}
+
 /// A launcher whose agent rejects `initialize` for want of a login, as the connection task
 /// reports it before the handshake completes.
 #[cfg(test)]

@@ -1482,6 +1482,29 @@ impl Instance {
         true
     }
 
+    /// The one host store this row's bindings prove holds conversation `sid`; `None` when none
+    /// does or they disagree.
+    pub fn proven_host_store(&self, sid: &str) -> Option<PathBuf> {
+        if self.is_sandboxed() {
+            return None;
+        }
+        let mut stores = [&self.agent_session_binding, &self.resume_binding]
+            .into_iter()
+            .flatten()
+            .filter(|binding| binding.session_id == sid && binding.is_known())
+            .filter_map(|binding| binding.execution.as_ref())
+            .map(|execution| match execution.stores.as_slice() {
+                [store] if execution.filesystem == "host" => {
+                    crate::session::capture::canonicalize_allowing_missing_leaf(store)
+                }
+                _ => None,
+            });
+        let store = stores.next()??;
+        stores
+            .all(|other| other.as_ref() == Some(&store))
+            .then_some(store)
+    }
+
     /// The persisted observed store for `sid`, only while its transcript still exists.
     fn persisted_observed_store(&self, sid: &str) -> Option<&ExecutionBinding> {
         let execution = self
