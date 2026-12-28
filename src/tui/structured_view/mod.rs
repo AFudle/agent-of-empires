@@ -194,9 +194,9 @@ struct ViewSetup {
     session_info_rx: tokio::sync::mpsc::Receiver<ViewSideInfo>,
 }
 
-/// One-shot daemon reads the view wants at open but must not block on. A failed
-/// fetch degrades to the fallback header or a disabled reminder, never to a
-/// startup error.
+/// Daemon reads the view must not block on: those made at open, and later reads of
+/// the session row. A failed one degrades to the fallback header, a disabled
+/// reminder or the last value, never to a startup error.
 pub(crate) enum ViewSideInfo {
     /// Sent on its own, so a slow agent list holds nothing else back.
     AgentNames(std::collections::HashMap<String, String>),
