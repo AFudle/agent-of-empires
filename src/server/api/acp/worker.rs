@@ -3521,7 +3521,9 @@ mod tests {
             inst.acp_mode_id = Some("plan".to_string());
             inst.yolo_mode = yolo;
             inst.acp_session_id = Some("acp-old".to_string());
-            inst.acp_store_binding = Some(crate::session::ConversationBinding::unknown("acp-old"));
+            inst.acp_store_binding = Some(Box::new(crate::session::ConversationBinding::unknown(
+                "acp-old",
+            )));
             let id = inst.id.clone();
             crate::server::test_support::seed_instances_on_disk_for_test(
                 profile,

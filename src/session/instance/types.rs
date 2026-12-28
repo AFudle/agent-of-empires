@@ -213,7 +213,7 @@ pub struct PriorToolSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) acp_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) acp_store_binding: Option<ConversationBinding>,
+    pub(crate) acp_store_binding: Option<Box<ConversationBinding>>,
 }
 
 impl PriorToolSession {

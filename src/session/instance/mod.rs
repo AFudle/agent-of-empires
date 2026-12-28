@@ -1244,7 +1244,8 @@ pub struct Instance {
     /// `agent_session_binding` because that one can hold a terminal conversation. It counts only
     /// while `acp_session_id` matches. Additive: absent in older rows, no migration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_store_binding: Option<ConversationBinding>,
+    // Boxed: an inline binding grows every future holding an `Instance` past the 2 MiB stack.
+    pub acp_store_binding: Option<Box<ConversationBinding>>,
 
     /// Set when this session was imported from an existing Claude Code
     /// session on disk, or switched to Structured view with its terminal

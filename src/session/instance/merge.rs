@@ -1236,7 +1236,7 @@ mod tests {
         let mut inst = tool_instance("claude", "/home/user/project");
         inst.agent_session_id = Some("claude-session-123".to_string());
         inst.acp_session_id = Some("acp-claude-1".to_string());
-        let store = Some(ConversationBinding::unknown("acp-claude-1"));
+        let store = Some(Box::new(ConversationBinding::unknown("acp-claude-1")));
         inst.acp_store_binding = store.clone();
         inst.acp_load_session_capable = Some(true);
         inst.resume_probe_failed_sid = Some("claude-session-123".to_string());
@@ -1262,7 +1262,7 @@ mod tests {
             (None, None)
         );
         assert_eq!(inst.acp_store_binding, None);
-        inst.acp_store_binding = Some(ConversationBinding::unknown("acp-pi-1"));
+        inst.acp_store_binding = Some(Box::new(ConversationBinding::unknown("acp-pi-1")));
         assert_eq!(inst.acp_load_session_capable, None);
         assert_eq!(
             (

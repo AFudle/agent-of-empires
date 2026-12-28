@@ -1422,10 +1422,10 @@ impl Instance {
                 provenance: ConversationProvenance::Observed,
                 transcript_path: None,
             };
-            if self.is_sandboxed() || self.acp_store_binding.as_ref() == Some(&binding) {
+            if self.is_sandboxed() || self.acp_store_binding.as_deref() == Some(&binding) {
                 return false;
             }
-            self.acp_store_binding = Some(binding);
+            self.acp_store_binding = Some(Box::new(binding));
             return true;
         }
         if self.is_sandboxed()

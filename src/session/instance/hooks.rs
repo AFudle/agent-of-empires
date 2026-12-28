@@ -1774,7 +1774,7 @@ mod tests {
             if let Some(binding) = structured {
                 inst.view = crate::session::View::Structured;
                 inst.acp_session_id = Some("acp".into());
-                inst.acp_store_binding = binding;
+                inst.acp_store_binding = binding.map(Box::new);
             }
             let files =
                 ["", ".example/", "work/", "recorded/"].map(|dir| format!("{dir}.example.json"));

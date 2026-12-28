@@ -136,8 +136,13 @@ pub(crate) fn iter_hook_targets() -> Vec<HookTarget> {
                     let prior_bindings = instance
                         .prior_tool_session_ids
                         .values()
-                        .flat_map(|prior| [&prior.agent_session_binding, &prior.acp_store_binding])
-                        .filter_map(|binding| binding.as_ref()?.execution.as_ref());
+                        .flat_map(|prior| {
+                            [
+                                prior.agent_session_binding.as_ref(),
+                                prior.acp_store_binding.as_deref(),
+                            ]
+                        })
+                        .filter_map(|binding| binding?.execution.as_ref());
                     for binding in bindings.into_iter().flatten().chain(prior_bindings) {
                         if binding.filesystem != "host" {
                             continue;
@@ -654,7 +659,7 @@ mod tests {
             .unwrap()
         };
         instance.agent_session_binding = Some(binding(&recorded));
-        instance.acp_store_binding = Some(binding(&structured));
+        instance.acp_store_binding = Some(Box::new(binding(&structured)));
         crate::session::Storage::new_unwatched("declared-profile")
             .unwrap()
             .update(|rows, _| {
