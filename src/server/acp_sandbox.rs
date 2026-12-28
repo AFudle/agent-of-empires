@@ -894,8 +894,16 @@ mod tests {
             std::fs::write(built.join("running"), "false").unwrap();
             assert!(!start(switched, "unused").await.unwrap(), "{view:?}");
 
-            std::fs::write(built.join("running"), "false").unwrap();
+            // A shell opened while others run in the container leaves it alone.
             seed(&instance);
+            let mut shell = instance.clone();
+            tokio::task::spawn_blocking(move || shell.get_container_for_instance().map(|_| ()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(built.exists(), "{view:?}");
+
+            std::fs::write(built.join("running"), "false").unwrap();
             assert!(start(instance, "switched-back").await.unwrap(), "{view:?}");
             assert!(!built.exists(), "{view:?}");
         }

@@ -596,8 +596,8 @@ impl Instance {
         )
     }
 
-    /// [`Self::ensure_container_with_hook_in`] for a launch of the agent, which also replaces a
-    /// container built for another provider. Tells `progress` about an image build.
+    /// [`Self::ensure_container_with_hook_in`] for a launch of the agent: a Structured one also
+    /// replaces a running container of another provider. Tells `progress` about an image build.
     pub fn ensure_container_reporting(
         &mut self,
         store: &dyn SessionStore,
@@ -713,15 +713,16 @@ impl Instance {
             let reloaded = self.try_reconcile_from_store(store);
             // The container's own label decides: the row may miss a rebuild that was not recorded.
             let labelled = container.agent_provider()?;
-            let other_provider = if acp_workspace_guard || self.terminal_destination_preflight {
+            // The worker of a Structured launch is gone. Elsewhere a pane may run in the container.
+            let may_stop_for_provider =
+                for_provider && (acp_workspace_guard || self.terminal_destination_preflight);
+            let other_provider = if may_stop_for_provider {
                 match &labelled {
                     Some(provider) => *provider != self.agent_provider,
                     None => self.sandbox_provider_changed(),
                 }
             } else {
-                // A pane may run in a Terminal session's container, so only a stopped one goes.
-                for_provider
-                    && labelled.is_some_and(|provider| provider != self.agent_provider)
+                labelled.is_some_and(|provider| provider != self.agent_provider)
                     && !container.is_running()?
             };
             let other_tool =
@@ -746,9 +747,7 @@ impl Instance {
                 if acp_workspace_guard {
                     self.ensure_planned_mount_is_project(&launch_config)?;
                 }
-                let may_run =
-                    other_tool || acp_workspace_guard || self.terminal_destination_preflight;
-                replaced = Some((container.id()?, may_run));
+                replaced = Some((container.id()?, other_tool || may_stop_for_provider));
             } else if let Err(error) = reloaded {
                 tracing::warn!(
                     target: "session.store",
