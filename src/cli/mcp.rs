@@ -1572,14 +1572,28 @@ async fn ask_provider(
 }
 
 /// Whether the daemon asked the plugin and got no usable reply. Its answer then starts with one
-/// of the provider codes; two of them mean that the plugin was not asked.
+/// of the provider codes.
 fn plugin_failed(error: &HttpError) -> bool {
+    matches!(error, HttpError::Server { body, .. } if body.starts_with("provider_"))
+        && plugin_unusable(error, "").is_none()
+}
+
+/// What to tell the user when the daemon did not ask `plugin`, because it is not active there or
+/// does not offer the call.
+fn plugin_unusable(error: &HttpError, plugin: &str) -> Option<String> {
     use crate::daemon::ApiErrorCode::{ProviderCallUndeclared, ProviderPluginInactive};
     let HttpError::Server { body, .. } = error else {
-        return false;
+        return None;
     };
-    let not_asked = [ProviderCallUndeclared, ProviderPluginInactive];
-    body.starts_with("provider_") && !not_asked.iter().any(|code| body.starts_with(code.as_str()))
+    [ProviderCallUndeclared, ProviderPluginInactive]
+        .iter()
+        .any(|code| body.starts_with(code.as_str()))
+        .then(|| {
+            format!(
+                "the Daemon cannot use the {plugin} plugin to read them. Check that the plugin \
+                 is enabled, then run the command again."
+            )
+        })
 }
 
 /// The MCP servers the plugin that owns `agent` lists, or `None` to use aoe's own reader.
@@ -1599,6 +1613,9 @@ async fn provided_servers(
         match reply.map_err(|error| {
             if plugin_failed(&error) {
                 call.failed(error.into())
+            } else if let Some(message) = plugin_unusable(&error, &call.plugin_name) {
+                tracing::warn!(target: "acp.mcp", plugin = %call.plugin_id, %error, "plugin not asked");
+                anyhow!(message)
             } else {
                 error.into()
             }
@@ -1936,6 +1953,8 @@ mod tests {
             (ApiErrorCode::LocalOwnerRequired, true),
             (ApiErrorCode::NoHost, true),
             (ApiErrorCode::ProviderWorkerGone, false),
+            (ApiErrorCode::ProviderPluginInactive, false),
+            (ApiErrorCode::ProviderCallUndeclared, false),
         ];
         let app = Router::new().route(
             "/api/plugins/acme.gate/provider-calls/{name}",
@@ -1964,7 +1983,15 @@ mod tests {
                 *falls_back,
                 "{code:?}: {asked:?}"
             );
-            assert_eq!(asked.is_err_and(|e| plugin_failed(&e)), !falls_back);
+            if let Err(error) = asked {
+                let failed = *code == ApiErrorCode::ProviderWorkerGone;
+                assert_eq!(plugin_failed(&error), failed, "{code:?}");
+                assert_eq!(
+                    plugin_unusable(&error, "Gate").is_none(),
+                    failed,
+                    "{code:?}"
+                );
+            }
         }
         server.abort();
     }
