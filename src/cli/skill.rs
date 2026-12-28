@@ -198,8 +198,8 @@ async fn list(profile: &str, local: bool, args: SkillListArgs) -> Result<()> {
             (skills, reply["roots"].take())
         }
         None => {
-            let roots = skills_model::host_skill_roots(profile)?;
-            let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
+            let mut roots = skills_model::host_skill_roots(profile)?;
+            let skills = skills_model::discover(&mut roots, &crate::session::get_app_dir()?);
             (skills, serde_json::to_value(&roots)?)
         }
     };

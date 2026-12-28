@@ -64,7 +64,7 @@ struct ResolvedRoots {
     outcomes: Option<Vec<SyncOutcome>>,
 }
 
-fn host_rows(roots: &[SkillRoot], app_dir: &std::path::Path) -> Vec<DiscoveredSkill> {
+fn host_rows(roots: &mut [SkillRoot], app_dir: &std::path::Path) -> Vec<DiscoveredSkill> {
     let mut rows = skills_model::discover(roots, app_dir);
     rows.retain(|row| !row.provenance.is_writable());
     rows
@@ -77,7 +77,7 @@ fn work(request: Request) -> Reply {
             app_dir,
             share,
         } => {
-            let roots = skills_model::host_skill_roots(&profile).unwrap_or_default();
+            let mut roots = skills_model::host_skill_roots(&profile).unwrap_or_default();
             let outcomes = share.then(|| {
                 skills_model::sync_all_roots(
                     &roots,
@@ -86,7 +86,7 @@ fn work(request: Request) -> Reply {
                 )
             });
             Reply::Roots(ResolvedRoots {
-                host_rows: host_rows(&roots, &app_dir),
+                host_rows: host_rows(&mut roots, &app_dir),
                 roots,
                 outcomes,
             })
@@ -328,7 +328,7 @@ impl SkillsManagerDialog {
     }
 
     fn show(&mut self, host_rows: Vec<DiscoveredSkill>) {
-        self.rows = skills_model::discover(&[], &self.app_dir);
+        self.rows = skills_model::discover(&mut [], &self.app_dir);
         self.rows.extend(host_rows);
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
@@ -1031,7 +1031,7 @@ mod tests {
         write_host_skill(&tmp.path().join("home"), "host1");
         let mut dialog = dialog_in(tmp.path());
         skills_model::create_skill(&dialog.app_dir, "managed1", Some("d")).unwrap();
-        dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
+        dialog.show(host_rows(&mut dialog.roots.clone(), &dialog.app_dir));
         dialog.selected = dialog
             .rows
             .iter()
@@ -1101,7 +1101,7 @@ mod tests {
         let _env = isolate_app_dir_at(&home);
         write_host_skill(&home, "host1");
         let mut dialog = dialog_in(tmp.path());
-        dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
+        dialog.show(host_rows(&mut dialog.roots.clone(), &dialog.app_dir));
 
         skills_model::hang_for_test(&home.join(".claude/skills"));
         for code in [KeyCode::Enter, KeyCode::Char('a')] {
@@ -1129,7 +1129,7 @@ mod tests {
         let _env = isolate_app_dir_at(&home);
         write_host_skill(&home, "host1");
         let mut dialog = dialog_in(tmp.path());
-        dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
+        dialog.show(host_rows(&mut dialog.roots.clone(), &dialog.app_dir));
 
         // The listed folder stays, and the new one has a skill of the same name.
         let other = tmp.path().join("other/.claude");
@@ -1170,7 +1170,7 @@ mod tests {
             "---\nname: other\ndescription: d\n---\n",
         )
         .unwrap();
-        dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
+        dialog.show(host_rows(&mut dialog.roots.clone(), &dialog.app_dir));
 
         let repoint = |to: &std::path::Path| {
             std::fs::remove_file(home.join(".claude")).unwrap();
@@ -1192,7 +1192,7 @@ mod tests {
             .contains("name: host1"));
 
         dialog.show_roots(ResolvedRoots {
-            host_rows: host_rows(&roots, &dialog.app_dir),
+            host_rows: host_rows(&mut roots.clone(), &dialog.app_dir),
             roots,
             outcomes: None,
         });

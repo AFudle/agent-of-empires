@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{mpsc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -80,14 +80,27 @@ impl SkillRoot {
     /// Asks again, since the folder can stop answering after the roots were resolved.
     fn answered(&self) -> Result<&Self, SkillError> {
         if self.unanswered || !unanswered(HashSet::from([self.dir.clone()])).is_empty() {
-            return Err(SkillError::Unanswered(format!(
-                "The {} skills folder {} did not answer, so nothing was changed there. Check \
-                 that the drive it is on is connected, then try again.",
-                self.label,
-                self.dir.display()
-            )));
+            return Err(self.silent());
         }
         Ok(self)
+    }
+
+    fn silent(&self) -> SkillError {
+        SkillError::Unanswered(format!(
+            "The {} skills folder {} did not answer, so nothing was changed there. Check \
+             that the drive it is on is connected, then try again.",
+            self.label,
+            self.dir.display()
+        ))
+    }
+
+    /// Runs `work`, which must not change the folder, as [`while_answering`] does.
+    fn read<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, SkillError> + Send + 'static,
+    ) -> Result<T, SkillError> {
+        let root = self.answered()?.clone();
+        while_answering(&self.dir, move || work(&root)).unwrap_or_else(|| Err(self.silent()))
     }
 }
 
@@ -141,6 +154,41 @@ fn unanswered(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
             .wait_timeout(asked, left)
             .unwrap_or_else(PoisonError::into_inner)
             .0;
+    }
+}
+
+/// Runs `work` on `dir` on a thread of its own, however long it takes, but stops waiting for it
+/// (`None`) once `dir` no longer answers. The thread cannot be stopped, so `work` may still finish.
+fn while_answering<T: Send + 'static>(
+    dir: &Path,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    const ASK_EVERY: Duration = Duration::from_millis(500);
+    let (done, result) = mpsc::channel();
+    let work = move || {
+        let _ = done.send(work());
+    };
+    let name = "aoe-skills-work".to_string();
+    let thread = match std::thread::Builder::new().name(name).spawn(work) {
+        Ok(thread) => thread,
+        Err(error) => {
+            warn!(target: "session.skills", dir = %dir.display(), %error, "could not open a skills folder");
+            return None;
+        }
+    };
+    loop {
+        match result.recv_timeout(ASK_EVERY) {
+            Ok(value) => return Some(value),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if !unanswered(HashSet::from([dir.to_path_buf()])).is_empty() {
+                    return None;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => return None,
+            },
+        }
     }
 }
 
@@ -301,20 +349,30 @@ pub fn skill_roots(
     roots.extend(STATIC_ROOTS.iter().map(from_static));
     // Last, so `opencode-user` stays OpenCode's primary root.
     let compat = from_static(&OPENCODE_CLAUDE);
-    let silent = unanswered(
-        roots
-            .iter()
-            .map(|root| &root.dir)
-            .chain([&compat.dir])
-            .cloned()
-            .collect(),
-    );
+    let dirs: HashSet<_> = roots
+        .iter()
+        .map(|root| &root.dir)
+        .chain([&compat.dir])
+        .cloned()
+        .collect();
+    let silent = unanswered(dirs.clone());
+    let places: HashMap<_, _> = dirs
+        .into_iter()
+        .filter(|dir| !silent.contains(dir))
+        .filter_map(|dir| {
+            let asked = dir.clone();
+            let place = while_answering(&dir, move || Place {
+                real: super::capture::canonicalize_or_raw(&asked),
+                reached: reached_dir(&asked),
+                symlink: asked.is_symlink(),
+            })?;
+            Some((dir, place))
+        })
+        .collect();
     let real = |dir: &Path| {
-        if silent.contains(dir) {
-            dir.to_path_buf()
-        } else {
-            super::capture::canonicalize_or_raw(dir)
-        }
+        (places.get(dir))
+            .map_or(dir, |place| &place.real)
+            .to_path_buf()
     };
     let compat_real = real(&compat.dir);
     let merged = roots[..declared_roots]
@@ -324,7 +382,7 @@ pub fn skill_roots(
         Some(root) => {
             root.consumers.extend(compat.consumers);
             // Reads refuse a symlinked root, so keep whichever path is the directory.
-            if !silent.contains(&compat.dir) && !compat.dir.is_symlink() {
+            if places.get(&compat.dir).is_some_and(|place| !place.symlink) {
                 root.dir = compat.dir;
                 root.relative_path = compat.relative_path;
             }
@@ -337,12 +395,9 @@ pub fn skill_roots(
     // Roots that reach one directory share its copies.
     let reached: Vec<_> = (roots.iter())
         .map(|root| {
-            let place = if silent.contains(&root.dir) {
-                root.dir.clone()
-            } else {
-                reached_dir(&root.dir)
-            };
-            (place, root.markers[0].clone())
+            let place = places.get(&root.dir);
+            let reached = place.map_or(&root.dir, |place| &place.reached);
+            (reached.clone(), root.markers[0].clone())
         })
         .collect();
     for (root, (place, own)) in roots.iter_mut().zip(&reached) {
@@ -350,10 +405,17 @@ pub fn skill_roots(
         (root.markers).extend(sharing.map(|(_, marker)| marker.clone()));
     }
     for root in &mut roots {
-        root.unanswered = silent.contains(&root.dir);
+        root.unanswered = !places.contains_key(&root.dir);
         root.location = real(&root.dir).to_string_lossy().into_owned();
     }
     roots
+}
+
+/// Where a skills folder that answered is.
+struct Place {
+    real: PathBuf,
+    reached: PathBuf,
+    symlink: bool,
 }
 
 /// `dir` with the symlinks in the part of it that exists resolved.
@@ -396,16 +458,23 @@ fn physical_location(dir: &Path) -> String {
         .into_owned()
 }
 
-/// Opens root `id` for a write the user decided on while it was at `reviewed`, refused if it is
-/// elsewhere now.
-fn open_reviewed(roots: &[SkillRoot], id: &str, reviewed: &str) -> Result<AnchoredDir, SkillError> {
-    let Some(root) = skill_root(roots, id) else {
-        return Err(SkillError::Moved(format!(
+/// Root `id`, which the user looked at while it was at `reviewed`.
+fn reviewed_root<'a>(
+    roots: &'a [SkillRoot],
+    id: &str,
+    reviewed: &str,
+) -> Result<&'a SkillRoot, SkillError> {
+    skill_root(roots, id).ok_or_else(|| {
+        SkillError::Moved(format!(
             "AoE no longer uses the skills folder {reviewed}. Nothing was changed. \
              Load the skills list again to see the current folders."
-        )));
-    };
-    root.answered()?;
+        ))
+    })
+}
+
+/// Opens `root` for a write the user decided on while it was at `reviewed`, refused if it is
+/// elsewhere now.
+fn open_reviewed(root: &SkillRoot, reviewed: &str) -> Result<AnchoredDir, SkillError> {
     let label = root.label;
     let store = match open_located(&root.dir) {
         Err(error) if is_missing(&error) => {
@@ -599,18 +668,24 @@ pub fn managed_skills_dir() -> Result<PathBuf> {
 }
 
 /// Discover every skill across all host-discovered roots and the managed store, source-qualified
-/// and sorted deterministically (by provenance label, then directory).
-pub fn discover(roots: &[SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill> {
+/// and sorted deterministically (by provenance label, then directory). A root that stops
+/// answering meanwhile is left out and marked.
+pub fn discover(roots: &mut [SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill> {
     let mut out = Vec::new();
-    for root in roots.iter().filter(|root| !root.unanswered) {
-        collect_from_dir(
-            &root.dir,
-            &SkillProvenance::External {
-                root: root.id.to_string(),
-            },
-            &root.markers,
-            &mut out,
-        );
+    for root in roots.iter_mut().filter(|root| !root.unanswered) {
+        let asked = root.clone();
+        let found = while_answering(&root.dir, move || {
+            let mut found = Vec::new();
+            let provenance = SkillProvenance::External {
+                root: asked.id.to_string(),
+            };
+            collect_from_dir(&asked.dir, &provenance, &asked.markers, &mut found);
+            found
+        });
+        match found {
+            Some(found) => out.extend(found),
+            None => root.unanswered = true,
+        }
     }
     collect_from_dir(
         &app_dir.join("skills"),
@@ -692,8 +767,20 @@ pub fn read_skill(
     directory: &str,
 ) -> Result<ReadSkill, SkillError> {
     validate_dir_name(directory)?;
-    let store = open_store(&skill_root_for(roots, app_dir, provenance)?, directory)?;
-    let content = read_skill_md(&skill_in(&store, directory)?, directory)?;
+    let (content, location) = match provenance {
+        SkillProvenance::External { root } => {
+            let directory = directory.to_string();
+            known_root(roots, root)?.read(move |root| {
+                let store = open_store(&root.dir, &directory)?;
+                let content = read_skill_md(&skill_in(&store, &directory)?, &directory)?;
+                Ok((content, Some(store.path().to_string_lossy().into_owned())))
+            })?
+        }
+        SkillProvenance::AoeManaged => {
+            let skill = open_skill(&app_dir.join("skills"), directory)?;
+            (read_skill_md(&skill, directory)?, None)
+        }
+    };
     let parsed = parse_skill_md(&content).map_err(|e| SkillError::InvalidInput(e.to_string()))?;
     Ok(ReadSkill {
         provenance: provenance.clone(),
@@ -701,7 +788,7 @@ pub fn read_skill(
         name: parsed.name,
         description: parsed.description,
         content,
-        location: (!provenance.is_writable()).then(|| store.path().to_string_lossy().into_owned()),
+        location,
     })
 }
 
@@ -799,38 +886,41 @@ pub fn adopt_skill(
             ))
         }
     };
-    let reviewed = reviewed
-        .map(|reviewed| open_reviewed(roots, root, reviewed))
-        .transpose()?;
-    let current = open_store(external_skill_dir(roots, root)?, directory)?;
-    let src_dir = skill_in(&reviewed.unwrap_or(current), directory)?;
-    validate_skill_md_at(&src_dir, directory)?;
+    let root = match reviewed {
+        Some(reviewed) => reviewed_root(roots, root, reviewed)?,
+        None => known_root(roots, root)?,
+    };
     let dest_name = dest.unwrap_or(directory);
     validate_dir_name(dest_name)?;
     let managed = app_dir.join("skills");
     let final_path = managed.join(dest_name);
-    if final_path.exists() {
-        return Err(SkillError::Collision(dest_name.to_string()));
-    }
-    std::fs::create_dir_all(&managed)?;
-    let staging = new_staging_dir(&managed)?;
-    let result = std::fs::canonicalize(&staging)
-        .map_err(anyhow::Error::from)
-        .and_then(|staging| copy_tree_no_symlinks(&src_dir, &AnchoredDir::open(&staging)?))
-        .map_err(SkillError::Io)
-        .and_then(|()| {
-            // Adopting a copy AoE propagated produces an ordinary managed skill, not one carrying a
-            // deployment marker.
-            std::fs::remove_file(staging.join(PROPAGATION_MARKER)).or_else(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(e),
-            })?;
-            rename_staging(&staging, &final_path, dest_name)
-        });
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&staging);
-    }
-    result?;
+    let (directory, reviewed) = (directory.to_string(), reviewed.map(str::to_string));
+    let (taken, collision) = (final_path.clone(), dest_name.to_string());
+    let staging = root.read(move |root| {
+        let reviewed = reviewed
+            .map(|reviewed| open_reviewed(root, &reviewed))
+            .transpose()?;
+        let current = open_store(&root.dir, &directory)?;
+        let src_dir = skill_in(&reviewed.unwrap_or(current), &directory)?;
+        validate_skill_md_at(&src_dir, &directory)?;
+        if taken.exists() {
+            return Err(SkillError::Collision(collision));
+        }
+        std::fs::create_dir_all(&managed)?;
+        let staging = Staging(new_staging_dir(&managed)?);
+        std::fs::canonicalize(&staging.0)
+            .map_err(anyhow::Error::from)
+            .and_then(|staging| copy_tree_no_symlinks(&src_dir, &AnchoredDir::open(&staging)?))
+            .map_err(SkillError::Io)?;
+        Ok(staging)
+    })?;
+    // Adopting a copy AoE propagated produces an ordinary managed skill, not one carrying a
+    // deployment marker.
+    std::fs::remove_file(staging.0.join(PROPAGATION_MARKER)).or_else(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(e),
+    })?;
+    rename_staging(&staging.0, &final_path, dest_name)?;
     Ok(dest_name.to_string())
 }
 
@@ -1512,7 +1602,10 @@ pub fn sync_roots(
 ) -> Result<Vec<SyncOutcome>, SkillError> {
     let mut opened = HashMap::new();
     for (id, location) in reviewed {
-        opened.insert(id.as_str(), open_reviewed(roots, id, location)?);
+        let reviewed = location.clone();
+        let store =
+            reviewed_root(roots, id, location)?.read(move |root| open_reviewed(root, &reviewed))?;
+        opened.insert(id.as_str(), store);
     }
     if let Some(id) = ids.iter().find(|id| skill_root(roots, id).is_none()) {
         return Err(unsupported_root(id));
@@ -1522,13 +1615,8 @@ pub fn sync_roots(
         if !ids.is_empty() && !ids.iter().any(|id| *id == root.id) {
             continue;
         }
-        out.extend(match opened.remove(root.id.as_ref()) {
-            Some(store) => as_root(
-                root,
-                sync_into(&root.dir, app_dir, &root.markers, options, || Ok(store)),
-            ),
-            None => sync_into_root(root, app_dir, options),
-        });
+        let store = opened.remove(root.id.as_ref());
+        out.extend(sync_into_root(root, app_dir, options, store));
     }
     Ok(out)
 }
@@ -1545,14 +1633,36 @@ fn unanswered_outcome(root: &SkillRoot, error: SkillError) -> SyncOutcome {
     }
 }
 
-fn sync_into_root(root: &SkillRoot, app_dir: &Path, options: &SyncOptions) -> Vec<SyncOutcome> {
+/// `store` is the root's folder when it is open already.
+fn sync_into_root(
+    root: &SkillRoot,
+    app_dir: &Path,
+    options: &SyncOptions,
+    store: Option<AnchoredDir>,
+) -> Vec<SyncOutcome> {
     if let Err(error) = root.answered() {
         return vec![unanswered_outcome(root, error)];
     }
-    as_root(
-        root,
-        sync_skills_into(&root.dir, app_dir, &root.markers, options),
-    )
+    let (target, app_dir, options) = (root.clone(), app_dir.to_path_buf(), options.clone());
+    let synced = while_answering(&root.dir, move || match store {
+        Some(store) => sync_into(&target.dir, &app_dir, &target.markers, &options, || {
+            Ok(store)
+        }),
+        None => sync_skills_into(&target.dir, &app_dir, &target.markers, &options),
+    });
+    match synced {
+        Some(outcomes) => as_root(root, outcomes),
+        None => {
+            let error = SkillError::Unanswered(format!(
+                "The {} skills folder {} stopped answering while AoE copied skills there, so \
+                 some may be missing. Check that the drive it is on is connected, then share \
+                 the skills again.",
+                root.label,
+                root.dir.display()
+            ));
+            vec![unanswered_outcome(root, error)]
+        }
+    }
 }
 
 /// Outcomes name `root`, whichever marker its copies carry.
@@ -1572,7 +1682,7 @@ pub fn sync_all_roots(
 ) -> Vec<SyncOutcome> {
     roots
         .iter()
-        .flat_map(|root| sync_into_root(root, app_dir, options))
+        .flat_map(|root| sync_into_root(root, app_dir, options, None))
         .collect()
 }
 
@@ -1585,31 +1695,15 @@ pub fn sync_for_agent(
     let root = primary_root_for_agent(roots, agent)?;
     // Never replaces: a session launching must not overwrite a skill the user
     // wrote by hand, no matter what the managed store contains.
-    Some(sync_into_root(root, app_dir, &SyncOptions::default()))
+    Some(sync_into_root(root, app_dir, &SyncOptions::default(), None))
 }
 
-fn external_skill_dir<'a>(roots: &'a [SkillRoot], root: &str) -> Result<&'a Path, SkillError> {
-    let root = skill_root(roots, root).ok_or_else(|| unsupported_root(root))?;
-    Ok(root.answered()?.dir.as_path())
+fn known_root<'a>(roots: &'a [SkillRoot], id: &str) -> Result<&'a SkillRoot, SkillError> {
+    skill_root(roots, id).ok_or_else(|| unsupported_root(id))
 }
 
 fn unsupported_root(root: &str) -> SkillError {
     SkillError::InvalidInput(format!("unsupported skills root {root:?}"))
-}
-
-/// The designated root that a source-qualified skill's directory must live
-/// under (the external host root, or the managed store).
-fn skill_root_for(
-    roots: &[SkillRoot],
-    app_dir: &Path,
-    provenance: &SkillProvenance,
-) -> Result<PathBuf, SkillError> {
-    match provenance {
-        SkillProvenance::External { root } => {
-            external_skill_dir(roots, root).map(Path::to_path_buf)
-        }
-        SkillProvenance::AoeManaged => Ok(app_dir.join("skills")),
-    }
 }
 
 /// Read a file as UTF-8, refusing more than `max` bytes.
@@ -1686,6 +1780,15 @@ fn new_staging_dir(parent: &Path) -> Result<PathBuf, SkillError> {
     let path = parent.join(format!("{STAGING_PREFIX}{}", Uuid::new_v4()));
     std::fs::create_dir(&path)?;
     Ok(path)
+}
+
+/// A staging dir that goes away unless it was renamed into place.
+struct Staging(PathBuf);
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Staging holds a copy of the source, so it is always reproducible and safe to delete.
@@ -1917,7 +2020,11 @@ mod tests {
         let status = |id: &str| outcomes.iter().find(|o| o.root == id).unwrap().status;
         assert_eq!(status("opencode-claude"), SyncStatus::Updated);
         assert_eq!(status("claude-user"), SyncStatus::Created);
-        assert_eq!(discover(&roots, &app).len(), 1, "copies are not listed");
+        assert_eq!(
+            discover(&mut roots.clone(), &app).len(),
+            1,
+            "copies are not listed"
+        );
 
         let primary = primary_root_for_agent(&roots, "opencode").unwrap();
         assert_eq!(primary.id, "opencode-user");
@@ -1938,7 +2045,11 @@ mod tests {
             outcomes.iter().all(|o| o.status == SyncStatus::Unchanged),
             "{outcomes:?}"
         );
-        assert_eq!(discover(&roots, &app).len(), 1, "copies are not listed");
+        assert_eq!(
+            discover(&mut roots.clone(), &app).len(),
+            1,
+            "copies are not listed"
+        );
     }
 
     #[test]
@@ -1964,7 +2075,7 @@ mod tests {
                 outcomes.iter().all(|o| own.contains(&o.status)),
                 "{marked:?}: {outcomes:?}"
             );
-            assert_eq!(discover(&roots, &app).len(), 1, "{marked:?}");
+            assert_eq!(discover(&mut roots.clone(), &app).len(), 1, "{marked:?}");
         }
     }
 
@@ -1983,7 +2094,7 @@ mod tests {
             |_| None,
             |var| (var == "CLAUDE_CONFIG_DIR").then(|| work.display().to_string()),
         );
-        assert_eq!(discover(&roots, &app).len(), 1);
+        assert_eq!(discover(&mut roots.clone(), &app).len(), 1);
         let claude = SkillProvenance::External {
             root: "claude-user".into(),
         };
@@ -2050,6 +2161,28 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn work_on_a_folder_that_stops_answering_is_given_up() {
+        let folder = tempfile::tempdir().unwrap();
+        let (_stuck, blocked) = std::sync::mpsc::channel::<()>();
+        let dir = folder.path().to_path_buf();
+        let given_up = while_answering(folder.path(), move || {
+            hang_for_test(&dir);
+            blocked.recv()
+        });
+        assert!(given_up.is_none());
+
+        // One that still answers can take longer than the pause between two checks.
+        let folder = tempfile::tempdir().unwrap();
+        let slow = Instant::now() + Duration::from_millis(700);
+        let finished = while_answering(folder.path(), move || {
+            while Instant::now() < slow {
+                std::thread::yield_now();
+            }
+        });
+        assert!(finished.is_some());
     }
 
     #[test]
@@ -2383,7 +2516,7 @@ mod tests {
         std::os::unix::fs::symlink(base.join("b"), home.join(".claude")).unwrap();
         std::fs::create_dir(base.join("b")).unwrap();
         let root = skill_root(&roots, "claude-user").unwrap();
-        let outcomes = sync_into_root(root, &app, &options);
+        let outcomes = sync_into_root(root, &app, &options, None);
         assert_eq!(
             outcomes[0].location,
             base.join("b/skills").to_string_lossy()

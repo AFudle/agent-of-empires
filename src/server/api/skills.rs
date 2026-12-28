@@ -96,12 +96,12 @@ pub async fn list_skills(State(state): State<Arc<AppState>>) -> Response {
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    let roots = match host_roots(&state).await {
+    let mut roots = match host_roots(&state).await {
         Ok(roots) => roots,
         Err(response) => return response,
     };
     let result = tokio::task::spawn_blocking(move || {
-        let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
+        let skills = skills_model::discover(&mut roots, &crate::session::get_app_dir()?);
         anyhow::Ok((skills, roots))
     })
     .await;
