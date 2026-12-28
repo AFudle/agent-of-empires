@@ -286,6 +286,8 @@ pub(crate) fn instance() -> Value {
             "acp_session_id": "acp",
             "unresolved_launch": {"launch_id": "l", "plugin": "p"},
         }},
+    });
+    let rest3 = json!({
         "resume_probe_failed_sid": "sid",
         "resume_intent": {"kind": "Fork", "value": {"from": "sid"}},
         "mcp_links": ["peer"],
@@ -305,12 +307,13 @@ pub(crate) fn instance() -> Value {
         "acp_session_id": "acp",
         "import_pending": true,
         "fork_pending": "parent",
+        "fork_source_store": "/store",
         "terminal_rebind_pending": true,
         "capture_started_at": {"secs_since_epoch": 5_000_000_000_u64, "nanos_since_epoch": 0},
         "pi_session_path": "/pi",
         "retroactive_capture_excludes": [conversation],
     });
-    for part in [rest, rest2] {
+    for part in [rest, rest2, rest3] {
         row.as_object_mut()
             .unwrap()
             .extend(part.as_object().unwrap().clone());
