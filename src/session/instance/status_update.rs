@@ -1328,9 +1328,7 @@ impl Instance {
                     .or(holding)
             }
             Some((status, rule))
-                if rule == no_rule
-                    || (matches!(status, None | Some(Status::Unknown))
-                        && rule != PANE_UNREADABLE_RULE) =>
+                if rule == no_rule || matches!(status, None | Some(Status::Unknown)) =>
             {
                 holding.or(read)
             }
