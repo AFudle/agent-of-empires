@@ -717,11 +717,42 @@ impl Instance {
         if self.resumes_unrouted(agent) {
             config.session.agent_config_dir.remove(&self.tool);
         }
+        // As a terminal launch does with every agent's setting, before it follows symlinks.
+        if !self.is_structured() {
+            if let Some(dir) = config.session.agent_config_dir.get_mut(&self.tool) {
+                let (home, rest) = match dir.strip_prefix("~/") {
+                    Some(rest) => ("~/", rest),
+                    None => ("", dir.as_str()),
+                };
+                let rest = crate::git::template::lexical_normalize(Path::new(rest));
+                if !rest.starts_with("..") {
+                    *dir = format!("{home}{}", rest.display());
+                }
+            }
+        }
         config
     }
 
-    /// `environment` with each relative config-dir variable resolved against the agent's working
-    /// directory, as the agent reads it, not against the daemon's.
+    /// The variable of `agent`'s store when the launch collapses `..` in that path before it
+    /// follows symlinks. A terminal launch does; a structured one passes the path on as written.
+    fn normalized_store_variable<'a>(
+        &self,
+        agent: &'a crate::agents::AgentDef<'_>,
+    ) -> Option<&'a str> {
+        if self.is_structured() {
+            return None;
+        }
+        match agent.name {
+            "codex" => Some("CODEX_HOME"),
+            "cursor" => Some("CURSOR_CONFIG_DIR"),
+            _ => agent
+                .native_store
+                .map(|store| store.config_dir_env.as_str()),
+        }
+    }
+
+    /// `environment` with each config-dir variable as the agent reads it: a relative one starts at
+    /// the agent's working directory, not at the daemon's.
     fn launch_paths(
         &self,
         agent: &crate::agents::AgentDef<'_>,
@@ -748,10 +779,14 @@ impl Instance {
             "CURSOR_CONFIG_DIR",
             "GEMINI_CLI_TRUSTED_FOLDERS_PATH",
         ];
+        let normalized = self.normalized_store_variable(agent);
         for variable in own.into_iter().flatten().chain(builtin) {
             let value = crate::hooks::resolve_config_dir_override(variable, &environment);
-            if let Some(value) = value.filter(|value| Path::new(value).is_relative()) {
-                let path = crate::git::template::lexical_normalize(&cwd.join(value));
+            if let Some(value) = value {
+                let mut path = cwd.join(value);
+                if normalized == Some(variable) {
+                    path = crate::git::template::lexical_normalize(&path);
+                }
                 environment.push(format!("{variable}={}", path.display()));
             }
         }
@@ -1805,6 +1840,85 @@ mod tests {
             assert!(!stray, "{tool} wrote in the daemon's directory");
             for file in files {
                 assert!(project.join(&relative).join(file).exists(), "{file}");
+            }
+        }
+    }
+
+    /// Only a terminal launch collapses `link/..` in the store path it exports. Every other path
+    /// reaches the agent as written, so the filesystem follows the link first.
+    #[test]
+    #[serial_test::serial]
+    fn hooks_and_trust_resolve_a_symlinked_parent_as_the_launch_does() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _home_guard = crate::session::test_support::isolate_home(tmp.path());
+        let _app = crate::session::test_support::isolate_app_dir_at(tmp.path());
+        let _env = EnvGuard::unset(&["EXAMPLE_HOME", "EXAMPLE_CONFIG_DIR", "CODEX_HOME"]);
+        acknowledge_hooks();
+        let (project, other) = (tmp.path().join("project"), tmp.path().join("other"));
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir_all(other.join("child")).unwrap();
+        std::os::unix::fs::symlink(other.join("child"), project.join("link")).unwrap();
+        let absolute = project.join("link/../store").to_string_lossy().into_owned();
+        let own = STORE_AND_TRUST_PLUGIN.to_string();
+        let independent = own
+            .replace(
+                "config_dir_env_var = \"EXAMPLE_HOME",
+                "config_dir_env_var = \"EXAMPLE_CONFIG_DIR",
+            )
+            .replace(
+                "[agent_integrations.store]",
+                "EXAMPLE_CONFIG_DIR = \"/opt/example\"\n[agent_integrations.store]",
+            );
+        // (manifest, structured, variable or `agent_config_dir`, value, folder written)
+        for (manifest, structured, source, value, root) in [
+            (&own, false, "EXAMPLE_HOME", "link/../store", &project),
+            (&own, false, "EXAMPLE_HOME", &absolute, &project),
+            (&own, false, "agent_config_dir", &absolute, &project),
+            (&own, false, "CODEX_HOME", "link/../store", &project),
+            (&own, true, "CODEX_HOME", "link/../store", &other),
+            (&own, true, "EXAMPLE_HOME", "link/../store", &other),
+            (&own, true, "agent_config_dir", &absolute, &other),
+            (
+                &independent,
+                false,
+                "EXAMPLE_CONFIG_DIR",
+                "link/../store",
+                &other,
+            ),
+        ] {
+            crate::session::test_support::install_agent_plugin("acme.older", manifest);
+            crate::session::config::update_config(|config| {
+                config.session.pre_trust_agent_folders = true;
+                config.environment.clear();
+                config.session.agent_config_dir.clear();
+                if source == "agent_config_dir" {
+                    let dirs = &mut config.session.agent_config_dir;
+                    dirs.insert("example-helper".into(), value.into());
+                } else {
+                    config.environment.push(format!("{source}={value}"));
+                }
+            })
+            .unwrap();
+            let (tool, files) = match source {
+                "CODEX_HOME" => ("codex", ["hooks.json", "config.toml"]),
+                _ => ("example-helper", ["settings.json", ".example.json"]),
+            };
+            let mut inst = tool_instance(tool, project.to_str().unwrap());
+            if structured {
+                inst.view = crate::session::View::Structured;
+            }
+            inst.with_hook_agent(|this, agent| {
+                this.ensure_disclosed_host_hook_path(agent).unwrap();
+                this.install_agent_hooks(agent);
+                this.ensure_host_folder_trust(agent);
+            });
+            for dir in [&project, &other] {
+                for file in files {
+                    let written = dir.join("store").join(file).exists();
+                    assert_eq!(written, dir == root, "{source}={value} {structured} {file}");
+                }
+                let _ = std::fs::remove_dir_all(dir.join("store"));
             }
         }
     }
