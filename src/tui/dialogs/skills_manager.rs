@@ -22,10 +22,29 @@ use crate::tui::components::text::wrapped_line_count_with;
 use crate::tui::styles::Theme;
 use crate::tui::worker::Worker;
 
-/// One share request handed to the worker thread.
-struct SyncRequest {
-    roots: Vec<SkillRoot>,
+/// Roots to resolve on the worker thread, since a store can be on a slow mount.
+struct RootsRequest {
+    profile: String,
     app_dir: PathBuf,
+    share: bool,
+}
+
+struct ResolvedRoots {
+    roots: Vec<SkillRoot>,
+    /// `None` when nothing was shared.
+    outcomes: Option<Vec<SyncOutcome>>,
+}
+
+fn resolve_roots(request: RootsRequest) -> ResolvedRoots {
+    let roots = skills_model::host_skill_roots(&request.profile).unwrap_or_default();
+    let outcomes = request.share.then(|| {
+        skills_model::sync_all_roots(
+            &roots,
+            &request.app_dir,
+            &skills_model::SyncOptions::default(),
+        )
+    });
+    ResolvedRoots { roots, outcomes }
 }
 
 /// The floating popup owning the keyboard; at most one at a time.
@@ -55,11 +74,12 @@ pub struct SkillsManagerDialog {
     info: Option<String>,
     popup: Option<Popup>,
     profile: String,
+    /// The roots `rows` were read from, replaced only together with them.
     roots: Vec<SkillRoot>,
     app_dir: PathBuf,
-    /// Spawned on the first share, so browsing starts no thread. Reconciling
-    /// walks and digests whole packages, which would freeze the draw loop.
-    sync_worker: Option<Worker<SyncRequest, Vec<SyncOutcome>>>,
+    worker: Worker<RootsRequest, ResolvedRoots>,
+    /// Until the first roots arrive.
+    loading: bool,
     syncing: bool,
     mouse: RefCell<ListMouse>,
     view_scroll_max: Cell<u16>,
@@ -115,7 +135,7 @@ fn summarize_sync(outcomes: &[SyncOutcome]) -> String {
 impl SkillsManagerDialog {
     pub fn new(profile: &str) -> Self {
         let app_dir = crate::session::get_app_dir().unwrap_or_default();
-        let mut dialog = Self {
+        let dialog = Self {
             rows: Vec::new(),
             selected: 0,
             info: None,
@@ -123,32 +143,53 @@ impl SkillsManagerDialog {
             profile: profile.to_string(),
             roots: Vec::new(),
             app_dir,
-            sync_worker: None,
+            worker: Worker::spawn("aoe-skills-roots", resolve_roots),
+            loading: true,
             syncing: false,
             mouse: RefCell::default(),
             view_scroll_max: Cell::default(),
         };
-        dialog.resolve_roots();
-        dialog.reload();
+        dialog.request_roots(false);
         dialog
     }
 
-    /// Drain a finished share; true when the caller must redraw.
+    /// Show newly resolved roots and their skills; true when the caller must redraw.
+    /// Waits for an open popup, whose content came from the current roots.
     pub fn tick(&mut self) -> bool {
-        let Some(worker) = &self.sync_worker else {
+        if self.popup.is_some() {
+            return false;
+        }
+        let Ok(resolved) = self.worker.try_recv() else {
             return false;
         };
-        let Ok(outcomes) = worker.try_recv() else {
-            return false;
-        };
-        self.syncing = false;
-        self.reload_after(summarize_sync(&outcomes));
+        let selected = self.rows.get(self.selected).cloned();
+        self.roots = resolved.roots;
+        self.reload();
+        // The next key acts on the same skill, not on whichever took its place.
+        if let Some(index) = selected.and_then(|old| {
+            let same = |row: &DiscoveredSkill| {
+                row.directory == old.directory && row.provenance == old.provenance
+            };
+            self.rows.iter().position(same)
+        }) {
+            self.selected = index;
+        }
+        if let Some(outcomes) = resolved.outcomes {
+            self.syncing = false;
+            self.info = Some(summarize_sync(&outcomes));
+        } else if !self.loading {
+            self.info = Some("Refreshed.".to_string());
+        }
+        self.loading = false;
         true
     }
 
-    /// The profile's store can move while the dialog is open.
-    fn resolve_roots(&mut self) {
-        self.roots = skills_model::host_skill_roots(&self.profile).unwrap_or_default();
+    fn request_roots(&self, share: bool) {
+        self.worker.request(RootsRequest {
+            profile: self.profile.clone(),
+            app_dir: self.app_dir.clone(),
+            share,
+        });
     }
 
     fn reload(&mut self) {
@@ -223,9 +264,8 @@ impl SkillsManagerDialog {
                 DialogResult::Continue
             }
             KeyCode::Char('r') => {
-                self.resolve_roots();
-                self.reload();
-                self.info = Some("Refreshed.".to_string());
+                self.request_roots(false);
+                self.info = Some("Refreshing...".to_string());
                 DialogResult::Continue
             }
             _ => DialogResult::Continue,
@@ -467,20 +507,7 @@ impl SkillsManagerDialog {
             self.info = Some("Already sharing.".to_string());
             return;
         }
-        self.resolve_roots();
-        let worker = self.sync_worker.get_or_insert_with(|| {
-            Worker::spawn("aoe-skills-sync", |request: SyncRequest| {
-                skills_model::sync_all_roots(
-                    &request.roots,
-                    &request.app_dir,
-                    &skills_model::SyncOptions::default(),
-                )
-            })
-        });
-        worker.request(SyncRequest {
-            roots: self.roots.clone(),
-            app_dir: self.app_dir.clone(),
-        });
+        self.request_roots(true);
         self.syncing = true;
         self.info = Some("Sharing with all agents...".to_string());
     }
@@ -527,7 +554,12 @@ impl SkillsManagerDialog {
 
         if self.rows.is_empty() {
             f.render_widget(
-                Paragraph::new("No skills found.").style(Style::default().fg(theme.dimmed)),
+                Paragraph::new(if self.loading {
+                    "Loading skills..."
+                } else {
+                    "No skills found."
+                })
+                .style(Style::default().fg(theme.dimmed)),
                 chunks[0],
             );
         } else {
@@ -787,7 +819,8 @@ mod tests {
             profile: String::new(),
             roots: skills_model::skill_roots(&tmp.join("home"), |_| None, |_| None),
             app_dir: tmp.join("app"),
-            sync_worker: None,
+            worker: Worker::spawn("aoe-skills-roots-test", resolve_roots),
+            loading: false,
             syncing: false,
             mouse: RefCell::default(),
             view_scroll_max: Cell::default(),
@@ -850,5 +883,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn adopt_copies_the_listed_skill_until_moved_roots_are_shown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dialog = dialog_in(tmp.path());
+        write_host_skill(&tmp.path().join("home"), "host1");
+        let moved = tmp.path().join("moved");
+        write_host_skill(&moved, "host1");
+        std::fs::write(
+            moved.join(".claude/skills/host1/SKILL.md"),
+            "---\nname: other\ndescription: d\n---\n",
+        )
+        .unwrap();
+        dialog.reload();
+        dialog.worker = Worker::seeded_for_test(
+            "aoe-skills-roots-test",
+            ResolvedRoots {
+                roots: skills_model::skill_roots(&moved, |_| None, |_| None),
+                outcomes: None,
+            },
+        );
+
+        dialog.handle_key(key(KeyCode::Char('s')));
+        assert_eq!(dialog.rows[0].name, "host1");
+        dialog.handle_key(key(KeyCode::Char('a')));
+        let adopted = dialog.app_dir.join("skills/host1/SKILL.md");
+        assert!(std::fs::read_to_string(adopted)
+            .unwrap()
+            .contains("name: host1"));
+
+        assert!(dialog.tick());
+        assert!(dialog.rows.iter().any(|row| row.name == "other"));
     }
 }
