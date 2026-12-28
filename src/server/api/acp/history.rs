@@ -651,19 +651,23 @@ pub(crate) async fn importable_sessions(
             }
         }
     }
-    let call = {
+    let resolve_call = || {
         let (agent, profile) = (agent.to_string(), profile.to_string());
         tokio::task::spawn_blocking(move || {
             crate::plugin::native_data::sessions_call(&agent, &profile)
         })
-        .await
-        .map_err(join_failed)?
     };
-    if let Some(call) = call {
+    if let Some(call) = resolve_call().await.map_err(join_failed)? {
         drop(namespace);
         let failed = |e: anyhow::Error| ListSessionsError::Failed(format!("{e:#}"));
         let call = call.map_err(failed)?;
         let reply = call.dispatch().await.map_err(failed)?;
+        // A new session is bound to the store asked about, so it must still be the one in use.
+        let now = resolve_call().await.map_err(join_failed)?;
+        let now = now.transpose().map_err(failed)?;
+        if now.map(|now| now.question()) != Some(call.question()) {
+            return Err(failed(crate::plugin::native_data::SettingsChanged.into()));
+        }
         // Stats every entry.
         let listed = tokio::task::spawn_blocking(move || call.sessions(reply))
             .await
@@ -1027,6 +1031,11 @@ done
             provider.params.lock().unwrap()[0]["store"],
             serde_json::json!({ "dir": home_dir.join("store"), "exported": true })
         );
+
+        // Nothing is listed for a store the settings left during the call.
+        *provider.during_call.lock().unwrap() = Some(|| std::env::remove_var("CLAUDE_CONFIG_DIR"));
+        let moved = importable_sessions(&state, "claude", "", None).await;
+        assert!(moved.unwrap_err().to_string().contains("settings"));
 
         provider.answer(None);
         assert!(matches!(

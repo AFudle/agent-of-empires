@@ -422,6 +422,8 @@ pub mod test_support {
         /// `None` fails the call.
         reply: Mutex<Option<Value>>,
         pub params: Mutex<Vec<Value>>,
+        /// Runs during the next call.
+        pub during_call: Mutex<Option<fn()>>,
     }
 
     impl FakeProvider {
@@ -488,6 +490,9 @@ name = "mcp.list_native"
             params: Value,
         ) -> futures_util::future::BoxFuture<'a, Result<Value>> {
             self.params.lock().unwrap().push(params);
+            if let Some(during_call) = self.during_call.lock().unwrap().take() {
+                during_call();
+            }
             let reply = self.reply.lock().unwrap().clone();
             Box::pin(std::future::ready(reply.context("no reply")))
         }
