@@ -697,12 +697,19 @@ pub async fn begin_operation_async() -> Result<Arc<StorageFlock>> {
         .context("plugin operation admission failed")?
 }
 
+/// Held by every write of a plugin's `enabled`, taken after [`begin_operation`]: a toggle changes
+/// which connector a Session runs, so it waits out a publish.
+pub fn hold_toggle() -> Result<StorageFlock> {
+    crate::acp::adapters::try_lock_grant(&crate::session::get_app_dir()?)
+}
+
 pub fn set_enabled(plugin_id: &str, enabled: bool) -> Result<()> {
     let _operation = begin_operation()?;
     let registry = super::reload_registry();
     if registry.get(plugin_id).is_none() {
         bail!("unknown plugin {plugin_id:?}; see `aoe plugin list`");
     }
+    let _grant = hold_toggle()?;
     enable_in_config(plugin_id, enabled)?;
     super::reload_registry();
     if !enabled {

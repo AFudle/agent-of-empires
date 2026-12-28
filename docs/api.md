@@ -969,13 +969,16 @@ own for that lock (`aoe-connector-<hash>`), so the image's copy stays in place. 
 plugin's proxy failed and the bundled agent that AoE fell back to failed too,
 the install is the bundled agent's instead.
 
+A Session whose command override starts another program gets no install, since
+AoE would not change what runs: it answers like a refused connector, below.
+
 When AoE refuses the plugin's connector, `npm_installable` is false,
 `install_refused` says why and what to do, and `install-agent` returns `400` with
 `error: "adapter_refused"` and the same text. That covers files that are not the
 ones approved, a lock that is not valid or needs an install script, and, also for
 a host Session, a plugin that takes over a bundled Agent and can't run it. A
-`409` with `error: "adapter_changed"` means the plugin's approval changed during
-the install or could not be confirmed: the container keeps the connector it had,
+`409` with `error: "adapter_changed"` means the plugin's approval or the Session's
+connector changed during the install, or neither could be confirmed: the container keeps the connector it had,
 so send the request again. The command by hand installs only the
 files that were approved when AoE made it, and stops when they have changed
 since. It does not check the approval again.

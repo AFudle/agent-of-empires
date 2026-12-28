@@ -2737,7 +2737,8 @@ export interface AgentInstallInfo {
   display_name: string;
   install_command: string | null;
   npm_installable: boolean;
-  /** Full sentences on why AoE refuses to install or run a plugin's connector, and what to do; null when it doesn't. */
+  /** Full sentences on why AoE won't install the connector (a refused plugin, a command override), and what to do;
+   *  null when it will. */
   install_refused: string | null;
   /** Whether `install-agent` would accept a request now. */
   install_allowed: boolean;
@@ -2761,7 +2762,7 @@ export interface AgentInstallInfo {
 }
 
 /** Whether a sandboxed Session runs a plugin's own connector, which no Sandbox image has. The Daemon sends core's
- *  `install_command` for every connector the image does have. */
+ *  `install_command` for every connector the image does have. A refused install counts too. */
 export function runsPluginConnector(info: AgentInstallInfo | null): boolean {
   if (!info?.sandboxed) return false;
   return info.install_refused !== null || (info.container_install_command !== null && info.install_command === null);

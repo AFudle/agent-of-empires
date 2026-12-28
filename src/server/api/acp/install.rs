@@ -3,6 +3,8 @@
 use serde::Serialize;
 
 use crate::acp::adapters::AdapterRef;
+use crate::acp::agent_registry::AgentSpec;
+use crate::acp::supervisor::{apply_agent_command_override, command_override_for_spawn};
 use crate::server::api::sessions::cityhall_block_non_structured;
 use crate::server::api::{api_error, find_instance};
 
@@ -359,11 +361,13 @@ fn exec_argv(session_id: &str, options: &[String], stdin: bool, command: &[Strin
 
 /// Install inside the session's running sandbox container via `<runtime> exec`.
 async fn install_in_container(
-    session_id: &str,
+    state: &AppState,
+    instance: &crate::session::Instance,
     options: &[String],
     install: &NpmInstall,
     owner: Option<&AdapterRef>,
 ) -> Result<std::process::Output, Response> {
+    let session_id = instance.id.as_str();
     if !container_running(session_id).await {
         return Err(refusal(InstallBlock::ContainerNotRunning, None));
     }
@@ -407,10 +411,23 @@ async fn install_in_container(
     }
     // Held through the switch, so an update or a revoked approval can't land in between.
     let adapter = adapter.clone();
-    let approval = tokio::task::spawn_blocking(move || adapter.hold_approval())
-        .await
-        .map_err(|error| error.to_string())
-        .and_then(|held| held.map_err(|error| error.to_string()));
+    let approval = tokio::task::spawn_blocking(move || {
+        let held = adapter.hold_approval();
+        // Another process may have toggled a plugin since this one last read them.
+        crate::plugin::reload_registry();
+        held
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|held| held.map_err(|error| error.to_string()));
+    // Under the grant lock, so another plugin can't take the Session over before the switch.
+    let approval = match approval {
+        Ok(grant) => match session_adapter(state, instance).await.1 {
+            Ok((_, current)) if current.as_ref() == owner => Ok(grant),
+            _ => Err("another connector serves the Session now".to_string()),
+        },
+        Err(error) => Err(error),
+    };
     let approval = match approval {
         Ok(grant) => grant,
         Err(error) => {
@@ -476,11 +493,7 @@ async fn session_adapter(
             &instance.source_profile,
             instance.repo_config_path(),
         )
-        .await
-        .map(|spec| {
-            let owner = spec.adapter_ref();
-            (spec.command, owner)
-        });
+        .await;
     // After a neutral boot, the copy to update is the image's, not the plugin's.
     let failed = state
         .acp_supervisor
@@ -492,13 +505,36 @@ async fn session_adapter(
         )
         .await;
     let adapter = match (adapter, failed) {
-        (Ok((_, Some(AdapterRef::Plugin(_)))), Some(spec)) if instance.is_sandboxed() => {
-            let owner = spec.adapter_ref();
-            Ok((spec.command, owner))
+        (Ok(row), Some(spec))
+            if instance.is_sandboxed()
+                && matches!(row.adapter_ref(), Some(AdapterRef::Plugin(_))) =>
+        {
+            Ok(spec)
         }
         (adapter, _) => adapter,
     };
+    let adapter = adapter.and_then(|spec| launched_adapter(instance, &agent, spec));
     (agent, adapter)
+}
+
+/// The binary and owner of `spec` as the Session's restart launches it. A command override that
+/// starts something else is refused: installing the row's package would not change what runs.
+fn launched_adapter(
+    instance: &crate::session::Instance,
+    agent: &str,
+    mut spec: AgentSpec,
+) -> Result<(String, Option<AdapterRef>), SupervisorError> {
+    let (command, owner) = (spec.command.clone(), spec.adapter_ref());
+    if let Some(ovr) = command_override_for_spawn(&instance.tool, &instance.command) {
+        apply_agent_command_override(agent, true, &ovr, &mut spec)?;
+    }
+    if spec.command != command {
+        return Err(SupervisorError::AgentUnavailable(format!(
+            "This Session's command override starts `{}`, which AoE does not install. Update the program it starts yourself.",
+            spec.command
+        )));
+    }
+    Ok((command, owner))
 }
 
 /// How to install a session's adapter, for the startup error banner. Describes
@@ -510,8 +546,8 @@ pub struct AgentInstallInfo {
     pub display_name: String,
     pub install_command: Option<String>,
     pub npm_installable: bool,
-    /// Why aoe refuses to install or run a plugin's adapter, such as an unapproved lock, and
-    /// what to do about it.
+    /// Why aoe won't install the adapter, such as a plugin's unapproved lock or a command
+    /// override, and what to do about it.
     pub install_refused: Option<String>,
     /// Whether `install-agent` accepts requests for this Session.
     pub install_allowed: bool,
@@ -754,7 +790,7 @@ pub async fn install_agent(
 
     let installed = if instance.is_sandboxed() {
         let options = launch_options(&instance);
-        install_in_container(&id, &options, &install, owner.as_ref()).await
+        install_in_container(&state, &instance, &options, &install, owner.as_ref()).await
     } else {
         install_on_host(&install.package).await
     };
@@ -872,6 +908,11 @@ package_dir = "adapter"
             session("custom", "claude", Some("my-wrapper"), false),
             session("sandboxed", "claude", None, true),
             session("plugin", "zeta", Some("zeta"), true),
+            {
+                let mut wrapped = session("wrapped", "opencode", None, true);
+                wrapped.command = "/opt/my-opencode acp".to_string();
+                wrapped
+            },
         ]);
         let fetch = |state: Arc<AppState>, id: &'static str| async move {
             let resp = agent_install_info(State(state), Path(id.to_string()))
@@ -981,13 +1022,88 @@ package_dir = "adapter"
             ["exec", "-i", "-w", "/work", "-e", "PATH=/opt/bin:/bin"]
         );
 
+        // A command override is what a restart runs, so the row's package would change nothing.
+        let (_, body) = get("wrapped").await;
+        assert_eq!(body["npm_installable"], false, "{body}");
+        assert_eq!(body["container_install_command"], serde_json::json!(null));
+        let refused = body["install_refused"].as_str().unwrap();
+        assert!(refused.contains("`/opt/my-opencode`"), "{refused}");
+
+        // A plugin turned off, or a command taking its place, while npm runs keeps the install
+        // from going live.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fake = tempfile::tempdir().unwrap();
+            let dir = fake.path();
+            let script = format!(
+                "#!/bin/sh\ncd '{}'\ncase \"$1 $2\" in\n'container inspect') echo true;;\n\
+                 'exec -i') cat >/dev/null; : > staging; while [ ! -e go ]; do sleep 0.01; done;;\n\
+                 *) echo \"$*\" >> after;;\nesac\n",
+                dir.display()
+            );
+            std::fs::write(dir.join("podman"), script).unwrap();
+            std::fs::set_permissions(dir.join("podman"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let path = std::env::var_os("PATH").unwrap();
+            let paths = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&path));
+            let _path = crate::session::test_support::EnvGuard::set(&[(
+                "PATH",
+                std::env::join_paths(paths).unwrap(),
+            )]);
+            crate::session::config::update_config(|c| c.acp.allow_agent_install = true).unwrap();
+            let changes: [(fn(), fn()); 2] = [
+                (
+                    || crate::plugin::install::set_enabled("acme.zeta", false).unwrap(),
+                    || crate::plugin::install::set_enabled("acme.zeta", true).unwrap(),
+                ),
+                (
+                    || {
+                        crate::session::config::update_config(|c| {
+                            c.session.agent_acp_cmd.insert("zeta".into(), "mine".into());
+                        })
+                        .unwrap()
+                    },
+                    || {
+                        crate::session::config::update_config(|c| c.session.agent_acp_cmd.clear())
+                            .unwrap()
+                    },
+                ),
+            ];
+            for (change, undo) in changes {
+                for file in ["staging", "go", "after"] {
+                    let _ = std::fs::remove_file(dir.join(file));
+                }
+                let installing =
+                    tokio::spawn(install_agent(State(state.clone()), Path("plugin".into())));
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    while !dir.join("staging").exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("the stage step starts");
+                change();
+                std::fs::write(dir.join("go"), "").unwrap();
+                let response = installing.await.unwrap().into_response();
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+                let after = std::fs::read_to_string(dir.join("after")).unwrap();
+                assert!(!after.contains(" timeout 30 "), "published: {after}");
+                undo();
+            }
+            crate::session::config::update_config(|c| c.acp.allow_agent_install = false).unwrap();
+        }
+
         // An approval withdrawn during npm keeps the install from going live.
         let instance = session("plugin", "zeta", Some("zeta"), true);
         let Ok((_, Some(AdapterRef::Plugin(adapter)))) = session_adapter(&state, &instance).await.1
         else {
             panic!("the plugin owns the adapter");
         };
-        assert!(adapter.hold_approval().is_ok());
+        // A toggle waits for the publish that holds the approval.
+        let held = adapter.hold_approval().unwrap();
+        assert!(crate::plugin::install::set_enabled("acme.zeta", false).is_err());
+        drop(held);
         let entry = crate::session::config::update_config(|c| c.plugins.remove("acme.zeta"))
             .unwrap()
             .unwrap();

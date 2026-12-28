@@ -529,7 +529,7 @@ export function AdapterCard({
                         </>
                       ) : refused ? (
                         <>
-                          <Step n={1} title="Fix why AoE refuses this connector">
+                          <Step n={1} title="Fix what stops AoE updating this connector">
                             <span className="[overflow-wrap:anywhere]" data-testid="startup-error-refused">
                               {refused}
                             </span>

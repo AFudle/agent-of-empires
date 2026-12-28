@@ -819,11 +819,15 @@ pub fn install_plugin(
     Ok(())
 }
 
-/// The adapter digest `plugin_id`'s grant in config approves for `agent_id` now. Read from
-/// disk, not the registry snapshot, since another process may have updated the plugin.
+/// The adapter digest `plugin_id`'s grant in config approves for `agent_id` now, `None` while the
+/// plugin is off. Read from disk, not the registry snapshot, since another process may have updated the plugin.
 fn approved_digest(plugin_id: &str, agent_id: &str) -> Option<String> {
     let config = crate::session::Config::load().ok()?;
-    let grant = config.plugins.get(plugin_id)?.grant.as_ref()?;
+    let plugin = config
+        .plugins
+        .get(plugin_id)
+        .filter(|plugin| plugin.enabled)?;
+    let grant = plugin.grant.as_ref()?;
     grant.adapter_digests.get(agent_id).cloned()
 }
 
