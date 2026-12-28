@@ -895,7 +895,7 @@ fn live_exposure(id: &str) -> Result<Vec<PathBuf>> {
             .with(|hook| hook.borrow().clone())
             .unwrap_or_default());
     }
-    live_bind_sources(id)
+    live_bind_sources(id, &crate::containers::get_container_runtime())
 }
 
 thread_local! {
@@ -1136,9 +1136,12 @@ fn prove_binds<'a>(
     Ok(())
 }
 
-fn live_bind_sources(id: &str) -> Result<Vec<PathBuf>> {
+fn live_bind_sources(
+    id: &str,
+    runtime: &crate::containers::ContainerRuntime,
+) -> Result<Vec<PathBuf>> {
     use std::os::unix::fs::MetadataExt;
-    let mut container = crate::containers::DockerContainer::from_session_id(id);
+    let mut container = crate::containers::DockerContainer::new(id, "", runtime.clone());
     if !container.exists()? {
         return Ok(Vec::new());
     }
@@ -2496,15 +2499,9 @@ fn reconcile_pending_with_home(move_stores: bool, home: Option<PathBuf>) -> Resu
     let runtime = crate::containers::get_container_runtime();
     let running = layout::batched_running_probe(&runtime, false);
     let reap = |id: &str| layout::reap_migrated_container(id, &runtime);
-    reconcile_in(
-        &app,
-        &home,
-        None,
-        move_stores,
-        &running,
-        &reap,
-        &live_bind_sources,
-    )
+    reconcile_in(&app, &home, None, move_stores, &running, &reap, &|id| {
+        live_bind_sources(id, &runtime)
+    })
 }
 
 pub(crate) fn migrate_instance(
@@ -2515,15 +2512,9 @@ pub(crate) fn migrate_instance(
     let home = dirs::home_dir().context("home directory unavailable for content isolation")?;
     let running = layout::batched_running_probe(runtime, false);
     let reap = |id: &str| layout::reap_migrated_container(id, runtime);
-    reconcile_in(
-        &app,
-        &home,
-        Some(id),
-        true,
-        &running,
-        &reap,
-        &live_bind_sources,
-    )
+    reconcile_in(&app, &home, Some(id), true, &running, &reap, &|id| {
+        live_bind_sources(id, runtime)
+    })
 }
 
 /// Fresh builders may certify only absent roots or already certified roots.

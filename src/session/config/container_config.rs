@@ -3568,6 +3568,9 @@ pub(crate) fn build_container_config(
     })?;
 
     let project_path = Path::new(project_path_str);
+    // The runtime the launch creates the container on; the setting may have changed since.
+    let runtime =
+        crate::containers::ContainerRuntime::from(launch_config.global.sandbox.container_runtime);
     let profile_config = &launch_config.profile;
     let profile_session_config = &profile_config.session;
     let plugin_agent = declared_sandbox_agent(
@@ -3624,7 +3627,7 @@ pub(crate) fn build_container_config(
         None => vec![project_path.to_path_buf()],
     };
     // A runtime that mounts read-only volumes read-write would get no-op overlays.
-    if crate::containers::get_container_runtime().supports_read_only_volumes() {
+    if runtime.supports_read_only_volumes() {
         volumes.extend(git_exec_surface_overlays(&volumes, &git_candidates)?);
     }
 
@@ -3749,8 +3752,7 @@ pub(crate) fn build_container_config(
     let mut active_sandbox_config: Option<(&AgentConfigMount, PathBuf)> = None;
     let auto_propagate = launch_config.global.skills.auto_propagate;
     let mut shared_credential_mounts = Vec::new();
-    let file_mount_drops_directory =
-        crate::containers::get_container_runtime().file_mount_drops_directory();
+    let file_mount_drops_directory = runtime.file_mount_drops_directory();
     let mut home_links = Vec::new();
     let mut identity_publisher_installed = false;
     let mut identity_publisher_path: Option<(PathBuf, String)> = None;

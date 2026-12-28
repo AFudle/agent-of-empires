@@ -1583,7 +1583,7 @@ impl Instance {
         }?;
         let gate = container_config::login_gate(
             mode,
-            containers::get_container_runtime().kind,
+            containers::ContainerRuntime::from(config.global.sandbox.container_runtime).kind,
             target.login,
             &self.launch_auth(
                 config,
@@ -3366,6 +3366,45 @@ mod tests {
             assert_eq!(made, expected, "{case}");
             runtime.remove();
         }
+    }
+
+    /// The runtime a launch picked plans the mounts too, whatever the setting says by then.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_runtime_switch_during_the_start_hook_does_not_change_the_planned_mounts() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = crate::session::test_support::isolate_app_dir_at(temp.path());
+        let runtime = crate::session::test_support::FakeAppleContainer::new(temp.path());
+        write_shared_credential(temp.path(), &usable_credential());
+        crate::session::config::update_config(|config| {
+            config.host_hooks.before_start = vec!["true".into()];
+        })
+        .unwrap();
+        let mut inst = sandboxed_instance("claude");
+        inst.project_path = crate::session::test_support::project_dir(temp.path());
+        inst.sandbox_store_generation = container_config::CURRENT_SANDBOX_STORE_GENERATION;
+        super::test_helpers::admit_sandbox_fixture(&inst);
+        let store = Storage::new_unwatched(&inst.effective_profile()).unwrap();
+        let mut hook_ran = false;
+        inst.ensure_container_with_hook_in(
+            &store,
+            &tokio_util::sync::CancellationToken::new(),
+            None,
+            |_: &mut Instance, _: &crate::session::LaunchConfig| {
+                hook_ran = true;
+                crate::session::config::update_config(|config| {
+                    config.sandbox.container_runtime = crate::session::ContainerRuntimeName::Docker;
+                })?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(hook_ran);
+        let run = runtime.calls("run").remove(0);
+        assert!(!run.contains(":/root/.claude.json"), "{run}");
+        let exec = runtime.calls("exec").join("\n");
+        assert!(exec.contains("/root/.claude.json"), "{exec}");
     }
 
     /// #4205: an archive or trash that completes while the `before_start` hook runs stops the
