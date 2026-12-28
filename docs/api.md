@@ -512,9 +512,9 @@ such as `skillshare`: a symlinked skill directory is something AoE did not
 deploy, so it is reported and left in place rather than followed or replaced.
 
 Setting `skills.auto_propagate` runs the same sync at session launch for the
-agent being launched. A sandboxed session gets the skills in its own store, and
-the host directory is left alone. It is off by default because it writes into
-your real agent config directories.
+agent being launched. A sandboxed session gets the skills in its own store
+instead, except a Codex one, which gets none; the host directory is left alone.
+It is off by default because it writes into your real agent config directories.
 
 All skill mutations require a read-write server and an elevated authenticated
 session when login is enabled. They are unavailable in CityHall mode. Adoption
