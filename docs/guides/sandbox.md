@@ -287,8 +287,8 @@ still starts and says what was skipped. Symlinks above that, such as a
 `~/.claude` that points into a dotfiles folder, are followed. Sessions without a
 sandbox, and `aoe skill sync`, also follow a symlinked skills folder.
 
-A sandboxed Codex session does not get AoE's skills: they go into
-`~/.agents/skills`, which is not part of its store.
+A sandboxed Codex session gets AoE's skills in `skills` in its store, because
+`~/.agents/skills`, where Codex sessions without a sandbox get them, is not part of it.
 
 ### Shared credentials
 
