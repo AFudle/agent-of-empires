@@ -365,14 +365,21 @@ pub fn structured_fork_capable_with(
             .is_some_and(|base| structured_fork_capable(base, None))
 }
 
-/// Whether `name` runs the user's own command and is no takeover's: a fork of it needs no
-/// known store.
-fn plain_own_command(
+/// Whether a fork of `tool`/`agent_name`, launching as `name`, needs a store config can
+/// name. The user's own command needs none unless `name` is a takeover's own; otherwise a
+/// built-in name needs none.
+fn needs_known_store(
     registry: &crate::acp::AgentRegistry,
     session: &crate::session::config::SessionConfig,
+    tool: &str,
+    agent_name: Option<&str>,
     name: &str,
 ) -> bool {
-    session.agent_acp_cmd.contains_key(name) && bundled_name(registry, name) == name
+    if session.agent_acp_cmd.contains_key(name) {
+        bundled_name(registry, name) != name
+    } else {
+        !structured_fork_capable(tool, agent_name)
+    }
 }
 
 /// Whether a structured fork of a parent running `tool`/`agent_name` in the `parent`
@@ -380,10 +387,10 @@ fn plain_own_command(
 /// run the same row and command over the same configured store. Across profiles only a
 /// built-in, or a takeover launching its own row the same way in both, may go: a custom
 /// agent launches what its profile declares. A takeover's own name, or any name that is no
-/// built-in's and no own command of this profile, needs stores known from config: a
-/// `before_session` hook picks one at launch, and a relative folder is read from a launch
-/// directory not known here. A `sandboxed` source's own store is copied into the fork, so no
-/// host folder or hook counts.
+/// built-in's and no own command, needs stores known from config: a `before_session` hook
+/// picks one at launch, and a relative folder is read from a launch directory not known
+/// here. A `sandboxed` source's own store is copied into the fork, so no host folder or hook
+/// counts.
 pub fn structured_fork_profile_compatible(
     tool: &str,
     agent_name: Option<&str>,
@@ -394,11 +401,10 @@ pub fn structured_fork_profile_compatible(
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
     let same_profile = crate::session::config::effective_profile(parent.0)
         == crate::session::config::effective_profile(child.0);
-    let builtin_name = structured_fork_capable(tool, agent_name);
     let registry = crate::acp::AgentRegistry::with_defaults();
     // A built-in row runs the same adapter wherever it is launched from.
     let builtin_row = registry.builtin_row(resolved).is_some();
-    if builtin_name && (builtin_row || (same_profile && parent.1 == child.1)) {
+    if builtin_row && structured_fork_capable(tool, agent_name) {
         return true;
     }
     let launch = |(profile, project_path): (&str, &std::path::Path)| {
@@ -411,7 +417,7 @@ pub fn structured_fork_profile_compatible(
         let row = launched.map(|row| row.id.clone());
         let command = config.session.agent_acp_cmd.get(&name).cloned();
         let (folders, unknown) = host_store(&config, launched, tool, &name);
-        let own = plain_own_command(&registry, &config.session, &name);
+        let needs_store = needs_known_store(&registry, &config.session, tool, agent_name, &name);
         let store = (
             folders.map(|dir| {
                 dir.map(|dir| {
@@ -420,12 +426,11 @@ pub fn structured_fork_profile_compatible(
             }),
             config.session.inherit_host_environment,
         );
-        ((row, command), store, unknown, own)
+        ((row, command), store, unknown, needs_store)
     };
     let (from, to) = (launch(parent), launch(child));
     let same_launch = from.0 == to.0 && (sandboxed || from.1 == to.1);
-    // A built-in name, or a plain own command in its profile, needs no known store.
-    let comparable = sandboxed || builtin_name || (same_profile && from.3) || !(from.2 || to.2);
+    let comparable = sandboxed || !from.3 || !(from.2 || to.2);
     if same_profile {
         return same_launch && comparable;
     }
@@ -475,9 +480,8 @@ fn host_store(
     (folders, unknown)
 }
 
-/// Why no destination admits a fork of this source: a host session whose name is no
-/// built-in's and no plain own command, with a store config can't name. The create guard
-/// refuses it everywhere, so Clients don't offer it.
+/// Why no destination admits a fork of this source: a host session that needs a store
+/// config can't name. The create guard refuses it everywhere, so Clients don't offer it.
 pub fn structured_fork_source_refusal(
     registry: &crate::acp::AgentRegistry,
     profile: &str,
@@ -486,7 +490,8 @@ pub fn structured_fork_source_refusal(
     agent_name: Option<&str>,
     sandboxed: bool,
 ) -> Option<&'static str> {
-    if sandboxed || structured_fork_capable(tool, agent_name) {
+    let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
+    if sandboxed || registry.builtin_row(resolved).is_some() {
         return None;
     }
     let config = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
@@ -495,7 +500,7 @@ pub fn structured_fork_source_refusal(
     );
     let name = spawn_name(registry, &config.session, tool, agent_name);
     let launched = registry.launched_row(&name, &config.session);
-    (!plain_own_command(registry, &config.session, &name)
+    (needs_known_store(registry, &config.session, tool, agent_name, &name)
         && host_store(&config, launched, tool, &name).1)
         .then_some(STORE_UNKNOWN_FORK)
 }
@@ -511,13 +516,9 @@ pub fn offers_structured_fork(
         && structured_fork_capable_with(registry, tool, agent_name, session)
         && (!instance.is_sandboxed()
             || sandbox_fork_refusal_for(registry, tool, agent_name, session).is_none())
-        // A plain own command needs no store; other names read the full config, once the
-        // static terms pass.
-        && (plain_own_command(
-            registry,
-            session,
-            &spawn_name(registry, session, tool, agent_name),
-        ) || structured_fork_source_refusal(
+        // Reads the full config only where the source refusal can apply.
+        && (!may_need_known_store(registry, session, tool, agent_name)
+            || structured_fork_source_refusal(
                 registry,
                 &instance.source_profile,
                 instance.repo_config_path(),
@@ -526,6 +527,22 @@ pub fn offers_structured_fork(
                 instance.is_sandboxed(),
             )
             .is_none())
+}
+
+/// [`needs_known_store`] from the profile's `session`, before any repository config. A
+/// repository can redirect a built-in name to a takeover's, but cannot declare commands.
+fn may_need_known_store(
+    registry: &crate::acp::AgentRegistry,
+    session: &crate::session::config::SessionConfig,
+    tool: &str,
+    agent_name: Option<&str>,
+) -> bool {
+    if structured_fork_capable(tool, agent_name) {
+        let mut own = session.agent_acp_cmd.keys();
+        return own.any(|name| bundled_name(registry, name) != name);
+    }
+    let name = spawn_name(registry, session, tool, agent_name);
+    needs_known_store(registry, session, tool, agent_name, &name)
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
@@ -1146,6 +1163,19 @@ mod tests {
         })
         .unwrap();
         assert!(!admitted() && !offered_as("claude", alias));
+        // So it does when the built-in name is redirected to it.
+        crate::session::config::update_config(|config| {
+            let session = &mut config.session;
+            session
+                .agent_detect_as
+                .insert("claude".into(), "claude-alias".into());
+        })
+        .unwrap();
+        let here = ("other", path);
+        assert!(!structured_fork_profile_compatible(
+            "claude", None, here, here, false
+        ));
+        assert!(!offered_as("claude", None));
         // A command the launch ignores does not stand in for the name it picks.
         crate::session::config::update_config(|config| {
             let session = &mut config.session;
