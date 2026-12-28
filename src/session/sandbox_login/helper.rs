@@ -16,8 +16,8 @@ use super::code::LoginCode;
 use super::AgentLogin;
 use crate::containers::RuntimeKind;
 use crate::session::config::container_config::{
-    ensure_shared_credential_file, login_target_with_command, read_shared_credential,
-    CONTAINER_HOME,
+    ensure_shared_credential_file, ensure_unlinked, login_target_with_command,
+    read_shared_credential, CONTAINER_HOME,
 };
 use crate::session::config::SharedCredentialMode;
 
@@ -424,6 +424,8 @@ impl LoginHelper {
                 if !supports_runtime(runtime.kind) {
                     return Err(crate::session::SandboxLoginUnsupported.into());
                 }
+                let home = dirs::home_dir().context("Could not find home directory")?;
+                ensure_unlinked(&home, target.credential.parent().unwrap_or(&home))?;
                 create_private_root(&target.credential)?;
                 ensure_shared_credential_file(&target.credential)?;
                 // The lock first: a login that finishes meanwhile is seen by the check below

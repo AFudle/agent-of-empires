@@ -523,6 +523,13 @@ impl Instance {
         let launch_config = store.launch_configuration(self.repo_config_path())?;
         let global_config = &launch_config.global;
         let profile_config = &launch_config.profile;
+        container_config::ensure_stores_unlinked(
+            &self.tool,
+            Some(&self.get_tool_command()),
+            &profile_config.session,
+            &dirs::home_dir().context("Could not find home directory")?,
+            &self.id,
+        )?;
         let checkpoint = || {
             store.check_available()?;
             if cancel.is_cancelled() {
