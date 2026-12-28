@@ -243,6 +243,10 @@ pub async fn adopt_skill(
     };
     let provenance = match source_provenance(&roots, &source) {
         Ok(value) => value,
+        // The adopt itself says that a reviewed root is gone.
+        Err(_) if body.location.is_some() => SkillProvenance::External {
+            root: source.clone(),
+        },
         Err(message) => return api_error(StatusCode::BAD_REQUEST, "invalid_skill_source", message),
     };
     let (adopted, requested) = (provenance.clone(), directory.clone());
@@ -315,7 +319,8 @@ pub async fn sync_skills(
         Err(response) => return response,
     };
     for root in &body.roots {
-        if skills_model::skill_root(&known, root).is_none() {
+        // The sync itself says that a reviewed root is gone.
+        if skills_model::skill_root(&known, root).is_none() && !body.locations.contains_key(root) {
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_skill_source",
@@ -453,6 +458,16 @@ mod tests {
             )
             .await;
             assert_eq!(adopted.status(), StatusCode::CONFLICT);
+        }
+        // A root that the current settings no longer have was reviewed too.
+        for (locations, status) in [
+            (json!({ "gone-user": seen }), StatusCode::CONFLICT),
+            (json!({}), StatusCode::BAD_REQUEST),
+        ] {
+            let gone = json!({ "roots": ["gone-user"], "locations": locations });
+            let gone = Json(serde_json::from_value(gone).unwrap());
+            let synced = sync_skills(ElevatedMutationGuard, State(state.clone()), gone).await;
+            assert_eq!(synced.status(), status);
         }
         assert_eq!(std::fs::read_to_string(skill).unwrap(), own);
         assert!(!app_dir.join("skills/copy").exists());
