@@ -173,7 +173,7 @@ fn resolved_profile_config(profile: Option<&str>) -> crate::session::config::Con
 /// A broken source must never block a spawn: warn and contribute nothing.
 fn or_warn<T: Default>(result: Result<T>, source: &str) -> T {
     result.unwrap_or_else(|e| {
-        warn!(target: "acp.mcp", error = %e, "failed to load {source} MCP config; contributing none from it");
+        warn!(target: "acp.mcp", error = %format_args!("{e:#}"), "failed to load {source} MCP config; contributing none from it");
         T::default()
     })
 }

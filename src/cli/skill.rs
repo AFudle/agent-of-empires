@@ -140,6 +140,9 @@ pub async fn run(profile: &str, profile_explicit: bool, command: SkillCommands) 
     }
 }
 
+const LOCAL_NOTE: &str =
+    "note: the daemon did not answer this, so AoE read the skills folders directly";
+
 /// The daemon whose answer matches what `adopt` would copy.
 fn reader(local: bool) -> Result<Option<HttpClient>> {
     if local {
@@ -147,7 +150,8 @@ fn reader(local: bool) -> Result<Option<HttpClient>> {
     }
     match super::mcp::running_local_daemon("this command reads this host's files") {
         Err(error) if error.is::<DiscoveryError>() => {
-            eprintln!("note: {error}; reading local files");
+            tracing::debug!(target: "session.skills", %error, "daemon not asked");
+            eprintln!("{LOCAL_NOTE}");
             Ok(None)
         }
         client => client,
@@ -174,7 +178,8 @@ async fn ask(client: &HttpClient, path: &str) -> Result<Option<Value>> {
     match client.mutate_coded(Method::GET, path, None).await {
         Ok(reply) => Ok(Some(reply)),
         Err(error) if reads_local_instead(&error) => {
-            eprintln!("note: {}; reading local files", error.into_http());
+            tracing::debug!(target: "session.skills", error = %error.into_http(), "daemon not asked");
+            eprintln!("{LOCAL_NOTE}");
             Ok(None)
         }
         Err(error) => Err(error.into_http().into()),

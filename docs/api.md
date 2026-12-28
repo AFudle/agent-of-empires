@@ -271,7 +271,9 @@ Each row of `GET /api/mcp/servers` whose server can log in carries `loginId`: th
 provenance, name and canonical URL, so a login made for an earlier URL of that
 server does not match the row. `GET /api/mcp/servers?profile=<name>` resolves the set of
 that profile instead of the Daemon's, so a Client showing another profile lists the
-servers its login start resolves.
+servers its login start resolves. `nativePluginFailed` is the display name of the plugin
+that reads the agent's own servers when it failed, so those are missing from the list,
+else `null`.
 
 Rows of both `effective` and `disabled` servers that can log in (aoe-owned http
 servers without a static `Authorization` header) also say what a Client should offer:

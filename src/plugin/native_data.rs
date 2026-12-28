@@ -22,6 +22,7 @@ pub const LIST_MCP: &str = "mcp.list_native";
 /// A call the plugin owning the agent declares.
 pub struct NativeCall {
     pub plugin_id: String,
+    pub plugin_name: String,
     pub name: &'static str,
     pub params: Value,
     agent: String,
@@ -159,7 +160,10 @@ fn session_config(profile: Option<&str>) -> SessionConfig {
 
 fn native_call(plugin_id: String, name: &'static str, agent: &str, store: Store) -> NativeCall {
     let agent = native_name(agent).to_string();
+    let registry = super::registry();
+    let plugin = registry.active().find(|plugin| plugin.id() == plugin_id);
     NativeCall {
+        plugin_name: plugin.map_or_else(|| plugin_id.clone(), |p| p.manifest.name.clone()),
         plugin_id,
         name,
         params: json!({
@@ -235,6 +239,28 @@ pub fn surface_mcp_call(
         ..Default::default()
     };
     mcp_call(agent, profile, cwd, &input)
+}
+
+/// The plugin was asked and gave no usable answer. The error it wraps says why, for the log.
+#[derive(Debug, thiserror::Error)]
+#[error("the {plugin} plugin failed")]
+pub struct PluginFailed {
+    /// Its display name.
+    pub plugin: String,
+}
+
+impl PluginFailed {
+    pub fn of(error: &anyhow::Error) -> Option<&Self> {
+        error.downcast_ref()
+    }
+
+    /// What a user can do when trying again does not help.
+    pub fn advice(&self) -> String {
+        format!(
+            "If it keeps failing, disable the {} plugin and enable it again.",
+            self.plugin
+        )
+    }
 }
 
 /// The settings that chose the plugin or the store changed while the plugin answered.
@@ -326,14 +352,22 @@ impl NativeCall {
     pub async fn dispatch(&self) -> Result<Value> {
         crate::acp::mcp_rewrite::provider_call(&self.plugin_id, self.name, self.params.clone())
             .await
-            .with_context(|| format!("plugin {}: {}", self.plugin_id, self.name))
+            .map_err(|error| self.failed(error))
+    }
+
+    /// [`PluginFailed`] because of `cause`.
+    pub fn failed(&self, cause: anyhow::Error) -> anyhow::Error {
+        cause
+            .context(format!("plugin {}: {}", self.plugin_id, self.name))
+            .context(PluginFailed {
+                plugin: self.plugin_name.clone(),
+            })
     }
 
     /// A serde error can quote the reply, so it is dropped.
     fn parse<T: serde::de::DeserializeOwned>(&self, reply: Value) -> Result<T> {
         serde_json::from_value(reply)
-            .ok()
-            .with_context(|| format!("plugin {}: bad {} reply", self.plugin_id, self.name))
+            .map_err(|_| self.failed(anyhow::anyhow!("the reply has the wrong shape")))
     }
 
     pub fn servers(&self, reply: Value) -> Result<NativeRead> {
@@ -393,11 +427,10 @@ impl NativeCall {
                 }
             })
             .collect();
-        anyhow::ensure!(
-            listed == 0 || !sessions.is_empty(),
-            "plugin {}: none of the {listed} sessions it listed can be read; update the plugin",
-            self.plugin_id
-        );
+        if listed > 0 && sessions.is_empty() {
+            let cause = anyhow::anyhow!("none of the {listed} sessions it listed are valid");
+            return Err(self.failed(cause));
+        }
         if sessions.len() < listed {
             tracing::warn!(
                 target: "plugin.host",

@@ -2329,7 +2329,7 @@ pub(super) struct ResolvedMcp {
     pub(super) servers: Vec<agent_client_protocol::v1::schema::McpServer>,
     pub(super) credentials: crate::acp::mcp_rewrite::McpCredentialEnv,
     pub(super) toggles_unreadable: Option<String>,
-    /// Why the plugin that owns the agent did not list its native servers.
+    /// Tells the user that the agent's native servers are missing.
     pub(super) native_unreadable: Option<String>,
     pub(super) login_notices: Vec<Event>,
 }
@@ -2389,13 +2389,11 @@ async fn skipped_skills_notice(config: &SpawnConfig, session_id: &str) -> Option
     })
 }
 
-fn native_mcp_unreadable_notice(reason: &str) -> Event {
+fn native_mcp_unreadable_notice(description: &str) -> Event {
     Event::SessionNotice {
         severity: "warning".into(),
         title: "Agent MCP servers not loaded".into(),
-        description: Some(format!(
-            "The session started without the MCP servers from the agent's own config: {reason}"
-        )),
+        description: Some(description.to_string()),
         key: None,
     }
 }
@@ -2463,7 +2461,19 @@ pub(super) async fn resolve_mcp_servers(
         .as_ref()
         .and_then(|read| read.as_ref().err())
         .filter(|_| !crate::acp::agent_profiles::resolve(adapter).loads_native_mcp_servers)
-        .map(|e| format!("{e:#}"));
+        .map(|e| {
+            warn!(target: "acp.mcp", session = %session_id, error = %format_args!("{e:#}"), "native MCP servers not loaded");
+            match crate::plugin::native_data::PluginFailed::of(e) {
+                Some(failed) => format!(
+                    "The plugin that reads this agent's own MCP servers failed, so the Session \
+                     starts without them. AoE asks it again the next time the Session starts. {}",
+                    failed.advice()
+                ),
+                None => "AoE could not read this agent's own MCP servers, so the Session starts \
+                         without them. The Daemon's log says why."
+                    .to_string(),
+            }
+        });
     let resolved = {
         let (agent_key, session, profile, paths) = (
             agent_key.to_string(),
@@ -4010,7 +4020,11 @@ time.sleep(60)
         // The unstored session also posts a toggles notice.
         assert!(out.notices().iter().any(|notice| matches!(
             notice,
-            Event::SessionNotice { title, .. } if title == "Agent MCP servers not loaded"
+            Event::SessionNotice { title, description: Some(text), .. }
+                if title == "Agent MCP servers not loaded"
+                    && text.contains("disable the Takeover plugin")
+                    && !text.contains("aoe.takeover")
+                    && !text.contains("mcp.list_native")
         )));
     }
 

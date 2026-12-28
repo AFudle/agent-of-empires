@@ -430,10 +430,18 @@ export function McpServers({ readOnly = false }: { readOnly?: boolean } = {}) {
           </PanelMessage>
         )}
 
-        {data.driftPaused && (
+        {data.nativePluginFailed ? (
           <PanelMessage tone="warning" className="px-1 mb-2">
-            Drift detection is paused: the native config for {agent} could not be read in full.
+            {agent}&apos;s own MCP servers are not shown because the plugin that reads them failed. Reload the page to
+            try again. If it keeps failing, disable the {data.nativePluginFailed} plugin and enable it again.
           </PanelMessage>
+        ) : (
+          data.driftPaused && (
+            <PanelMessage tone="warning" className="px-1 mb-2">
+              Some of {agent}&apos;s own MCP servers could not be read, so they may be missing here. Drift detection is
+              paused.
+            </PanelMessage>
+          )
         )}
 
         {data.conflicts.length > 0 && (

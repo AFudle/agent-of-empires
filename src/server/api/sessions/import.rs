@@ -18,7 +18,7 @@ use crate::{
         SessionImportCandidate, SessionImportOutcome, SessionImportPlan, SessionImportPlanBody,
         TerminalSize,
     },
-    plugin::native_data::{NativeCall, Question},
+    plugin::native_data::{NativeCall, PluginFailed, Question},
     server::{
         api::{api_error_with_code_header, cityhall_block, read_only_block},
         principal::Principal,
@@ -59,8 +59,10 @@ fn question(provided: &Provided) -> Option<Question> {
     provided.as_ref().map(|(call, _)| call.question())
 }
 
-const PROVIDER_CHANGED: &str =
-    "the plugin or its settings changed meanwhile; start the import again";
+/// The plugin that lists the sessions, or its settings, changed at the time this names.
+#[derive(Debug, thiserror::Error)]
+#[error("The plugin or its settings changed {0}.")]
+struct ProviderChanged(&'static str);
 
 /// `None` when aoe scans the store itself: no plugin declares the call, or the daemon is
 /// read-only and so refuses provider calls.
@@ -102,16 +104,26 @@ async fn ensure_still_provided(
     .await??;
     anyhow::ensure!(
         question(provided) == now.map(|call| call.question()),
-        PROVIDER_CHANGED
+        ProviderChanged("while the sessions were listed")
     );
     Ok(())
 }
 
 fn listing_failed(error: anyhow::Error) -> Response {
     tracing::warn!(target: "plugin.host", error = %format_args!("{error:#}"), "session import listing failed");
+    let reason = if let Some(failed) = PluginFailed::of(&error) {
+        format!(
+            "The plugin that lists Claude's sessions failed. Run the command again. {}",
+            failed.advice()
+        )
+    } else if let Some(changed) = error.downcast_ref::<ProviderChanged>() {
+        format!("{changed} Run the command again.")
+    } else {
+        "AoE could not list Claude's sessions. The Daemon's log says why.".to_string()
+    };
     api_error_with_code_header(
         ApiErrorCode::MaintenanceUnavailable,
-        format!("Nothing was changed. Claude's sessions were not listed: {error:#}"),
+        format!("Nothing was changed. {reason}"),
     )
 }
 
@@ -222,7 +234,7 @@ pub async fn apply_session_import(
             Err(error) => return listing_failed(error),
         };
     if question(&provided) != plan.asked {
-        return listing_failed(anyhow::anyhow!(PROVIDER_CHANGED));
+        return listing_failed(ProviderChanged("after the preview").into());
     }
     if plan.structured && provided.is_none() {
         if let Some(message) =
@@ -393,7 +405,7 @@ fn preview_import(
     let partial_from = provided
         .as_ref()
         .filter(|(_, listed)| listed.truncated)
-        .map(|(call, _)| call.plugin_id.clone());
+        .map(|(call, _)| call.plugin_name.clone());
     let asked = question(&provided);
     let mut discovered = inventory(&body.claude_config_dir, provided)?;
     discovered.retain(|row| !provisioned.excludes(&row.session_id, &row.cwd));
@@ -846,7 +858,14 @@ mod import_tests {
             plan_session_import(State(state.clone()), headers.clone(), local(), body)
         };
         let failed = ApiErrorCode::MaintenanceUnavailable.status();
-        assert_eq!(plan().await.status(), failed);
+        let refused = plan().await;
+        assert_eq!(refused.status(), failed);
+        let refused = axum::body::to_bytes(refused.into_body(), 8192)
+            .await
+            .unwrap();
+        let refused = String::from_utf8(refused.to_vec()).unwrap();
+        assert!(refused.contains("disable the Takeover plugin"), "{refused}");
+        assert!(!refused.contains("list_native"), "{refused}");
 
         let listed = serde_json::json!({"sessions": [{"id": "on-disk", "cwd": home.path()}]});
         provider.answer(Some(listed));

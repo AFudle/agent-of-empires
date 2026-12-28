@@ -537,12 +537,23 @@ pub fn classify_missing(
             "\"{name}\" is not an AoE-owned server; edit it in its own config"
         ))
     } else if let Some(Err(e)) = provider {
-        McpWriteError::NotFound(format!(
-            "no AoE-owned MCP server named \"{name}\"; {agent}'s own servers could not be read: {e:#}"
-        ))
+        McpWriteError::NotFound(unchecked(&name, agent, e))
     } else {
         McpWriteError::NotFound(format!("no MCP server named \"{name}\""))
     }
+}
+
+/// Says that no server `name` was found, while `agent`'s own could not be looked at.
+pub fn unchecked(name: &str, agent: &str, error: &anyhow::Error) -> String {
+    tracing::warn!(target: "acp.mcp", agent, error = %format_args!("{error:#}"), "native MCP servers not checked");
+    let reason = match crate::plugin::native_data::PluginFailed::of(error) {
+        Some(_) => " because the plugin that reads them failed.".to_string(),
+        None => format!(": {error:#}"),
+    };
+    format!(
+        "AoE has no MCP server named \"{}\". {agent}'s own servers could not be checked{reason}",
+        name.escape_debug()
+    )
 }
 
 #[cfg(test)]

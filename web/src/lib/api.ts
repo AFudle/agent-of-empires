@@ -4262,6 +4262,8 @@ export interface McpServersResponse {
   disabled: McpServerView[];
   conflicts: McpConflictView[];
   driftPaused: boolean;
+  /** The plugin that failed to read the agent's own servers, which are then missing. */
+  nativePluginFailed?: string | null;
 }
 
 export function fetchMcpServers(agent?: string, refresh: boolean | string = false): Promise<McpServersResponse | null> {

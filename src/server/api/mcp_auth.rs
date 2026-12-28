@@ -371,6 +371,14 @@ async fn resolve_key(
                 &toggles,
             );
             effective.extend(mcp_model::resolve_disabled(profile.as_deref(), &toggles));
+            if let Some(Err(error)) = &provider {
+                if !effective.iter().any(|found| found.def.name == server) {
+                    return Err(api_error_with_code_header(
+                        ApiErrorCode::McpServerNotFound,
+                        crate::session::mcp::mcp_overrides::unchecked(&server, &agent, error),
+                    ));
+                }
+            }
             pick(
                 effective,
                 project_path.as_deref(),

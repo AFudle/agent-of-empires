@@ -505,7 +505,7 @@ pub struct SessionImportPlan {
     pub already_imported: usize,
     pub missing_cwd: usize,
     pub limit: Option<usize>,
-    /// The plugin that listed the sessions, when its list was partial.
+    /// The display name of the plugin that listed the sessions, when its list was partial.
     #[serde(default)]
     pub partial_from: Option<String>,
 }

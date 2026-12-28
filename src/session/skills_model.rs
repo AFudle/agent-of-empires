@@ -1168,7 +1168,12 @@ fn sync_into(
     let target = match open() {
         Ok(target) => target,
         Err(error) => {
-            let message = format!("could not open the skills folder: {error:#}");
+            warn!(target: "session.skills", dir = %target_dir.display(), error = %format_args!("{error:#}"), "could not open a skills folder");
+            let message = format!(
+                "AoE could not open the skills folder {}, so nothing was changed there. Check \
+                 that it is a folder you can write to, then try again.",
+                target_dir.display()
+            );
             let failed = |skill: &String| SyncOutcome {
                 root: root_id.to_string(),
                 location: physical_location(target_dir),

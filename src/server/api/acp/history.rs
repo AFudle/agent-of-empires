@@ -659,7 +659,21 @@ pub(crate) async fn importable_sessions(
     };
     if let Some(call) = resolve_call().await.map_err(join_failed)? {
         drop(namespace);
-        let failed = |e: anyhow::Error| ListSessionsError::Failed(format!("{e:#}"));
+        let failed = |e: anyhow::Error| {
+            use crate::plugin::native_data::{PluginFailed, SettingsChanged};
+            tracing::warn!(target: "plugin.host", agent, error = %format_args!("{e:#}"), "native sessions not listed");
+            let retry = "Open the Import session tab again to retry.";
+            ListSessionsError::Failed(if let Some(failed) = PluginFailed::of(&e) {
+                format!(
+                    "The plugin that lists this agent's sessions failed. {retry} {}",
+                    failed.advice()
+                )
+            } else if e.is::<SettingsChanged>() {
+                format!("This agent's settings changed while its sessions were listed. {retry}")
+            } else {
+                "AoE could not list this agent's sessions. The Daemon's log says why.".to_string()
+            })
+        };
         let call = call.map_err(failed)?;
         let reply = call.dispatch().await.map_err(failed)?;
         // A new session is bound to the store asked about, so it must still be the one in use.
@@ -1043,10 +1057,12 @@ done
             Some(serde_json::json!({ "sessions": [{ "cwd": "/work" }] })),
         ] {
             provider.answer(reply);
-            assert!(matches!(
-                importable_sessions(&state, "claude", "", None).await,
-                Err(crate::acp::acp_client::ListSessionsError::Failed(_))
-            ));
+            let error = importable_sessions(&state, "claude", "", None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("disable the Takeover plugin"), "{error}");
+            assert!(!error.contains("list_native"), "{error}");
         }
     }
 

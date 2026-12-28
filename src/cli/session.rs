@@ -930,7 +930,7 @@ async fn import_sessions(profile: &str, args: ImportArgs) -> Result<()> {
     );
     if let Some(plugin) = &plan.partial_from {
         println!(
-            "  (plugin {} returned a partial list)",
+            "  (the {} plugin returned only part of the list)",
             terminal_text(plugin)
         );
     }

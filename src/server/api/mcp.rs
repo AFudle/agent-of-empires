@@ -125,6 +125,11 @@ pub async fn get_mcp_servers(
                 }))
                 .collect::<Vec<_>>(),
             "driftPaused": view.drift_paused,
+            "nativePluginFailed": provider
+                .as_ref()
+                .and_then(|read| read.as_ref().err())
+                .and_then(native_data::PluginFailed::of)
+                .map(|failed| &failed.plugin),
         })))
     })
     .await;

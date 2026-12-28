@@ -1253,8 +1253,8 @@ fn list_table(agent: &str, view: &McpSurfaceView, toggles: Result<&McpToggleList
     if view.drift_paused {
         let _ = writeln!(
             out,
-            "\nNote: drift detection is paused for `{agent}` because its native MCP \
-             config could not be read in full."
+            "\nNote: drift detection is paused for `{agent}` because its own MCP servers \
+             could not all be read."
         );
     }
     out
@@ -1455,9 +1455,17 @@ async fn list(profile: &str, profile_explicit: bool, args: McpListArgs) -> Resul
         .map_err(|e| format!("{e:#}"));
     let provider = provided_servers(&agent, Some(&profile), &cwd).await;
     if let Some(Err(e)) = &provider {
+        tracing::warn!(target: "acp.mcp", %agent, error = %format_args!("{e:#}"), "native MCP servers not listed");
+        let reason = match crate::plugin::native_data::PluginFailed::of(e) {
+            Some(failed) => format!(
+                " because the plugin that reads them failed. Run the command again. {}",
+                failed.advice()
+            ),
+            None => format!(": {e:#}"),
+        };
         eprintln!(
-            "warning: {agent}'s own MCP servers are not listed: {}",
-            printable(&format!("{e:#}"))
+            "warning: {agent}'s own MCP servers are not listed{}",
+            printable(&reason)
         );
     }
     let provider = provider.as_ref();
@@ -1541,6 +1549,7 @@ pub(super) fn running_local_daemon(why: &str) -> Result<Option<crate::acp::clien
 /// The plugin's reply, or `None` when the daemon refuses before asking the plugin and the
 /// caller must use aoe's own reader. A declared provider stays authoritative otherwise.
 async fn ask_provider(
+    agent: &str,
     client: &crate::acp::client::HttpClient,
     plugin_id: &str,
     name: &str,
@@ -1554,11 +1563,23 @@ async fn ask_provider(
             | HttpError::LocalOwnerRequired
             | HttpError::ProviderHostNotRunning),
         ) => {
-            eprintln!("note: {error}; reading without plugin {plugin_id}");
+            tracing::debug!(target: "acp.mcp", plugin = plugin_id, %error, "plugin not asked");
+            eprintln!("note: AoE read {agent}'s own config files directly");
             Ok(None)
         }
         Err(error) => Err(error),
     }
+}
+
+/// Whether the daemon asked the plugin and got no usable reply. Its answer then starts with one
+/// of the provider codes; two of them mean that the plugin was not asked.
+fn plugin_failed(error: &HttpError) -> bool {
+    use crate::daemon::ApiErrorCode::{ProviderCallUndeclared, ProviderPluginInactive};
+    let HttpError::Server { body, .. } = error else {
+        return false;
+    };
+    let not_asked = [ProviderCallUndeclared, ProviderPluginInactive];
+    body.starts_with("provider_") && !not_asked.iter().any(|code| body.starts_with(code.as_str()))
 }
 
 /// The MCP servers the plugin that owns `agent` lists, or `None` to use aoe's own reader.
@@ -1574,7 +1595,14 @@ async fn provided_servers(
             return Ok(None);
         };
         let client = local_daemon("this command reads this host's files").await?;
-        match ask_provider(&client, &call.plugin_id, call.name, &call.params).await? {
+        let reply = ask_provider(agent, &client, &call.plugin_id, call.name, &call.params).await;
+        match reply.map_err(|error| {
+            if plugin_failed(&error) {
+                call.failed(error.into())
+            } else {
+                error.into()
+            }
+        })? {
             Some(reply) => ProviderRead::new(&call, call.servers(reply))
                 .if_current(agent, profile, Some(cwd))
                 .transpose(),
@@ -1923,13 +1951,20 @@ mod tests {
         let client = crate::acp::client::HttpClient::new(endpoint).unwrap();
 
         for (name, (code, falls_back)) in codes.iter().enumerate() {
-            let asked =
-                ask_provider(&client, "acme.gate", &name.to_string(), &Default::default()).await;
+            let asked = ask_provider(
+                "claude",
+                &client,
+                "acme.gate",
+                &name.to_string(),
+                &Default::default(),
+            )
+            .await;
             assert_eq!(
                 matches!(asked, Ok(None)),
                 *falls_back,
                 "{code:?}: {asked:?}"
             );
+            assert_eq!(asked.is_err_and(|e| plugin_failed(&e)), !falls_back);
         }
         server.abort();
     }
