@@ -371,12 +371,14 @@ pub fn structured_fork_capable_with(
 /// built-in, or a takeover launching its own row the same way in both, may go: a custom
 /// agent launches what its profile declares. A name that is no built-in's and no own command
 /// of this profile needs stores known from config: a `before_session` hook picks one at
-/// launch, and a relative folder is read from a launch directory not known here.
+/// launch, and a relative folder is read from a launch directory not known here. A
+/// `sandboxed` source's own store is copied into the fork, so no host folder or hook counts.
 pub fn structured_fork_profile_compatible(
     tool: &str,
     agent_name: Option<&str>,
     parent: (&str, &std::path::Path),
     child: (&str, &std::path::Path),
+    sandboxed: bool,
 ) -> bool {
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
     let same_profile = crate::session::config::effective_profile(parent.0)
@@ -434,12 +436,13 @@ pub fn structured_fork_profile_compatible(
             }),
             config.session.inherit_host_environment,
         );
-        ((row, command, store), unknown)
+        ((row, command), store, unknown)
     };
     let (from, to) = (launch(parent), launch(child));
-    let same_launch = from.0 == to.0;
+    let same_launch = from.0 == to.0 && (sandboxed || from.1 == to.1);
     // A built-in name, or the user's own command in its profile, needs no known store.
-    let comparable = builtin_name || (same_profile && from.0 .1.is_some()) || !(from.1 || to.1);
+    let comparable =
+        sandboxed || builtin_name || (same_profile && from.0 .1.is_some()) || !(from.2 || to.2);
     if same_profile {
         return same_launch && comparable;
     }
@@ -877,7 +880,13 @@ mod tests {
         let path = std::path::Path::new("/nonexistent");
         let forks = || structured_fork_capable_in("default", path, "claude", None);
         let forks_elsewhere = || {
-            structured_fork_profile_compatible("claude", None, ("default", path), ("other", path))
+            structured_fork_profile_compatible(
+                "claude",
+                None,
+                ("default", path),
+                ("other", path),
+                false,
+            )
         };
         assert!(forks() && forks_elsewhere());
         // Reached through its own alias, the takeover still launches the same adapter.
@@ -910,7 +919,8 @@ mod tests {
             "claude",
             alias,
             ("default", path),
-            ("other", path)
+            ("other", path),
+            false
         ));
 
         // Only the destination's repository names the alias: the same adapter and store.
@@ -931,6 +941,7 @@ mod tests {
                 None,
                 ("default", path),
                 (profile, repo.path()),
+                false,
             )
         };
         assert!(into_repo("default") && into_repo("other"));
@@ -981,7 +992,8 @@ mod tests {
                     "claude",
                     alias,
                     ("default", path),
-                    ("other", path)
+                    ("other", path),
+                    false
                 ),
                 "{other}"
             );
@@ -1004,9 +1016,21 @@ mod tests {
                     agent_name,
                     ("other", path),
                     ("other", path),
+                    false,
                 )
             };
             assert!(!in_place(alias) && in_place(None), "{unknown}");
+            // A sandbox copies the source's own store, so neither one matters there.
+            assert!(
+                structured_fork_profile_compatible(
+                    "claude",
+                    alias,
+                    ("other", path),
+                    ("other", path),
+                    true
+                ),
+                "{unknown}"
+            );
         }
         crate::session::config::profile_config::save_profile_config("other", &Default::default())
             .unwrap();
@@ -1041,6 +1065,7 @@ mod tests {
                 None,
                 ("default", path),
                 (profile, repo.path()),
+                false
             ));
         }
         crate::session::config::update_config(|config| {

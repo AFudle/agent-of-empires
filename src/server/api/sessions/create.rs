@@ -456,6 +456,7 @@ pub(super) async fn resolve_canonical_fork_seed(
             source.agent_name.as_deref(),
             (&source.source_profile, source.repo_config_path()),
             (&profile, fork_config_path(source, &body.path)),
+            source.is_sandboxed(),
         ) {
             return Err(api_error(
                 StatusCode::CONFLICT,
@@ -569,12 +570,15 @@ pub(super) fn structured_fork_agent_name(
     if acp_agent_key(tool, agent_name.as_deref()) != parent_key {
         return Err(FORK_AGENT_MISMATCH);
     }
+    // With a host row among them the fork runs on the host.
+    let sandboxed = parents.iter().all(|row| row.is_sandboxed());
     if !parents.iter().all(|row| {
         crate::session::fork::structured_fork_profile_compatible(
             &row.tool,
             row.agent_name.as_deref(),
             (&row.source_profile, row.repo_config_path()),
             (profile, fork_config_path(row, path)),
+            sandboxed,
         )
     }) {
         return Err(FORK_PROFILE_MISMATCH);
