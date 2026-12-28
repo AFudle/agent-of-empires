@@ -1581,7 +1581,18 @@ If the session's `host_hooks.before_start` hook fails while that launch is admit
 
 `/start`, `/ensure`, `/restart`, `/recreate-container` and `/acp/spawn` refuse a launch that needs the login the same way (`409` `sandbox_login_required`, or `502` `before_start_hook_failed`), without `queued_id`. A restart or recreate is refused before the running agent is stopped or its container is discarded. With Apple Container, which cannot run the login helper, they answer `409` `{"error": "sandbox_login_unsupported", "message"}` instead, and nothing is held. Any other launch (a prompt that revives the session, the reconciler, a terminal send) reports the same message as a launch error, such as the session's startup error, whose `cause` is `{"kind": "sandbox_login_unsupported"}`.
 
-The same endpoints answer `409` `{"error": "sandbox_refused", "message"}` when AoE keeps the session's sandbox container instead of replacing it, because the container may hold the only copy of the conversation, or when the sandbox could not be set up. `message` says what to do next; see [Apple containers created by an older AoE](guides/sandbox.md#apple-containers-created-by-an-older-aoe).
+AoE refuses a request that needs a new sandbox container when the current one may hold the only copy of the conversation; see [Apple containers created by an older AoE](guides/sandbox.md#apple-containers-created-by-an-older-aoe). `message` says what to do next. The answer depends on the endpoint:
+
+| Request | Answer |
+| --- | --- |
+| The endpoints above, `/send` when it revives the session, `/container-terminal` and its WebSocket, `/acp/restart`, `/acp/switch-agent`, `/acp/switch-provider` | `409` `sandbox_refused`, also when the sandbox could not be set up |
+| `/restart` with a `tool` and `require_account_carry` | `409` `account_swap_unavailable` |
+| `/acp/disable` (switch to Terminal view) | `409` `sandbox_start_failed` |
+| `PATCH /api/sessions/{id}` and `PATCH /api/sessions/{id}/worktree-name`, when the edit moves the worktree or repairs its recorded path | `409` `worktree_edit_failed` |
+| `POST /api/sessions/{id}/projects` | `400` `attach_failed`, or `400` `attach_project_refused` with `expected_profile`, where only a local client gets the reason |
+| Moving a session to the trash | Succeeds and leaves the worktree in place; `outcome.relocation` has the `reason` |
+
+A structured-view prompt, a switch to structured view and the reconciler report the message as the session's startup error.
 
 While [`sandbox.required`](guides/sandbox.md#requiring-a-sandbox) is on, creating a session without a sandbox answers `409` `{"error": "sandbox_required", "message"}`, and so do the endpoints above, the view, agent and provider switches when they would launch an existing host session, a project attachment or session edit that would restart one, and a structured-view prompt, `POST /queue` message or scheduled-prompt change other than `cancel` for one whose agent isn't running or can't be reached. The message is not kept. A `config.toml` that cannot be read refuses those messages with `409` `sandbox_config_unreadable` instead, since it may hold the setting. Nothing is stopped or changed, unless the setting is turned on while the request is running. `POST /api/sessions` treats an omitted `sandbox` as `false`, so it needs `"sandbox": true`.
 

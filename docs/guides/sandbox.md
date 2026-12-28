@@ -134,6 +134,11 @@ To keep the conversation, copy it out first. This needs Apple Container 1.0.0 or
 
 If you do not need the conversation, choose **More > Recreate container** without the copy.
 
+Two cases need other steps, and AoE's message gives them:
+
+- A session in the trash has no **Recreate container**. Restore it and start it first. AoE then shows the steps above.
+- `aoe migrate`, and an edit of a session whose worktree was moved outside AoE, ask you to remove the container by hand. After the copy, run `container delete --force <container>` instead of step 4, then try again. If the worktree was moved, move it back to its old folder before step 2, because the container can't start without it.
+
 ### Git config and hooks
 
 Git runs a repo's hooks and config-defined commands (`core.sshCommand`, `credential.helper`, `core.fsmonitor`) on whichever machine invokes it. AoE and your own terminal run git on the host against the same repo the sandbox mounts, so a writable `.git/config` or `.git/hooks` would let code in the container execute on the host. AoE therefore mounts both read-only, over the writable repo mount, for the session's repo, including the main repo of a worktree. Apple Container cannot mount read-only, so it gets no overlays: the repo's `.git` stays writable from the container, and AoE never runs repo hooks on the host on any runtime, `git worktree add` included. Your own terminal still runs hooks the sandbox wrote, so on Apple Container treat the repo's `.git` as untrusted after a session.
