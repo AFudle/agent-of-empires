@@ -194,7 +194,7 @@ For reply-enabled integrations, the provider report's `reply_keys` must contain 
 
 ### Pane rules
 
-Below `api_version` 75 a rule is a `status` and exactly one of `contains` or `regex`, as one string. From 75:
+Below `api_version` 75 a rule is a `status` and exactly one of `contains` or `regex`, as one string. A build of `main` made before the newer syntax also reports API 75, so it skips a whole plugin that uses it: update that build, or keep the older plugin release. From 75:
 
 ```toml
 [agent_integrations.detection.input_box]
