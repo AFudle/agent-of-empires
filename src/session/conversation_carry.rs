@@ -849,6 +849,7 @@ fn fork_store(instance: &Instance) -> Option<(&'static AgentDef<'static>, PathBu
 pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
     const NOT_MOVED: &str = "This fork wasn't created, because the source session's sandbox hasn't moved to its own folder yet. Stop the other sandboxed sessions of this agent, run `aoe migrate`, then fork again.";
     const UNCHECKED: &str = "This fork wasn't created, because AoE couldn't check the source session's sandbox. The Daemon's log says why.";
+    const ONLY_COPY: &str = "This fork wasn't created, because the source session's conversation is saved only inside its sandbox container, where a fork can't read it. Start the source session if it is stopped, follow the steps in its warning about the sandbox container, then fork again.";
     let profile = source.effective_profile();
     let agent_name = source.agent_name.as_deref();
     let path = source.repo_config_path();
@@ -872,6 +873,16 @@ pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
     if crate::migrations::v033_isolate_sandbox_content::structured_reset_pending(source, agent.name)
     {
         return Err("This fork wasn't created, because the source session's conversation is waiting to be reset. Start the source session once, then fork it again.");
+    }
+    let sandbox = source.sandbox_info.as_ref().ok_or(UNCHECKED)?;
+    let container = crate::containers::DockerContainer::new(&source.id, "", sandbox.runtime());
+    match crate::session::unmounted_store::find(&container) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err(ONLY_COPY),
+        Err(error) => {
+            tracing::warn!(target: "session.store", session = %source.id, error = %format_args!("{error:#}"), "could not check whether the fork source's store is mounted");
+            return Err(UNCHECKED);
+        }
     }
     Ok(store)
 }
@@ -985,7 +996,11 @@ fn read_through_helper(
     pattern: &str,
     session_id: &str,
 ) -> Result<(PathBuf, File, u64)> {
-    let runtime = crate::containers::get_container_runtime();
+    let sandbox = child
+        .sandbox_info
+        .as_ref()
+        .context("the fork has no sandbox")?;
+    let runtime = sandbox.runtime();
     let runtime_name = runtime.display_name();
     anyhow::ensure!(
         crate::session::sandbox_login::helper::supports_runtime(runtime.kind),
@@ -995,11 +1010,7 @@ fn read_through_helper(
         !store.as_os_str().as_bytes().contains(&b':'),
         ForkCopyRefusal::ColonInPath
     );
-    let image = &child
-        .sandbox_info
-        .as_ref()
-        .context("the fork has no sandbox")?
-        .image;
+    let image = &sandbox.image;
     anyhow::ensure!(!image.starts_with('-'), "invalid sandbox image {image:?}");
     let relabel = resolve_config_or_warn(&child.effective_profile())
         .sandbox

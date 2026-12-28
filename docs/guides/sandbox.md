@@ -117,6 +117,8 @@ Apple containers that an older AoE created for Claude run without the store: the
 
 AoE never removes such a container on its own. Whatever needs a new container is refused instead, with the steps below: switching the session to another agent, provider or account, moving its worktree (a rename, or the move to the trash), attaching a repo, a change of the shared credential mount, and the store migration of an older AoE. When the old container can no longer be used for the launch, AoE stops it but keeps it, so no agent goes on in it with the old mounts and credentials. AoE can't check a stopped container, so it also refuses for one that would mount its store on an Apple Container version without the bug. Two actions still delete the container and the conversation in it, because you ask for that: **Recreate container** and deleting the session. A session in the trash counts as deleted when its retention time ends.
 
+A Structured view fork of such a session is refused too, because the fork can't read the conversation inside the container.
+
 To keep the conversation, copy it out first. This needs Apple Container 1.0.0 or newer:
 
 1. Wait until the agent is idle.

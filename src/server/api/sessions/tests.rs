@@ -5179,6 +5179,27 @@ fn fork_source(id: &str, acp: &str, sandboxed: bool) -> Instance {
     row
 }
 
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn a_fork_is_refused_while_only_the_source_container_has_the_conversation() {
+    let home = crate::session::test_support::isolate_app_dir();
+    let _adapter = crate::session::test_support::stub_claude_adapter_on_agent_path();
+    let runtime = crate::session::test_support::FakeAppleContainer::new(home.path());
+    let row = fork_source("boxed", "11111111-1111-4111-8111-111111111111", true);
+    for (running, mounted) in [(true, false), (false, false), (true, true)] {
+        runtime.create_old(&row.id, running, mounted, &[]);
+        let store = crate::session::conversation_carry::fork_source_store(&row);
+        match store {
+            Ok(_) => assert!(mounted, "running: {running}"),
+            Err(reason) => assert!(
+                !mounted && reason.contains("only inside its sandbox container"),
+                "running: {running}, mounted: {mounted}: {reason}"
+            ),
+        }
+    }
+}
+
 fn with_pending_reset(row: Instance) -> Instance {
     let pending = serde_json::json!({"pending": true, "generation": null});
     let mut value = serde_json::to_value(&row).unwrap();
