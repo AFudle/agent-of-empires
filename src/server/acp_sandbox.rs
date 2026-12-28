@@ -642,6 +642,27 @@ mod tests {
     }
 
     #[cfg(unix)]
+    async fn refused_construction(
+        store: Arc<NativeSessionStore>,
+        mut instance: Instance,
+    ) -> String {
+        tokio::task::spawn_blocking(move || {
+            instance
+                .ensure_container_with_hook_in(
+                    &*store,
+                    &tokio_util::sync::CancellationToken::new(),
+                    None,
+                    Instance::mint_before_start_env,
+                )
+                .err()
+                .map(|error| format!("{error:#}"))
+        })
+        .await
+        .unwrap()
+        .expect("the start is refused")
+    }
+
+    #[cfg(unix)]
     fn seed_running_resource(root: &std::path::Path, id: &str, name: &str) {
         let resource = root.join("resources").join(id);
         std::fs::create_dir(&resource).unwrap();
@@ -692,23 +713,7 @@ mod tests {
 
         // A container whose fallback could not be recorded would be reused without a warning.
         let failing = crate::server::test_support::fail_session_writes_for_test("default");
-        let refused = tokio::task::spawn_blocking({
-            let (store, mut instance) = (store.clone(), instance.clone());
-            move || {
-                instance
-                    .ensure_container_with_hook_in(
-                        &*store,
-                        &tokio_util::sync::CancellationToken::new(),
-                        None,
-                        Instance::mint_before_start_env,
-                    )
-                    .err()
-                    .map(|error| format!("{error:#}"))
-            }
-        })
-        .await
-        .unwrap()
-        .expect("the start is refused");
+        let refused = refused_construction(store.clone(), instance.clone()).await;
         assert!(refused.contains("could not record"), "{refused}");
         assert_eq!(
             std::fs::read_dir(runtime.path().join("resources"))
@@ -731,8 +736,17 @@ mod tests {
 
         std::fs::write(runtime.path().join("layers-built"), "").unwrap();
         std::fs::remove_dir_all(runtime.path().join("resources/built-original")).unwrap();
-        construct_for_test(store.clone(), instance).await;
+        let (instance, _container, _) = construct_for_test(store.clone(), instance).await;
         assert_eq!(stored(), None);
+
+        // The same refusal keeps the container that was about to be replaced.
+        std::fs::remove_file(runtime.path().join("layers-built")).unwrap();
+        let old = runtime.path().join("resources/built-original");
+        std::fs::write(old.join("agent"), "other").unwrap();
+        let _failing = crate::server::test_support::fail_session_writes_for_test("default");
+        let refused = refused_construction(store, instance).await;
+        assert!(refused.contains("could not record"), "{refused}");
+        assert!(old.exists(), "the old container was removed");
     }
 
     #[cfg(unix)]
