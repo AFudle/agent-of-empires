@@ -1979,7 +1979,7 @@ Edit an AoE-managed skill
 
 Copy an external skill into AoE's managed store
 
-**Usage:** `aoe skill adopt [OPTIONS] --location <PATH> <SOURCE> <DIRECTORY>`
+**Usage:** `aoe skill adopt [OPTIONS] <SOURCE> <DIRECTORY>`
 
 ###### **Arguments:**
 
@@ -1988,7 +1988,7 @@ Copy an external skill into AoE's managed store
 
 ###### **Options:**
 
-* `--location <PATH>` — The folder `aoe skill view --source SOURCE` read the skill from. The skill is not copied when the source is another folder by now
+* `--location <PATH>` — The folder `aoe skill view --source SOURCE` read the skill from. When given, the skill is not copied if the source is another folder by now
 * `--as <DESTINATION>` — Destination directory name in AoE's managed store
 
 
