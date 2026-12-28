@@ -232,7 +232,25 @@ fn try_stop_undeclared() -> Result<bool> {
     }
     // Asked twice: an update that ends while the config and the plugins are read can make an active
     // plugin look unapproved.
-    for name in undeclared(&prefix, &undeclared(&prefix, &running)?)? {
+    let stale = undeclared(&prefix, &running)
+        .and_then(|names| undeclared(&prefix, &names))
+        .or_else(|error| {
+            // An unreadable config must not keep the views of a withdrawn plugin.
+            let registry = super::registry();
+            let gone = registry.withdrawn().iter();
+            let gone: Vec<String> = gone.map(|p| plugin_prefix(&prefix, p.id())).collect();
+            let of_gone = |name: &str| {
+                name.rsplit_once('_')
+                    .is_some_and(|(plugin, _)| gone.iter().any(|id| id == plugin))
+            };
+            let names: Vec<&str> = running.iter().copied().filter(|n| of_gone(n)).collect();
+            if names.is_empty() {
+                Err(error)
+            } else {
+                Ok(names)
+            }
+        })?;
+    for name in stale {
         match stop(name) {
             Ok(()) => {
                 tracing::info!(target: "plugin.host", session = name, "stopped plugin terminal view")
@@ -545,5 +563,20 @@ mod tests {
         gate.release();
         cleanup.join().unwrap();
         assert_eq!(probe_pane(updated.name()), PaneProbe::Alive);
+
+        // A withdrawal that arrives while the config cannot be read ends only its own view.
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let index = home.path().join("featured.toml");
+        let entry = format!("[plugins.\"{ID}\"]\nsource = \"gh:acme/board\"\nversions = {{}}\n");
+        std::fs::write(&index, &entry).unwrap();
+        let _featured = EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
+        crate::plugin::reload_registry();
+        std::fs::write(&index, entry + "revoked = [\"1.0.0\"]\n").unwrap();
+        let config = crate::session::get_app_dir().unwrap().join("config.toml");
+        std::fs::write(config, "not toml").unwrap();
+        assert!(crate::plugin::withdraw_from_registry().is_some());
+        stop_undeclared();
+        assert_eq!(probe_pane(updated.name()), PaneProbe::Missing);
+        assert_eq!(probe_pane(updating.name()), PaneProbe::Alive);
     }
 }
