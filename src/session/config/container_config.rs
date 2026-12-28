@@ -3407,7 +3407,7 @@ fn stage_declared_sandbox(
 /// Drops the staged declared trust files before a container is created, so one that
 /// [`blank_staged_file`] cannot clear, or one an earlier file name left where the new
 /// path needs a directory or a file, never blocks it. The caller guarantees no earlier
-/// container is running; a stopped one binds the paths afresh when it starts.
+/// container is left to mount them.
 pub(crate) fn discard_staged_declared_trust(
     tool: &str,
     command: Option<&str>,
@@ -4311,7 +4311,6 @@ pub(crate) fn build_container_config(
         identity_publisher_installed,
         shared_credential_mounts,
         agent_tool: agent_identity(agent_selection.tool, config_tool),
-        agent_provider: sandbox_info.provider.clone(),
         workspace_root_identity: None,
         run_policy: RunPolicy {
             privileged: sandbox_config.privileged,

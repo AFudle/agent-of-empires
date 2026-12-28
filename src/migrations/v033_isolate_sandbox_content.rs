@@ -2582,9 +2582,15 @@ fn ensure_fresh_content_with(
         }
         if !roots_ready(app, instance, tool, &planned)? {
             let transition = crate::session::acquire_storage_flock(app, layout::LOCK)?;
-            if !pending_receipt(app, instance, tool)? && has_unproven_root(app, instance, &planned)?
-            {
-                bail!(super::SandboxMigrationError::Deferred);
+            if !pending_receipt(app, instance, tool)? {
+                for root in &planned {
+                    if owned_root(app, instance, &root.path)?.is_none()
+                        && (identity(&root.path)?.is_some()
+                            || certificate_path(app, instance, &root.path)?.exists())
+                    {
+                        bail!(super::SandboxMigrationError::Deferred);
+                    }
+                }
             }
             ensure_private_recovery(app, instance, &migration_targets(app, &planned)?, exposure)?;
             let row = serde_json::json!({"id":instance,"tool":tool});
@@ -2651,28 +2657,6 @@ pub(crate) fn instance_ready(instance: &crate::session::Instance) -> Result<bool
         &instance.tool,
         &instance_roots(instance)?,
     )
-}
-
-/// Whether [`admit_fresh_instance`] can prepare the stores, with nothing to move first.
-pub(crate) fn admits_fresh(instance: &crate::session::Instance) -> Result<bool> {
-    if instance.sandbox_store_generation < container_config::CURRENT_SANDBOX_STORE_GENERATION {
-        return Ok(false);
-    }
-    let app = crate::session::get_app_dir()?;
-    Ok(!pending_receipt(&app, &instance.id, &instance.tool)?
-        && !has_unproven_root(&app, &instance.id, &instance_roots(instance)?)?)
-}
-
-fn has_unproven_root(app: &Path, instance: &str, roots: &[ContentRoot]) -> Result<bool> {
-    for root in roots {
-        if owned_root(app, instance, &root.path)?.is_none()
-            && (identity(&root.path)?.is_some()
-                || certificate_path(app, instance, &root.path)?.exists())
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 pub(crate) fn admit_fresh_instance(

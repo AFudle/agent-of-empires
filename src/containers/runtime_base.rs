@@ -228,8 +228,6 @@ pub(crate) struct RuntimeBase {
     /// Apple Container's `run` has no Docker-style `--network` modes.
     pub supports_network_mode: bool,
     pub supports_labels: bool,
-    /// Apple Container has no `rename`.
-    pub supports_rename: bool,
     /// `info --format` template plus the marker in its output that means a rootless daemon; `None` where `run` has no `--cgroup-parent`.
     pub cgroup_probe: Option<(&'static str, &'static str)>,
     pub supported_run_flags: &'static [RunFlag],
@@ -267,7 +265,6 @@ impl RuntimeBase {
         supports_selinux_relabel: true,
         supports_network_mode: true,
         supports_labels: true,
-        supports_rename: true,
         cgroup_probe: Some(("{{.CgroupDriver}} {{.SecurityOptions}}", "name=rootless")),
         supported_run_flags: ALL_RUN_FLAGS,
         init_takes_value: true,
@@ -300,7 +297,6 @@ impl RuntimeBase {
         supports_selinux_relabel: false,
         supports_network_mode: false,
         supports_labels: true,
-        supports_rename: false,
         cgroup_probe: None,
         supported_run_flags: &[RunFlag::CapAdd, RunFlag::CapDrop],
         init_takes_value: false,
@@ -325,7 +321,6 @@ impl RuntimeBase {
         supports_selinux_relabel: true,
         supports_network_mode: true,
         supports_labels: true,
-        supports_rename: true,
         cgroup_probe: Some((
             "{{.Host.CgroupManager}} {{.Host.Security.Rootless}}",
             "true",
@@ -658,8 +653,7 @@ impl RuntimeBase {
         };
         if self.supports_labels {
             use crate::containers::container_interface::{
-                AGENT_PROVIDER_LABEL, AGENT_TOOL_LABEL, NO_AGENT_PROVIDER,
-                SHARED_CREDENTIAL_MOUNTS_LABEL, WORKSPACE_ROOT_LABEL,
+                AGENT_TOOL_LABEL, SHARED_CREDENTIAL_MOUNTS_LABEL, WORKSPACE_ROOT_LABEL,
             };
             push(
                 "--label",
@@ -687,14 +681,6 @@ impl RuntimeBase {
                     format!("{AGENT_TOOL_LABEL}={}", config.agent_tool),
                 );
             }
-            let provider = config.agent_provider.as_deref();
-            push(
-                "--label",
-                format!(
-                    "{AGENT_PROVIDER_LABEL}={}",
-                    provider.unwrap_or(NO_AGENT_PROVIDER)
-                ),
-            );
             if let Some(root) = config.workspace_root_identity {
                 push(
                     "--label",
@@ -1086,17 +1072,6 @@ impl RuntimeBase {
             return Err(DockerError::RemoveFailed(sanitize_stderr(&stderr)));
         }
 
-        Ok(())
-    }
-
-    pub(super) fn rename(&self, container: &str, name: &str) -> Result<()> {
-        let mut cmd = self.command();
-        cmd.args(["rename", container, name]);
-        let output = self.probe_output(&mut cmd)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(DockerError::RenameFailed(sanitize_stderr(&stderr)));
-        }
         Ok(())
     }
 
@@ -2014,7 +1989,7 @@ mod tests {
             labels.retain(|label| *label != cgroup_label);
             assert_eq!(labels[0], "com.agent-of-empires.sandbox-store-generation=2");
             assert!(labels[1].starts_with("com.agent-of-empires.mount-fingerprint="));
-            assert_eq!(labels[2..], ["com.agent-of-empires.agent-provider=none"]);
+            assert_eq!(labels.len(), 2);
             let shared_args = create_args(base, shared());
             let mut labels = values_of(&shared_args, "--label");
             labels.retain(|label| *label != cgroup_label);
@@ -2023,7 +1998,6 @@ mod tests {
                 [
                     "com.agent-of-empires.shared-credential-mounts=/root/.claude/.credentials.json",
                     "com.agent-of-empires.agent-tool=claude",
-                    "com.agent-of-empires.agent-provider=none",
                 ]
             );
         }

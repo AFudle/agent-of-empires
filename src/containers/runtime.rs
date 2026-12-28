@@ -853,31 +853,6 @@ impl ContainerRuntime {
         )
     }
 
-    /// The provider the container was built for (`Some(None)`: no pick), or `None` when no
-    /// label says: built before it existed, or on a runtime without labels.
-    pub fn agent_provider(&self, name: &str) -> Result<Option<Option<String>>> {
-        use crate::containers::container_interface::{AGENT_PROVIDER_LABEL, NO_AGENT_PROVIDER};
-        if !self.base.supports_labels {
-            return Ok(None);
-        }
-        let label = self.inspect_container_label(name, AGENT_PROVIDER_LABEL)?;
-        Ok(label.and_then(|label| match label.as_str() {
-            NO_AGENT_PROVIDER => Some(None),
-            pick if crate::session::environment::AGENT_PROVIDERS.contains(&pick) => {
-                Some(Some(label))
-            }
-            _ => None,
-        }))
-    }
-
-    pub fn carries_agent_tool_label(&self, name: &str) -> Result<Option<bool>> {
-        self.label_matches(
-            name,
-            crate::containers::container_interface::AGENT_TOOL_LABEL,
-            |value| value.is_some(),
-        )
-    }
-
     pub fn shared_credential_mounts_match(
         &self,
         name: &str,
@@ -963,30 +938,6 @@ impl ContainerRuntime {
             },
             result => result,
         }
-    }
-
-    /// The container's ID and whether it ever ran, or `None` when there is none. A failed
-    /// `run` can leave a container that never did. Docker and Podman only.
-    pub(super) fn id_and_has_run(&self, name: &str) -> Result<Option<(String, bool)>> {
-        let mut cmd = self.base.command();
-        cmd.args([
-            "container",
-            "inspect",
-            "-f",
-            "{{.Id}} {{.State.StartedAt}}",
-            name,
-        ]);
-        let output = self.base.probe_output(&mut cmd)?;
-        if !output.status.success() {
-            self.base
-                .classify_probe_failure(&String::from_utf8_lossy(&output.stderr))?;
-            return Ok(None);
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let (id, started) = stdout.trim().split_once(' ').ok_or_else(|| {
-            DockerError::InspectFailed("container inspect returned no start time".into())
-        })?;
-        Ok(Some((id.to_string(), !started.starts_with("0001-01-01"))))
     }
 
     pub fn exec_command(
