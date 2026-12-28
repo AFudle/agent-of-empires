@@ -5183,6 +5183,7 @@ mod tests {
                 default_dir: ".example".into(),
                 export_default: false,
                 pin_per_conversation: true,
+                conversation_files: None,
             }),
             ..Default::default()
         };

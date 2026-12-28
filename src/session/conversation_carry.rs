@@ -607,7 +607,7 @@ impl ConversationCarry {
             .with_context(|| format!("opening {}", self.target_root.display()))?;
         let mut confirmed = HashSet::new();
         for session_id in &self.session_ids {
-            let (found, capped) = claude_transcripts_for(&source, claude_pattern()?, session_id)?;
+            let (found, capped) = claude_transcripts_for(&source, &claude_pattern()?, session_id)?;
             let relatives = matched(found);
             if relatives.is_empty() {
                 anyhow::ensure!(
@@ -748,7 +748,7 @@ fn relocate_known_bindings(
         // the binding carries the physical host cwd while Claude wrote
         // the transcript under the container's cwd namespace, so a
         // cwd-derived path would miss the very file the store holds.
-        let (found, _) = claude_transcripts_for(&source, claude_pattern()?, &binding.session_id)?;
+        let (found, _) = claude_transcripts_for(&source, &claude_pattern()?, &binding.session_id)?;
         let relatives = matched(found);
         anyhow::ensure!(
             !relatives.is_empty(),
@@ -1226,9 +1226,9 @@ pub fn launched_account(instance: &Instance) -> Option<&str> {
     (key == name).then_some(name)
 }
 
-fn claude_pattern() -> Result<&'static str> {
+fn claude_pattern() -> Result<String> {
     crate::session::capture::store::declared_store("claude")
-        .and_then(|store| store.conversation_files.as_deref())
+        .and_then(|store| store.conversation_files)
         .context("Claude declares no conversation file")
 }
 
