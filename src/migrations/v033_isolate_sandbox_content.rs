@@ -1474,7 +1474,8 @@ fn recovery_exposure(
                     found.retirement_only.push((id.to_owned(), message));
                 }
                 Some(message) if is_trashed(row) => found.exposed.push(format!(
-                    "{message} (it is in the trash, but its container may still run; stop the container)"
+                    "{message} (it is in the trash, but its container {} may still run; stop the container)",
+                    crate::containers::DockerContainer::generate_name(id)
                 )),
                 Some(message) => found.exposed.push(message),
                 None => {}

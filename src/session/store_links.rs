@@ -48,7 +48,10 @@ impl LinkedStore {
 
     pub fn fix(&self) -> String {
         if let Some(container) = &self.trashed_container {
-            return format!("Stop the container {container}, then try again.");
+            return format!(
+                "Make sure that the container {container} is stopped and that the container \
+                 runtime answers, then try again."
+            );
         }
         let (link, folder) = (self.link.display(), self.folder.display());
         // A real folder does not help where the sandbox can write around it.
