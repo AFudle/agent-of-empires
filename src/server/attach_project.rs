@@ -119,7 +119,7 @@ pub(crate) async fn attach_project(
                 ensure_worktree_unshared(storage.storage(), &instance.id, worktree)?;
             }
             plan.check_placement_filesystems()?;
-            crate::session::ensure_safe_relaunch(&instance, &plan.added_mounts())?;
+            crate::session::ensure_safe_relaunch(&plan.attached(&instance))?;
             let restarts =
                 crate::session::attach_project::needs_restart(&plan, instance.is_sandboxed());
             let original_identity = if restarts {

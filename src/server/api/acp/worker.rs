@@ -1447,6 +1447,10 @@ pub async fn switch_acp_agent(
         Ok(agent) => agent,
         Err(resp) => return resp,
     };
+    // Before the stop is consumed, so a refusal keeps it.
+    if let Some(refused) = crate::server::api::refuse_linked_store(&instance).await {
+        return refused;
+    }
     let instance =
         match crate::server::api::sessions::resume_structured_stop(&state, instance).await {
             Ok(instance) => instance,
@@ -1750,6 +1754,10 @@ pub async fn switch_acp_provider(
             "the session is mid-turn; switch providers once it finishes",
         );
     }
+    // Before the stop is consumed, so a refusal keeps it.
+    if let Some(refused) = crate::server::api::refuse_linked_store(&instance).await {
+        return refused;
+    }
     let instance =
         match crate::server::api::sessions::resume_structured_stop(&state, instance).await {
             Ok(instance) => instance,
@@ -1761,9 +1769,6 @@ pub async fn switch_acp_provider(
     };
     // `sandbox.required` may have turned on while this waited: keep the running worker.
     if let Some(refused) = crate::server::api::refuse_host_launch(instance.is_sandboxed()) {
-        return refused;
-    }
-    if let Some(refused) = crate::server::api::refuse_linked_store(&instance).await {
         return refused;
     }
     if let Err(e) = state
@@ -3149,6 +3154,8 @@ mod tests {
         let mut instance =
             crate::session::Instance::new("linked", project.path().to_str().unwrap());
         instance.view = crate::session::View::Structured;
+        // A refusal does not consume the user's stop either.
+        instance.status = crate::session::Status::Stopped;
         instance.agent_name = Some("claude".into());
         instance.source_profile = "default".into();
         instance.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
@@ -3172,11 +3179,21 @@ mod tests {
             .await
             .into_response();
 
-        for response in [restart, switch] {
+        let agent = serde_json::from_value(serde_json::json!({ "target": "codex" })).unwrap();
+        let agent = switch_acp_agent(State(state.clone()), Path(id.clone()), Ok(Json(agent)))
+            .await
+            .into_response();
+
+        for response in [restart, switch, agent] {
             assert_eq!(response.status(), StatusCode::CONFLICT);
             let code = &response.headers()[crate::daemon::ERROR_CODE_HEADER];
             assert_eq!(code, "sandbox_store_linked");
         }
+        let stored = crate::session::Storage::open_unwatched("default").unwrap();
+        assert_eq!(
+            stored.load().unwrap()[0].status,
+            crate::session::Status::Stopped
+        );
         let worker = state.acp_supervisor.worker_state(&id).await;
         assert_eq!(worker, crate::daemon::AcpWorkerState::Running);
         state.acp_supervisor.test_flush_worker_commands(&id).await;

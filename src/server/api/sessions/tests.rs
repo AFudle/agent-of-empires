@@ -6550,6 +6550,28 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
     }
 }
 
+/// The user fixes the link and sends the same create again.
+#[tokio::test]
+async fn a_linked_store_refusal_is_not_replayed() {
+    let linked = crate::session::SandboxStoreLinked(crate::session::LinkedStore {
+        link: "/home/u/.claude".into(),
+        target: "/home/u/dotfiles/claude".into(),
+        link_in_folder: false,
+        session: None,
+        folder: "/home/u/dotfiles".into(),
+    });
+    let registry = crate::server::create_progress::CreateProgressRegistry::default();
+    for (key, error, replayed) in [
+        ("linked", linked.into(), false),
+        ("other", anyhow::anyhow!("boom"), true),
+    ] {
+        let create = async { Err::<(), _>(error) };
+        let progress = Default::default();
+        let _ = create::run_create_task(create, &registry, &progress, Some(key), "ref").await;
+        assert_eq!(registry.recent_failure(key).is_some(), replayed, "{key}");
+    }
+}
+
 #[test]
 
 fn resolve_diff_base_prefers_override_then_worktree_then_config_then_auto() {
@@ -6727,7 +6749,7 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
         // that leaves the cwd in place must not interrupt it. The quiesce runs
         // before the git edit, so the assertion holds even though the edit then
         // fails on a fixture with no real worktree to move.
-        let _app_dir = crate::session::test_support::isolate_app_dir();
+        let app_dir = crate::session::test_support::isolate_app_dir();
 
         struct Case {
             id: &'static str,
@@ -6735,6 +6757,8 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
             new_title: &'static str,
             // Whether the new title's slug relocates the worktree directory.
             moves_cwd: bool,
+            // Whether the sandbox store leads to where the worktree goes.
+            linked: bool,
         }
         // The cwd-stable row's slug ("my-session") equals the existing leaf, so
         // the edit is a no-op move; the cwd-moving row's slug differs, forcing
@@ -6745,12 +6769,21 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
                 leaf: "my-session",
                 new_title: "My Session!",
                 moves_cwd: false,
+                linked: false,
             },
             Case {
                 id: "quiesce-cwd-moving",
                 leaf: "old-leaf",
                 new_title: "A Brand New Name",
                 moves_cwd: true,
+                linked: false,
+            },
+            Case {
+                id: "quiesce-linked-store",
+                leaf: "old-leaf",
+                new_title: "A Brand New Name",
+                moves_cwd: true,
+                linked: true,
             },
         ];
 
@@ -6767,6 +6800,11 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
             // misses and quiesce closes.
             inst.status = Status::Idle;
             inst.view = crate::session::View::Structured;
+            if case.linked {
+                inst.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+                let target = paths.path().join("a-brand-new-name");
+                std::os::unix::fs::symlink(target, app_dir.path().join(".claude")).unwrap();
+            }
             inst.worktree_info = Some(worktree(
                 case.leaf,
                 paths
@@ -6798,7 +6836,7 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
 
             assert_eq!(
                 state.acp_supervisor.is_running(case.id).await,
-                !case.moves_cwd,
+                !case.moves_cwd || case.linked,
                 "{}: worker should be {} for moves_cwd={}",
                 case.id,
                 if case.moves_cwd {

@@ -49,7 +49,10 @@ impl LinkedStore {
         if self.link_in_folder {
             let session = match self.session {
                 Some(_) => "Move that Session to the trash",
-                None => "Start a Session on another folder",
+                None => {
+                    "Move this Session to the trash if it is in your list and start one on another \
+                     folder"
+                }
             };
             return format!(
                 "{session}, or take {folder} out of extra_volumes if it is there, then try again."
@@ -216,14 +219,6 @@ pub(crate) fn ensure_safe_instance_stores(
     instance: &Instance,
     config: &super::config::Config,
 ) -> Result<()> {
-    ensure_safe_stores_with(instance, config, &[])
-}
-
-fn ensure_safe_stores_with(
-    instance: &Instance,
-    config: &super::config::Config,
-    added: &[&Path],
-) -> Result<()> {
     if !instance.is_sandboxed() {
         return Ok(());
     }
@@ -233,27 +228,22 @@ fn ensure_safe_stores_with(
         &config.session,
         &instance.id,
         || {
-            let mut mounts = planned_mounts(
+            planned_mounts(
                 &instance.project_path,
                 instance.workspace_info.as_ref(),
                 &config.sandbox.extra_volumes,
-            )?;
-            mounts.extend(added.iter().map(|folder| VolumeMount {
-                host_path: folder.to_string_lossy().into_owned(),
-                container_path: String::new(),
-                read_only: false,
-            }));
-            Ok(mounts)
+            )
         },
     )
 }
 
-/// [`ensure_safe_instance_stores`] with the settings on disk, for a caller about to stop
-/// something it means to launch again. `added` are folders the next launch mounts as well.
-pub fn ensure_safe_relaunch(instance: &Instance, added: &[&Path]) -> Result<()> {
+/// Refuses with [`SandboxStoreLinked`] when a launch of `instance`, with the settings on disk,
+/// would. For a caller about to stop something it means to launch again: `instance` is the
+/// session as that launch sees it.
+pub fn ensure_safe_relaunch(instance: &Instance) -> Result<()> {
     if !instance.is_sandboxed() {
         return Ok(());
     }
     let config = super::config::profile_config::resolve_config(&instance.effective_profile())?;
-    ensure_safe_stores_with(instance, &config, added)
+    ensure_safe_instance_stores(instance, &config)
 }

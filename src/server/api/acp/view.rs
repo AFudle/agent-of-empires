@@ -245,7 +245,7 @@ async fn commit_structured_view(
         current.ensure_startable()?;
         // Again under the lock, before the terminal stops: the setting may have turned on since.
         crate::session::config::enforce_sandbox(current.is_sandboxed())?;
-        crate::session::ensure_safe_relaunch(&current, &[])?;
+        crate::session::ensure_safe_relaunch(&current)?;
         anyhow::ensure!(
             current.lifecycle_generation == inst_for_transition.lifecycle_generation
                 && current.view == inst_for_transition.view

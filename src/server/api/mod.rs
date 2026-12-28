@@ -334,7 +334,7 @@ pub(crate) fn sandbox_store_linked_response(
 pub(crate) async fn refuse_linked_store(instance: &crate::session::Instance) -> Option<Response> {
     let row = instance.clone();
     let checked =
-        tokio::task::spawn_blocking(move || crate::session::ensure_safe_relaunch(&row, &[])).await;
+        tokio::task::spawn_blocking(move || crate::session::ensure_safe_relaunch(&row)).await;
     match checked {
         Ok(Ok(())) => None,
         Ok(Err(error)) if error.is::<crate::session::SandboxStoreLinked>() => {

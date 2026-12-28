@@ -964,7 +964,7 @@ async fn edit_session(
     };
     // Never call the supervisor while a storage/publication lock is held.
     if moves_workspace || after.source_profile != before.source_profile {
-        quiesce_structured_worker(state, id, &before).await?;
+        quiesce_structured_worker(state, id, &after).await?;
     }
     #[cfg(test)]
     if recovered.is_some() {
@@ -1362,7 +1362,8 @@ fn session_edit_error(
 /// session/load. Callers hold `instance_lock` across shutdown, move and persist.
 /// Waits for retirement to settle, since `shutdown` also succeeds for a worker
 /// that is already stopping. Refuses the move (409) if a live worker is not
-/// proven stopped within the deadline, or a host session's restart `sandbox.required` refuses.
+/// proven stopped within the deadline, or if the restart of `row`, the session after the move,
+/// would be refused.
 async fn quiesce_structured_worker(
     state: &Arc<AppState>,
     id: &str,
