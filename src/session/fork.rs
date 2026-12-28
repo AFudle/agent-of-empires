@@ -423,7 +423,7 @@ pub fn structured_fork_profile_compatible(
         && (builtin_row || (same_launch && to.0 .0 == row && comparable))
 }
 
-const STORE_UNKNOWN_FORK: &str = "AoE can't fork this session, because a before_session hook or a relative settings folder decides its Claude folder when the agent starts. Start a new session instead.";
+const STORE_UNKNOWN_FORK: &str = "AoE can't fork this session, because a before_session hook or a relative settings folder may change its Claude folder when the agent starts. Start a new session instead.";
 
 /// The Claude folder and `HOME` that `config` sets for a launch of `tool` under `name`, and
 /// whether they leave the store unknown until the agent starts.
