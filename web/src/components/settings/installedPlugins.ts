@@ -36,9 +36,14 @@ export function saveUpdateCheck(check: UpdateCheck): void {
   safeSetItem(LAST_CHECK_KEY, JSON.stringify(check));
 }
 
-/** The check's result for this plugin, unless its source or installed revision changed since the check ran. */
+/** The check's result for this plugin, unless its source, installed revision or featured pins changed since. */
 export function updateFor(plugin: PluginView, update: CheckedUpdate | undefined): CheckedUpdate | undefined {
-  return update && update.installed === plugin.revision && update.source === plugin.source ? update : undefined;
+  return update &&
+    update.installed === plugin.revision &&
+    update.source === plugin.source &&
+    update.featured_revision === plugin.featured_revision
+    ? update
+    : undefined;
 }
 
 /** What replaces a withdrawn plugin, when its page has no button for it; null otherwise. */

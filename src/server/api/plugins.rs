@@ -108,6 +108,8 @@ struct ListedPlugin {
     view: plugin::view::PluginView,
     /// The installed revision, which retires an update check made before a reinstall.
     revision: Option<String>,
+    /// Retires an update check made before the plugin's pins or withdrawals changed.
+    featured_revision: Option<String>,
 }
 
 /// `GET /api/plugins`: every loaded or withdrawn plugin plus load errors.
@@ -115,17 +117,22 @@ pub async fn list_plugins(State(state): State<std::sync::Arc<AppState>>) -> Resp
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    let lock = match tokio::task::spawn_blocking(plugin::lockfile::Lockfile::load).await {
-        Ok(Ok(lock)) => lock,
-        // The list still works without it; an update check reports the error.
-        _ => Default::default(),
-    };
+    // The list still works without them; an update check reports the error.
+    let (lock, featured) = tokio::task::spawn_blocking(|| {
+        (
+            plugin::lockfile::Lockfile::load().unwrap_or_default(),
+            plugin::featured::FeaturedIndex::load().unwrap_or_default(),
+        )
+    })
+    .await
+    .unwrap_or_default();
     let registry = plugin::registry();
     let plugins: Vec<_> = registry
         .listed()
         .into_iter()
         .map(|view| ListedPlugin {
             revision: lock.get(&view.id).map(|l| l.revision().to_string()),
+            featured_revision: featured.revision(&view.id),
             view,
         })
         .collect();

@@ -31,6 +31,8 @@ const api = vi.hoisted(() => ({
 const reportInfo = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/api", () => api);
 vi.mock("../../../lib/toastBus", () => ({ reportInfo }));
+const registryRevision = vi.hoisted(() => ({ current: 0 }));
+vi.mock("../../../lib/pluginUiContext", () => ({ usePluginUiRegistryRevision: () => registryRevision.current }));
 
 import { PluginsSettings } from "../PluginsSettings";
 import { usePluginList } from "../pluginFlows";
@@ -436,6 +438,17 @@ describe("updates", () => {
     await screen.findByTestId("plugin-example.plugin");
     expect(screen.queryByTestId("plugin-update-example.plugin")).toBeNull();
     expect(screen.getByTestId("plugins-yours").textContent).not.toContain("update available");
+  });
+
+  it("an offered release that is withdrawn later goes away, though the installed revision stays", async () => {
+    outdated({ featured_revision: "pins1" });
+    const view = renderWith([{ ...EXAMPLE, featured_revision: "pins1" }]);
+    await click("plugins-check-updates");
+    await screen.findByTestId("plugin-update-example.plugin");
+    api.fetchPlugins.mockResolvedValue(list([{ ...EXAMPLE, featured_revision: "pins2" }]));
+    registryRevision.current += 1;
+    view.rerender(<Host initial={null} />);
+    await waitFor(() => expect(screen.queryByTestId("plugin-update-example.plugin")).toBeNull());
   });
 
   it("a withdrawn plugin without a replacement says so, not that the check failed", async () => {

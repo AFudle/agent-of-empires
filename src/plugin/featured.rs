@@ -176,6 +176,16 @@ impl FeaturedIndex {
         self.get(id).is_some_and(|e| e.revoked.contains(version))
     }
 
+    /// Changes with the pins and withdrawals of `id`; `None` when it is not featured. An update
+    /// check made under another one may offer a withdrawn release.
+    pub fn revision(&self, id: &str) -> Option<String> {
+        let entry = self.get(id)?;
+        let policy = format!("{:?}{:?}", entry.versions, entry.revoked);
+        Some(aoe_plugin_api::PluginManifest::hash_bytes(
+            policy.as_bytes(),
+        ))
+    }
+
     pub fn withdrawn(&self, id: &str, version: &str, source: Option<&str>) -> Option<Withdrawn> {
         let entry = self.get(id).filter(|e| e.revoked.contains(version))?;
         // An update takes a new release only for a repository installed without a ref.

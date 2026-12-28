@@ -18,6 +18,8 @@ pub struct UpdateStatus {
     pub needs_update: bool,
     /// Set when the installed version was withdrawn, also when looking for its replacement failed.
     pub withdrawn: Option<Withdrawn>,
+    /// [`FeaturedIndex::revision`] when the check started.
+    pub featured_revision: Option<String>,
     pub error: Option<String>,
 }
 
@@ -66,7 +68,13 @@ pub(super) async fn check_installed() -> Vec<UpdateStatus> {
     let lock = Lockfile::load();
     let mut out = Vec::with_capacity(targets.len());
     for target in targets {
-        out.push(check_one(&target, lock.as_ref()).await);
+        let featured_revision = FeaturedIndex::load()
+            .ok()
+            .and_then(|index| index.revision(&target.id));
+        out.push(UpdateStatus {
+            featured_revision,
+            ..check_one(&target, lock.as_ref()).await
+        });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
@@ -102,6 +110,7 @@ async fn check_one(target: &Target, lock: Result<&Lockfile, &anyhow::Error>) -> 
             available: None,
             needs_update: false,
             withdrawn,
+            featured_revision: None,
             error: None,
         };
     }
@@ -133,6 +142,7 @@ async fn check_one(target: &Target, lock: Result<&Lockfile, &anyhow::Error>) -> 
             needs_update: available.is_some(),
             available,
             withdrawn,
+            featured_revision: None,
             error: None,
         },
         Err(msg) => UpdateStatus {
@@ -151,6 +161,7 @@ fn failure(target: &Target, msg: String) -> UpdateStatus {
         available: None,
         needs_update: false,
         withdrawn: None,
+        featured_revision: None,
         error: Some(crate::logging::redact(&msg)),
     }
 }

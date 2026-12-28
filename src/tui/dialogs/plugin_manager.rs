@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use super::{centered_rect, DialogResult};
 use crate::plugin::changelog::{ChangelogEntry, UpdateChangelog};
 use crate::plugin::discover::{DiscoveryBadge, DiscoveryResult};
-use crate::plugin::featured::Withdrawn;
+use crate::plugin::featured::{FeaturedIndex, Withdrawn};
 use crate::plugin::install::{
     capability_note, InstallConsent, LiveRestart, LiveToggle, ReapproveConsent, UpdateConsent,
     UpdatePreview,
@@ -548,6 +548,14 @@ impl PluginManagerDialog {
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
         }
+        // A result stands only for the installed release and the pins it was made with.
+        let installed = Lockfile::load().unwrap_or_default();
+        let featured = FeaturedIndex::load().unwrap_or_default();
+        let checked = &self.checked;
+        self.updates.retain(|id, update| {
+            installed.get(id) == checked.get(id)
+                && featured.revision(id) == update.featured_revision
+        });
     }
 
     /// Shows a registry that something else reloaded, such as a new featured list.
@@ -557,10 +565,6 @@ impl PluginManagerDialog {
         }
         let selected = self.rows.get(self.selected).map(|row| row.id.clone());
         self.show_registry();
-        let installed = Lockfile::load().unwrap_or_default();
-        let checked = &self.checked;
-        self.updates
-            .retain(|id, _| installed.get(id) == checked.get(id));
         // The settings screen rebuilds its fields and puts its unsaved toggles back.
         self.mutated = true;
         if let Some(at) = self
@@ -2518,12 +2522,20 @@ mod mouse_tests {
     use crate::tui::dialogs::test_render::{draw, find};
 
     /// A branch install reports commits, not its manifest version, and still keeps its result
-    /// until the installed release changes.
+    /// until the installed release or the plugin's featured pins change.
     #[test]
     #[serial_test::serial]
     fn a_registry_reload_keeps_the_update_result_of_an_unchanged_plugin() {
         let _reload = crate::plugin::ReloadRegistryOnDrop;
-        let _home = crate::session::test_support::isolate_app_dir();
+        let home = crate::session::test_support::isolate_app_dir();
+        let index = home.path().join("featured.toml");
+        let list = |policy: &str| {
+            let entry = format!("[plugins.\"acme.widget\"]\nsource = \"gh:acme/widget\"\n{policy}");
+            std::fs::write(&index, entry).unwrap();
+        };
+        list("versions = { \"1.1.0\" = \"sha256:a\" }");
+        let _featured =
+            crate::session::test_support::EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
         let mut locked: crate::plugin::lockfile::LockedPlugin = toml::from_str(
             "source = \"gh:acme/widget@main\"\nresolved_commit = \"aaaaaaaaaaaa\"\nversion = \"1.0.0\"\nmanifest_hash = \"\"\ntrust = \"\"",
         )
@@ -2540,14 +2552,29 @@ mod mouse_tests {
             available: Some("bbbbbbbb".into()),
             needs_update: true,
             withdrawn: None,
+            featured_revision: FeaturedIndex::load().unwrap().revision("acme.widget"),
             error: None,
         };
-        dialog.updates.insert(status.id.clone(), status);
+        dialog.updates.insert(status.id.clone(), status.clone());
 
         crate::plugin::reload_registry();
         assert!(dialog.tick());
         assert!(dialog.updates.contains_key("acme.widget"));
 
+        list("versions = {}\nrevoked = [\"1.1.0\"]");
+        crate::plugin::reload_registry();
+        assert!(dialog.tick());
+        assert!(
+            dialog.updates.is_empty(),
+            "the offered release is withdrawn"
+        );
+
+        let featured_revision = FeaturedIndex::load().unwrap().revision("acme.widget");
+        let status = UpdateStatus {
+            featured_revision,
+            ..status
+        };
+        dialog.updates.insert(status.id.clone(), status);
         locked.resolved_commit = Some("bbbbbbbbbbbb".into());
         lock.upsert("acme.widget", locked);
         lock.save().unwrap();

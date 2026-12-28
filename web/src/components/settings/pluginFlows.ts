@@ -16,6 +16,7 @@ import {
   type PluginUpdateConsent,
   type PluginView,
 } from "../../lib/api";
+import { usePluginUiRegistryRevision } from "../../lib/pluginUiContext";
 import { reportInfo } from "../../lib/toastBus";
 import { loadUpdateCheck, saveUpdateCheck, startUpdateCheck } from "./installedPlugins";
 
@@ -34,10 +35,12 @@ interface UpdateReview {
   fingerprint: string;
 }
 
-/** The installed plugins; `data` is null until they load. Read once at mount, and again each time `shown` turns true. */
+/** The installed plugins; `data` is null until they load. Read once at mount, and while `shown` again each time it turns
+ *  true or the Daemon reloads its plugins, as a new featured list makes it do. */
 export function usePluginList(shown = true) {
   const [data, setData] = useState<PluginListResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const registryRevision = usePluginUiRegistryRevision();
   const asked = useRef(false);
   // Moved on by each read and each write, so an answer older than either is dropped.
   const latest = useRef(0);
@@ -59,7 +62,7 @@ export function usePluginList(shown = true) {
       void reload();
     }, 0);
     return () => clearTimeout(timer);
-  }, [reload, shown]);
+  }, [reload, shown, registryRevision]);
 
   const commit = useCallback((next: PluginListResponse) => {
     latest.current += 1;
