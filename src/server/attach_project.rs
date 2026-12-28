@@ -856,7 +856,8 @@ mod tests {
             };
             store.record("parent-row", 1, &assigned).unwrap();
             for (seq, c) in (2..).zip(&parent_children) {
-                store.record("parent-row", seq, &child(c, "root")).unwrap();
+                let c = child(c, "parent-conversation");
+                store.record("parent-row", seq, &c).unwrap();
             }
 
             store.test_set_deletes_failing(true);
