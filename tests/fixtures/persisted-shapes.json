@@ -1,5 +1,5 @@
 {
-  "current_version": 89,
+  "current_version": 90,
   "types": {
     "AppStateConfig": {
       "archived_section_collapsed": "boolean",
@@ -331,6 +331,7 @@
         "tie_workdir_to_name": "boolean",
         "trash_retention_minutes": "number",
         "unread_indicator": "boolean",
+        "unused_sessions": "string",
         "yolo_mode_default": "boolean"
       },
       "skills": {
@@ -1969,6 +1970,7 @@
         "launch_id": "string",
         "plugin": "string"
       },
+      "unused_reset_at": "string",
       "unwritten_pin": {
         "launch_id": "string",
         "session_id": "string"
