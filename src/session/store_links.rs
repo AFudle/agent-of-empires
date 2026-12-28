@@ -52,7 +52,7 @@ impl LinkedStore {
         if let Some(container) = &self.trashed_container {
             return format!(
                 "Make sure that the container {container} is stopped in the runtime it was \
-                 created with and that this runtime answers, then try again."
+                 created with, and that this runtime and the current one answer, then try again."
             );
         }
         let (link, folder) = (self.link.display(), self.folder.display());
@@ -149,14 +149,49 @@ pub(crate) fn host_mount(mut mount: VolumeMount) -> Option<VolumeMount> {
     Some(mount)
 }
 
-/// Whether `path` is `folder` or below it. Compares folder identity too, because a filesystem
-/// that ignores case gives one folder many spellings.
-fn is_within(path: &Path, folder: &Path) -> bool {
+fn identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    let identity = |path: &Path| std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
-    path.starts_with(folder)
-        || identity(folder)
-            .is_some_and(|folder| path.ancestors().any(|dir| identity(dir) == Some(folder)))
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// Whether `path` is `folder` or below it. Compares the identity of folders that exist and, on a
+/// filesystem that ignores case, the names of those that do not, because both have many spellings.
+fn is_within(path: &Path, folder: &Path) -> bool {
+    if path.starts_with(folder) {
+        return true;
+    }
+    let Some((base, base_id)) = folder
+        .ancestors()
+        .find_map(|dir| Some((dir, identity(dir)?)))
+    else {
+        return false;
+    };
+    let missing = folder.strip_prefix(base).unwrap_or(folder);
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    path.ancestors()
+        .filter(|dir| identity(dir) == Some(base_id))
+        .filter_map(|dir| path.strip_prefix(dir).ok())
+        .any(|rest| {
+            rest.starts_with(missing)
+                || (lower(rest).starts_with(lower(missing)) && ignores_case(base))
+        })
+}
+
+/// Whether the filesystem finds `dir`, or the nearest folder above it with a letter in its name,
+/// under the other case.
+fn ignores_case(dir: &Path) -> bool {
+    dir.ancestors()
+        .find_map(|dir| {
+            let name = dir.file_name()?.to_str()?;
+            let upper = name.to_ascii_uppercase();
+            let other = if upper == name {
+                name.to_ascii_lowercase()
+            } else {
+                upper
+            };
+            (other != name).then(|| identity(&dir.with_file_name(other)) == identity(dir))
+        })
+        .unwrap_or(false)
 }
 
 /// Refuses a symlink on the way to `paths` that is in, or leads to, a folder mounted writable in
@@ -178,7 +213,11 @@ pub(crate) fn ensure_safe_links(
     mounts.extend(sandbox_mounts(&super::get_app_dir()?)?);
     let read_only_holds = crate::containers::get_container_runtime().supports_read_only_volumes();
     for (owner, mount) in mounts {
-        if mount.read_only && read_only_holds {
+        // The container keeps the runtime it was created on; the next launch uses the current one.
+        if mount.read_only
+            && read_only_holds
+            && owner.as_ref().is_none_or(|owner| owner.read_only_holds)
+        {
             continue;
         }
         let source = PathBuf::from(mount.host_path);
@@ -261,4 +300,58 @@ pub fn ensure_safe_relaunch(instance: &Instance) -> Result<()> {
     }
     let config = super::config::profile_config::resolve_config(&instance.effective_profile())?;
     ensure_safe_instance_stores(instance, &config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::ContainerRuntimeName as Runtime;
+
+    /// The runtime setting can change after a container was created, and Apple Container mounts a
+    /// read-only volume writable.
+    #[test]
+    #[serial_test::serial]
+    fn a_store_link_into_a_read_only_mount_depends_on_the_runtime_of_the_container() {
+        let app = crate::session::test_support::isolate_app_dir();
+        let shared = tempfile::tempdir().unwrap();
+        let entry = format!("{}:/shared:ro", shared.path().display());
+        crate::session::update_config(|config| config.sandbox.extra_volumes = vec![entry]).unwrap();
+        let link = app.path().join(".claude");
+        std::os::unix::fs::symlink(shared.path().join("claude"), &link).unwrap();
+        for (runtime, refused) in [
+            (None, false),
+            (Some(Runtime::Docker), false),
+            (Some(Runtime::AppleContainer), true),
+        ] {
+            let mut row = Instance::new("other", "/nonexistent/other");
+            row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+            row.sandbox_pin = runtime.map(|kind| {
+                let (mut pin, _) =
+                    crate::session::test_support::fake_sandbox_pin(shared.path(), "c1", 0, "");
+                pin.runtime.kind = kind;
+                pin
+            });
+            let sessions = crate::session::get_app_dir().unwrap().join("sessions.json");
+            std::fs::write(sessions, serde_json::to_vec(&[row]).unwrap()).unwrap();
+            let checked = ensure_safe_links(&[link.join("sandbox-v2")], || Ok(Vec::new()));
+            assert_eq!(checked.is_err(), refused, "{runtime:?}: {checked:?}");
+        }
+    }
+
+    #[test]
+    fn a_missing_folder_has_each_spelling_its_filesystem_accepts() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("probe")).unwrap();
+        let ignores_case = root.path().join("PROBE").exists();
+        let folder = root.path().join("probe/store");
+        assert!(is_within(&root.path().join("probe/store/claude"), &folder));
+        for other in ["probe/STORE/claude", "PROBE/store/claude"] {
+            assert_eq!(
+                is_within(&root.path().join(other), &folder),
+                ignores_case,
+                "{other}"
+            );
+        }
+        assert!(!is_within(&root.path().join("probe/stores"), &folder));
+    }
 }

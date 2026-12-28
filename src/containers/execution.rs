@@ -152,6 +152,10 @@ impl RuntimeExecutionSnapshot {
         }
     }
 
+    pub(crate) fn supports_read_only_volumes(&self) -> bool {
+        self.runtime().supports_read_only_volumes()
+    }
+
     pub(crate) fn container_runs(&self, id: &str) -> anyhow::Result<bool> {
         let mut at = self.clone();
         // The folder this was captured in can be gone, and then no command starts there.

@@ -1289,11 +1289,8 @@ fn is_trashed(row: &Value) -> bool {
 /// A runtime that cannot answer counts as running.
 pub(crate) fn trashed_container_runs(row: &Value) -> bool {
     use crate::containers::{DockerContainer, Probe};
-    if let Some(pin) = row.get("sandbox_pin").filter(|pin| !pin.is_null()) {
-        let runs = serde_json::from_value::<crate::session::SandboxPin>(pin.clone())
-            .map_err(anyhow::Error::from)
-            .and_then(|pin| pin.runtime.container_runs(&pin.container_id));
-        match runs {
+    if let Some(pin) = recorded_pin(row) {
+        match pin.and_then(|pin| pin.runtime.container_runs(&pin.container_id)) {
             Ok(false) => {}
             Ok(true) => return true,
             Err(error) => {
@@ -1311,6 +1308,12 @@ pub(crate) fn trashed_container_runs(row: &Value) -> bool {
         && !matches!(container.probe_running(), Probe::NotRunning)
 }
 
+/// The runtime and container `row` was last launched on, or `None` when it has no record.
+fn recorded_pin(row: &Value) -> Option<Result<crate::session::SandboxPin>> {
+    let pin = row.get("sandbox_pin").filter(|pin| !pin.is_null())?;
+    Some(serde_json::from_value(pin.clone()).map_err(Into::into))
+}
+
 fn row_id(row: &Value) -> &str {
     row.get("id").and_then(Value::as_str).unwrap_or_default()
 }
@@ -1322,6 +1325,8 @@ pub(crate) struct MountOwner {
     pub name: String,
     /// The row of a trashed session, whose mounts count only while its container runs.
     pub trashed: Option<Value>,
+    /// Whether the runtime of its container keeps a read-only mount read-only.
+    pub read_only_holds: bool,
 }
 
 impl MountOwner {
@@ -1422,9 +1427,19 @@ pub(crate) fn sandbox_mounts(
                         read_only: false,
                     }),
             );
+            if config.sandbox.mount_ssh {
+                planned.push(crate::containers::VolumeMount {
+                    host_path: home.join(".ssh").to_string_lossy().into_owned(),
+                    container_path: String::new(),
+                    read_only: true,
+                });
+            }
             let owner = MountOwner {
                 name: format!("\"{title}\"{place}"),
                 trashed: is_trashed(row).then(|| row.clone()),
+                read_only_holds: recorded_pin(row).is_none_or(|pin| {
+                    pin.is_ok_and(|pin| pin.runtime.supports_read_only_volumes())
+                }),
             };
             mounts.extend(
                 planned
