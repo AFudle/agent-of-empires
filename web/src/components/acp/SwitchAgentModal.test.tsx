@@ -217,9 +217,14 @@ describe("SwitchAgentModal (rate_limit)", () => {
   it("trusts the Daemon over aliases for what a live worker runs", async () => {
     mockFetchAgents.mockResolvedValue([
       { name: "zeta-acp", aliases: ["zeta"], current: false, display_name: "Zeta", description: "", command: "z" },
+      { name: "codex", current: true, display_name: "Codex", description: "", command: "c" },
     ]);
-    const { findByDisplayValue } = mount({ currentAgent: "zeta", trigger: "manual" });
+    const { findByDisplayValue, getByText, onPrefill } = mount({ currentAgent: "zeta", trigger: "manual" });
     expect(((await findByDisplayValue("zeta-acp")) as HTMLInputElement).disabled).toBe(false);
+    getByText(/Hand this session off from Codex to/);
+    fireEvent.click(getByText("Switch to Zeta"));
+    await waitFor(() => expect(onPrefill).toHaveBeenCalledOnce());
+    expect(onPrefill.mock.calls[0]?.[0]).toContain("codex");
   });
 
   it("asks for the Session's own list and offers the agent behind an eligible tool", async () => {

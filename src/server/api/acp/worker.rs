@@ -1273,10 +1273,11 @@ pub async fn list_acp_agents(
             let Some(instance) = find_instance(&state, &id).await else {
                 return session_not_found();
             };
-            if let Some(launched) = running_launch(&state, &id).await {
-                let agent = pick_agent(&state, &instance, instance.agent_name.as_deref()).await;
-                running = Some((launched, agent));
-            }
+            running = state
+                .acp_supervisor
+                .pinned(&id)
+                .await
+                .and_then(|pin| Some((pin.execution.launched?, pin.agent)));
             blocking_on_instance_session(&instance, |session| session).await
         }
         None => {
@@ -1357,11 +1358,6 @@ pub async fn get_option_catalog() -> impl IntoResponse {
         .await
         .unwrap_or_default();
     Json(catalog).into_response()
-}
-
-/// What the Session's live worker was launched as, when that was recorded.
-async fn running_launch(state: &AppState, id: &str) -> Option<Launched> {
-    state.acp_supervisor.pinned(id).await?.execution.launched
 }
 
 /// Whether a worker launched as `running` for the Session's `agent` already runs what a
@@ -1506,9 +1502,15 @@ async fn check_switch_target(
         )
             .into_response());
     }
-    let from_agent = pick_agent(state, instance, instance.agent_name.as_deref()).await;
-    // A live worker may run something other than what its stored name launches now.
-    let running = running_launch(state, &instance.id).await;
+    // A live worker may run another Agent than the row names, or something other than what
+    // that name launches now.
+    let (from_agent, running) = match state.acp_supervisor.pinned(&instance.id).await {
+        Some(pin) => (pin.agent, pin.execution.launched),
+        None => {
+            let next = pick_agent(state, instance, instance.agent_name.as_deref()).await;
+            (next, None)
+        }
+    };
     let registry = state.acp_supervisor.registry_snapshot().await;
     let (probe, name) = (instance.clone(), target.to_string());
     let (launches, cannot_start) =
@@ -2171,6 +2173,50 @@ mod tests {
             let zeta = entries.find(|e| e["name"] == "zeta-acp").unwrap();
             let found = zeta["aliases"].as_array().map_or(0, Vec::len);
             assert_eq!(found, aliases, "{zeta}");
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_live_worker_on_another_agent_than_the_row_is_what_runs() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        crate::session::config::update_config(|config| {
+            for name in ["alpha", "beta"] {
+                let command = format!("/nonexistent/{name}-acp");
+                config.session.agent_acp_cmd.insert(name.into(), command);
+            }
+        })
+        .unwrap();
+        let mut row = crate::session::Instance::new("alpha", "/tmp/aoe-alpha");
+        row.agent_name = Some("alpha".into());
+        row.view = crate::session::View::Structured;
+        row.source_profile = "default".into();
+        let id = row.id.clone();
+        crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+        let state = crate::server::test_support::build_test_app_state(vec![row]);
+        state.acp_supervisor.test_insert_worker(&id).await;
+        let execution = crate::acp::agent_profiles::Execution {
+            launched: Some(Launched::OwnCommand),
+            ..Default::default()
+        };
+        state.acp_supervisor.test_pin(&id, "beta", execution).await;
+
+        let workers = Default::default();
+        let listed = crate::server::api::sessions::project_sessions(&state, &workers).await;
+        assert_eq!(listed[0].acp_agent_display_name.as_deref(), Some("beta"));
+        for (target, refusal) in [("alpha", "was not found"), ("beta", "already using beta")] {
+            let request = SwitchAgentRequest {
+                target: target.into(),
+                model: None,
+                reason: None,
+            };
+            let response =
+                switch_acp_agent(State(state.clone()), Path(id.clone()), Ok(Json(request)))
+                    .await
+                    .into_response();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX);
+            let body = String::from_utf8(body.await.unwrap().to_vec()).unwrap();
+            assert!(body.contains(refusal), "{target}: {body}");
         }
     }
 

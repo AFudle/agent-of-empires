@@ -223,6 +223,9 @@ pub(crate) async fn project_sessions(
         if inst.is_structured() {
             use crate::acp::supervisor::SessionAgent;
             resp.acp_agent_display_name = resp.acp_agent.as_deref().map(|name| {
+                // A live worker may run another Agent than the row names.
+                let pin = pinned_executions.get(&inst.id);
+                let name = pin.map_or(name, |pin| pin.agent.as_str());
                 // No config renames a built-in row, so the poll skips the resolve.
                 if let Some(row) = acp_registry.builtin_row(name) {
                     return row.display_name.clone();
@@ -231,9 +234,7 @@ pub(crate) async fn project_sessions(
                     &inst.source_profile,
                     &inst.repo_config_path().to_string_lossy(),
                 );
-                let launched = pinned_executions
-                    .get(&inst.id)
-                    .and_then(|pin| pin.execution.launched.as_ref());
+                let launched = pin.and_then(|pin| pin.execution.launched.as_ref());
                 acp_registry
                     .running_display_name(name, cfg, launched)
                     .to_string()

@@ -139,6 +139,8 @@ export function SwitchAgentModal({
   if (!open) return null;
 
   const currentEntry = currentEntryFor(agents, currentAgent);
+  // The Session row can name another Agent than its live worker runs.
+  const running = currentEntry && currentEntry !== entryFor(agents, currentAgent) ? currentEntry.name : currentAgent;
   const nameOf = (id: string) => ownName(id) ?? entryFor(agents, id)?.display_name ?? agentName(id);
   // Aliases share a name, so their ids tell the choices apart. A declared name can spell a
   // suffixed label, so repeat until none is shared; each label takes its id once.
@@ -182,7 +184,7 @@ export function SwitchAgentModal({
       const recap = primer?.primer?.trim() ?? "";
       const unprocessed = primer?.unprocessed_prompt?.trim() ?? "";
       const prefill = buildHandoffPrefill({
-        from: currentAgent ?? "previous agent",
+        from: running ?? "previous agent",
         to: selected,
         recap,
         unprocessed,
@@ -202,7 +204,7 @@ export function SwitchAgentModal({
     }
   };
 
-  const currentName = currentAgent ? nameOf(currentAgent) : agentName(currentAgent);
+  const currentName = running ? nameOf(running) : agentName(running);
   const title = rateLimited ? "Continue in another Agent" : "Switch agent?";
   const hasAlternatives = agents.some((a) => a !== currentEntry);
 
@@ -239,9 +241,9 @@ export function SwitchAgentModal({
           </>
         ) : (
           <>
-            Hand this session off from {currentAgent ? currentName : "the current agent"} to a different installed
-            Agent, keeping the transcript. We will pre-fill the composer with a recap of the recent turns for you to
-            review before sending.
+            Hand this session off from {running ? currentName : "the current agent"} to a different installed Agent,
+            keeping the transcript. We will pre-fill the composer with a recap of the recent turns for you to review
+            before sending.
           </>
         )}
       </p>
