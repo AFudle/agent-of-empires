@@ -11,7 +11,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::mutation_guard::ElevatedMutationGuard;
-use super::{api_error, AppState};
+use super::{api_error, api_error_with_code_header, AppState};
+use crate::daemon::ApiErrorCode;
 use crate::session::skills_model::{self, SkillError, SkillProvenance, SkillRoot};
 
 fn skill_error(error: SkillError) -> Response {
@@ -23,7 +24,9 @@ fn skill_error(error: SkillError) -> Response {
             api_error(StatusCode::NOT_FOUND, "skill_not_found", message)
         }
         SkillError::Collision(message) => api_error(StatusCode::CONFLICT, "skill_exists", message),
-        SkillError::Moved(message) => api_error(StatusCode::CONFLICT, "skill_root_moved", message),
+        SkillError::Moved(message) => {
+            api_error_with_code_header(ApiErrorCode::SkillRootMoved, message)
+        }
         SkillError::Unanswered(message) => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "skill_root_unavailable",

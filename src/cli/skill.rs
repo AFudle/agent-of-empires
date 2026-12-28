@@ -405,16 +405,10 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
         .iter()
         .find(|root| !args.replace.is_empty() && !locations.contains_key(*root))
     {
-        let only: String = args
-            .replace
-            .iter()
-            .map(|skill| format!(" --only {}", shell_words::quote(skill)))
-            .collect();
         bail!(
             "Nothing was replaced: --replace needs the folder you checked for {root}. Run \
-             `{} sync --root {root}{only}`, look at the skill it reports, then run the \
-             command it prints.",
-            skill_command(named)
+             `{}`, look at the skill it reports, then run the command it prints.",
+            conflict_command(named, &[*root], &args.replace)
         );
     }
     let body = serde_json::json!({
@@ -426,8 +420,25 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
     });
     let reply = super::daemon_client()
         .await?
-        .mutate(Method::POST, "/api/skills/sync", Some(body))
-        .await?;
+        .mutate_coded(Method::POST, "/api/skills/sync", Some(body))
+        .await
+        .map_err(|error| {
+            let moved = matches!(
+                error,
+                CodedError::Api {
+                    code: Some(ApiErrorCode::SkillRootMoved),
+                    ..
+                }
+            );
+            let error = error.into_http();
+            if !moved || args.replace.is_empty() {
+                return anyhow::Error::from(error);
+            }
+            anyhow::anyhow!(
+                "{error} To see the conflict again, run: {}",
+                conflict_command(named, &roots, &args.replace)
+            )
+        })?;
     let outcomes: Vec<skills_model::SyncOutcome> =
         serde_json::from_value(reply["outcomes"].clone())?;
 
@@ -469,6 +480,18 @@ fn skill_command(named: Option<&str>) -> String {
         Some(profile) => format!("aoe -p {} skill", shell_words::quote(profile)),
         None => "aoe skill".to_string(),
     }
+}
+
+/// The sync that reports a conflict on `skills` in `roots` again, and replaces nothing.
+fn conflict_command(named: Option<&str>, roots: &[&str], skills: &[String]) -> String {
+    let mut command = format!("{} sync", skill_command(named));
+    for root in roots {
+        command += &format!(" --root {}", shell_words::quote(root));
+    }
+    for skill in skills {
+        command += &format!(" --only {}", shell_words::quote(skill));
+    }
+    command
 }
 
 fn replace_hint(named: Option<&str>, outcome: &skills_model::SyncOutcome) -> String {
@@ -542,6 +565,15 @@ mod tests {
             "run: aoe -p work skill sync --root 'claude-user=/my store/skills' --only review \
              --replace review"
         ));
+    }
+
+    #[test]
+    fn the_command_that_shows_a_conflict_again_does_not_replace() {
+        let shown = conflict_command(Some("work"), &["claude-user"], &["my skill".into()]);
+        assert_eq!(
+            shown,
+            "aoe -p work skill sync --root claude-user --only 'my skill'"
+        );
     }
 
     #[test]

@@ -190,6 +190,7 @@ pub enum ApiErrorCode {
     McpServerNotFound,
     McpServerExists,
     McpChoiceNotRecorded,
+    SkillRootMoved,
     McpServerUnsupported,
     McpServerNotOwned,
     McpServerNoLoginNeeded,
@@ -357,6 +358,7 @@ impl ApiErrorCode {
             Self::McpServerNotFound => "mcp_server_not_found",
             Self::McpServerExists => "mcp_server_exists",
             Self::McpChoiceNotRecorded => "mcp_choice_not_recorded",
+            Self::SkillRootMoved => "skill_root_moved",
             Self::McpServerUnsupported => "mcp_server_unsupported",
             Self::McpServerNotOwned => "mcp_server_not_owned",
             Self::McpServerNoLoginNeeded => "mcp_server_no_login_needed",
@@ -455,6 +457,7 @@ impl ApiErrorCode {
             | Self::AttachBranchExists
             | Self::AttachResumeBound
             | Self::QueueRemovalWithdrawn
+            | Self::SkillRootMoved
             | Self::WorktreeRestoreFailed => StatusCode::CONFLICT,
             Self::PluginTerminalFailed => StatusCode::INTERNAL_SERVER_ERROR,
             Self::PendingTargetGone => StatusCode::NOT_FOUND,
@@ -708,6 +711,7 @@ impl ApiErrorCode {
             b"mcp_server_not_found" => Self::McpServerNotFound,
             b"mcp_server_exists" => Self::McpServerExists,
             b"mcp_choice_not_recorded" => Self::McpChoiceNotRecorded,
+            b"skill_root_moved" => Self::SkillRootMoved,
             b"mcp_server_unsupported" => Self::McpServerUnsupported,
             b"mcp_server_not_owned" => Self::McpServerNotOwned,
             b"mcp_server_no_login_needed" => Self::McpServerNoLoginNeeded,
@@ -1271,6 +1275,7 @@ mod tests {
             McpServerNotFound,
             McpServerExists,
             McpChoiceNotRecorded,
+            SkillRootMoved,
             McpProjectRequired,
             McpLoginInvalid,
             McpLoginNotFound,
