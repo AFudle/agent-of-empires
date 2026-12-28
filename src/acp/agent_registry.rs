@@ -1114,7 +1114,7 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn a_reapproved_proxy_makes_another_row() {
-        use crate::plugin::run_files::{approve_installed, reapprove_consent};
+        use crate::plugin::install::{approve_installed, reapprove_consent};
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let _home = crate::session::test_support::isolate_app_dir();
         let dir = plugin_dir(&crate::plugin::plugins_dir().unwrap(), "acme.zeta");
