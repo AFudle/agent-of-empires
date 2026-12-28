@@ -548,7 +548,11 @@ impl PluginManagerDialog {
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
         }
-        // A result stands only for the installed release and the pins it was made with.
+        self.drop_stale_updates();
+    }
+
+    /// A result stands only for the installed release and the pins it was made with.
+    fn drop_stale_updates(&mut self) {
         let installed = Lockfile::load().unwrap_or_default();
         let featured = FeaturedIndex::load().unwrap_or_default();
         let checked = &self.checked;
@@ -1270,6 +1274,8 @@ impl PluginManagerDialog {
                         .iter()
                         .any(|s| s.withdrawn.is_some() && !s.needs_update);
                     self.updates = statuses.into_iter().map(|s| (s.id.clone(), s)).collect();
+                    // The featured list may have changed while the check ran.
+                    self.drop_stale_updates();
                     self.info = Some(if empty {
                         "No external plugins installed.".to_string()
                     } else if stuck && outdated == 0 && errors == 0 {
@@ -2567,6 +2573,15 @@ mod mouse_tests {
         assert!(
             dialog.updates.is_empty(),
             "the offered release is withdrawn"
+        );
+
+        let (tx, rx) = oneshot::channel();
+        tx.send(vec![status.clone()]).ok();
+        dialog.pending = Some(Pending::Updates(rx));
+        assert!(dialog.tick());
+        assert!(
+            dialog.updates.is_empty(),
+            "a check that ran meanwhile is stale"
         );
 
         let featured_revision = FeaturedIndex::load().unwrap().revision("acme.widget");
