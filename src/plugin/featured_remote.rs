@@ -104,18 +104,26 @@ pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(60);
 /// Reloads the registry when the stored list is not the one `applied` names. Any aoe process
 /// may have stored it, also before this one loaded its registry, so start with `None`.
 /// While the config cannot be read, only the withdrawals apply, and the reload stays due.
-pub async fn apply_stored(applied: &mut Option<u64>) -> Option<Arc<super::PluginRegistry>> {
+/// Returns whether a list was due. The caller then reconciles its workers, even when another
+/// reload already took the withdrawn plugin out of the registry.
+pub async fn apply_stored(applied: &mut Option<u64>) -> bool {
     let stored = cached_serial();
     if stored == *applied {
-        return None;
+        return false;
     }
-    if let Some(registry) = reload().await {
+    let reloaded = reload().await.is_some();
+    if reloaded {
         *applied = stored;
-        return Some(registry);
     }
-    tokio::task::spawn_blocking(super::withdraw_from_registry)
-        .await
-        .ok()?
+    // Here, because a read-only Daemon and a TUI have no worker host to stop the views.
+    let _ = tokio::task::spawn_blocking(move || {
+        if !reloaded {
+            super::withdraw_from_registry();
+        }
+        super::page_terminal::stop_undeclared();
+    })
+    .await;
+    true
 }
 
 pub(super) async fn reload() -> Option<Arc<super::PluginRegistry>> {
@@ -142,9 +150,7 @@ pub async fn follow_stored() {
             _ = tokio::time::sleep(FOLLOW_INTERVAL) => {}
         }
         let now = super::lockfile::Lockfile::modified();
-        if apply_stored(&mut applied).await.is_some()
-            || (now != installed && reload().await.is_some())
-        {
+        if apply_stored(&mut applied).await || (now != installed && reload().await.is_some()) {
             installed = now;
         }
     }

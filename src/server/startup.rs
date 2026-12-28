@@ -290,6 +290,10 @@ async fn follow_featured_list(
     first_sweep_done: tokio::sync::oneshot::Sender<()>,
 ) {
     use crate::plugin::{auto_update, featured_remote};
+    if host.is_none() {
+        // The host's start does this. A view can outlive the Daemon that opened it.
+        let _ = tokio::task::spawn_blocking(crate::plugin::page_terminal::stop_undeclared).await;
+    }
     let mut first_sweep_done = Some(first_sweep_done);
     let mut applied = None;
     // A sweep writes plugin storage, which a read-only Daemon leaves alone.
@@ -342,7 +346,7 @@ async fn follow_featured_list(
             sweep_due |= std::mem::take(&mut retry_due);
         }
         // Also without a readable config, so that a withdrawn plugin's worker stops.
-        if featured_remote::apply_stored(&mut applied).await.is_some() {
+        if featured_remote::apply_stored(&mut applied).await {
             if let Some(host) = &host {
                 host.reconcile().await;
             }
@@ -2090,6 +2094,25 @@ fn record_daemon_endpoint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_daemon_without_a_worker_host_stops_a_view_left_by_an_earlier_one() {
+        use crate::tmux::utils::{probe_pane, PaneProbe};
+        crate::tmux::test_helpers::require_tmux!();
+        let _home = crate::session::test_support::isolate_app_dir();
+        let view = crate::plugin::page_terminal::start_test_view("acme.gone");
+        assert_eq!(probe_pane(view.name()), PaneProbe::Alive);
+
+        let shutdown = CancellationToken::new();
+        let (done, first_pass) = tokio::sync::oneshot::channel();
+        let follower = tokio::spawn(follow_featured_list(None, true, shutdown.clone(), done));
+        first_pass.await.unwrap();
+        shutdown.cancel();
+        follower.await.unwrap();
+        assert_eq!(probe_pane(view.name()), PaneProbe::Missing);
+    }
 
     #[test]
     fn dashboard_url_brackets_ipv6_hosts() {

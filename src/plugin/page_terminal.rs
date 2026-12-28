@@ -206,7 +206,7 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
 
 /// Stop the views of pages no active plugin declares: removed, turned off, or approval withdrawn.
 /// An update keeps its running view, which may hold text not sent yet.
-pub(crate) fn stop_undeclared() {
+pub fn stop_undeclared() {
     let mut may_run = lock();
     if !*may_run {
         return;
@@ -235,10 +235,15 @@ fn try_stop_undeclared() -> Result<bool> {
     let stale = undeclared(&prefix, &running)
         .and_then(|names| undeclared(&prefix, &names))
         .or_else(|error| {
-            // An unreadable config must not keep the views of a withdrawn plugin.
-            let registry = super::registry();
-            let gone = registry.withdrawn().iter();
-            let gone: Vec<String> = gone.map(|p| plugin_prefix(&prefix, p.id())).collect();
+            // An unreadable config must not keep the views of a withdrawn plugin. Read from the
+            // lockfile, because a registry loaded without the config doesn't know its source.
+            let featured = super::featured::FeaturedIndex::load()?;
+            let gone: Vec<String> = super::lockfile::Lockfile::load()?
+                .plugins
+                .iter()
+                .filter(|(id, p)| p.trust != "dev" && featured.is_revoked(id, &p.version))
+                .map(|(id, _)| plugin_prefix(&prefix, id))
+                .collect();
             let of_gone = |name: &str| {
                 name.rsplit_once('_')
                     .is_some_and(|(plugin, _)| gone.iter().any(|id| id == plugin))
@@ -293,6 +298,16 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
                     .is_some_and(|(plugin, _)| updating.iter().any(|id| id == plugin))
         })
         .collect())
+}
+
+/// A running view of `plugin_id`'s page `board`, as an earlier Daemon would leave it.
+#[cfg(all(any(test, debug_assertions), unix))]
+pub fn start_test_view(plugin_id: &str) -> crate::tmux::test_helpers::TmuxTestSession {
+    let name = session_name(&name_prefix().unwrap(), plugin_id, "board");
+    let session = crate::tmux::test_helpers::TmuxTestSession::from_name(name);
+    start(session.name(), "exec sleep 600", None, &Config::default()).unwrap();
+    *lock() = true;
+    session
 }
 
 #[cfg(all(test, unix))]
@@ -506,11 +521,7 @@ mod tests {
         // Not being updated: the other one is a plugin of its own.
         install_as(ID, &["v"], true, false);
         install_as(&format!("{ID}.bak"), &["v"], true, true);
-        let view = |id: &str| {
-            let session = TmuxTestSession::from_name(session_name(&prefix, id, "board"));
-            start(session.name(), "exec sleep 600", None, &Config::default()).unwrap();
-            session
-        };
+        let view = start_test_view;
         let (updating, off, unapproved) = (view(updating), view(off), view(ID));
 
         let title = prefix.strip_prefix(crate::tmux::SESSION_PREFIX).unwrap();
@@ -564,18 +575,24 @@ mod tests {
         cleanup.join().unwrap();
         assert_eq!(probe_pane(updated.name()), PaneProbe::Alive);
 
-        // A withdrawal that arrives while the config cannot be read ends only its own view.
+        // A withdrawal ends only its own view while the config cannot be read, also without a
+        // worker host and when a reload already took the plugin out of the registry.
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let index = home.path().join("featured.toml");
         let entry = format!("[plugins.\"{ID}\"]\nsource = \"gh:acme/board\"\nversions = {{}}\n");
-        std::fs::write(&index, &entry).unwrap();
-        let _featured = EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
-        crate::plugin::reload_registry();
         std::fs::write(&index, entry + "revoked = [\"1.0.0\"]\n").unwrap();
-        let config = crate::session::get_app_dir().unwrap().join("config.toml");
-        std::fs::write(config, "not toml").unwrap();
-        assert!(crate::plugin::withdraw_from_registry().is_some());
-        stop_undeclared();
+        let _featured = EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
+        let lock = format!(
+            "lock_version = 2\n[plugins.\"{ID}\"]\nsource = \"gh:acme/board\"\n\
+             version = \"1.0.0\"\nmanifest_hash = \"\"\ntrust = \"featured\"\n"
+        );
+        let app_dir = crate::session::get_app_dir().unwrap();
+        std::fs::write(app_dir.join("plugins.lock"), lock).unwrap();
+        crate::plugin::reload_registry();
+        std::fs::write(app_dir.join("config.toml"), "not toml").unwrap();
+        let apply = crate::plugin::featured_remote::apply_stored;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert!(runtime.block_on(apply(&mut Some(1))));
         assert_eq!(probe_pane(updated.name()), PaneProbe::Missing);
         assert_eq!(probe_pane(updating.name()), PaneProbe::Alive);
     }

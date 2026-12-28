@@ -3995,13 +3995,17 @@ variables = []
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let home = crate::session::test_support::isolate_app_dir();
         let index = home.path().join("featured.toml");
-        let entry = "[plugins.\"acme.gone\"]\nsource = \"gh:acme/gone\"\nversions = {}\n";
-        std::fs::write(&index, entry).unwrap();
+        let withdraw = |ids: &[&str]| {
+            let entry = |id| {
+                format!("[plugins.\"{id}\"]\nsource = \"gh:{id}\"\nversions = {{}}\nrevoked = [\"1.0.0\"]\n")
+            };
+            std::fs::write(&index, ids.iter().map(entry).collect::<String>()).unwrap();
+        };
+        withdraw(&[]);
         let _featured =
             crate::session::test_support::EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
-        for id in ["acme.gone", "acme.kept"] {
-            install_sleeper(id);
-        }
+        let ids = ["acme.first", "acme.gone", "acme.kept"];
+        ids.iter().for_each(|id| install_sleeper(id));
         let host = PluginHost::new(
             &home.path().join("host"),
             "default",
@@ -4010,26 +4014,32 @@ variables = []
         )
         .unwrap();
         host.start(&crate::plugin::reload_registry()).await;
-        wait_until("both workers", || async {
-            worker_pid(&host, "acme.gone").await.is_some()
-                && worker_pid(&host, "acme.kept").await.is_some()
-        })
-        .await;
+        for id in ids {
+            wait_until("the worker", || async {
+                worker_pid(&host, id).await.is_some()
+            })
+            .await;
+        }
         let kept = worker_pid(&host, "acme.kept").await;
 
-        std::fs::write(&index, format!("{entry}revoked = [\"1.0.0\"]\n")).unwrap();
+        // An update check publishes the first withdrawal before the follower sees it.
+        withdraw(&["acme.first"]);
+        crate::plugin::reload_registry();
         let config = crate::session::get_app_dir().unwrap().join("config.toml");
         std::fs::write(config, "not toml").unwrap();
         assert!(crate::session::Config::load().is_err());
 
         let mut applied = Some(1);
         let apply = crate::plugin::featured_remote::apply_stored;
-        assert!(apply(&mut applied).await.is_some());
-        host.reconcile().await;
-        assert_eq!(worker_pid(&host, "acme.gone").await, None);
-        assert_eq!(worker_pid(&host, "acme.kept").await, kept);
-        assert_eq!(applied, Some(1), "the full reload stays due");
-        assert!(apply(&mut applied).await.is_none(), "nothing left to stop");
+        for withdrawn in [&ids[..1], &ids[..2]] {
+            withdraw(withdrawn);
+            let id = withdrawn[withdrawn.len() - 1];
+            assert!(apply(&mut applied).await, "{id}");
+            host.reconcile().await;
+            assert_eq!(worker_pid(&host, id).await, None, "{id}");
+            assert_eq!(worker_pid(&host, "acme.kept").await, kept);
+            assert_eq!(applied, Some(1), "the full reload stays due");
+        }
         host.shutdown().await;
     }
 
