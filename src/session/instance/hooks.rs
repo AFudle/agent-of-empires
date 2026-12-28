@@ -1774,6 +1774,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let _app = crate::session::test_support::isolate_app_dir_at(&tmp.path().join("app"));
         let _home_guard = crate::session::test_support::isolate_home(tmp.path());
+        let _env = EnvGuard::unset(&["CLAUDE_CONFIG_DIR"]);
         write_profile(
             "skills-home",
             "environment = [\"HOME=/profile/home\"]\n[session.agent_config_dir]\nclaude = \"~/custom\"\n",
