@@ -2662,7 +2662,8 @@ pub(crate) fn admit_fresh_instance(
         &config.session,
         &home,
         &instance.id,
-    )?;
+    )
+    .map_err(container_config::launch_refused)?;
     ensure_fresh_content(
         &app,
         &home,
