@@ -1274,6 +1274,9 @@ fn rename_in(dir: &AnchoredDir, from: &Path, to: &Path) -> std::io::Result<()> {
     )?)
 }
 
+/// The conflict that replacing cannot settle: AoE has no source left to copy.
+pub const ORPHAN_EDITED: &str = "its managed source is gone but the copy was edited; preserving it";
+
 /// Drop copies AoE deployed whose managed source is gone. A drifted copy is kept
 /// and reported: the user edited it, so deleting it would destroy their work.
 fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Vec<SyncOutcome> {
@@ -1300,9 +1303,7 @@ fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Ve
             },
             Ownership::Drifted => out.push(outcome(
                 SyncStatus::Conflict,
-                Some(
-                    "its managed source is gone but the copy was edited; preserving it".to_string(),
-                ),
+                Some(ORPHAN_EDITED.to_string()),
             )),
             // Not ours, so not an orphan. Silent: every hand-written skill in
             // the root would otherwise be reported on every sync.

@@ -415,7 +415,9 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
             );
         }
         for outcome in &outcomes {
-            if outcome.status == skills_model::SyncStatus::Conflict {
+            if outcome.status == skills_model::SyncStatus::Conflict
+                && outcome.message.as_deref() != Some(skills_model::ORPHAN_EDITED)
+            {
                 println!(
                     "To replace {0}, look at {0} in {1} first, then run: aoe skill sync --root {2} --replace {3}",
                     outcome.directory,
