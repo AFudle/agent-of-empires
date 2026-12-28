@@ -18,7 +18,7 @@ use crate::{
         SessionImportCandidate, SessionImportOutcome, SessionImportPlan, SessionImportPlanBody,
         TerminalSize,
     },
-    plugin::native_data::NativeCall,
+    plugin::native_data::{NativeCall, Question},
     server::{
         api::{api_error_with_code_header, cityhall_block, read_only_block},
         principal::Principal,
@@ -44,6 +44,8 @@ pub(in crate::server) struct ImportPlan {
     profile: BoundProfile,
     candidates: Vec<ImportableSession>,
     config_dir: PathBuf,
+    /// What the plugin was asked for the preview, `None` when aoe scanned.
+    asked: Option<Question>,
     structured: bool,
     group: String,
     launch: bool,
@@ -52,6 +54,13 @@ pub(in crate::server) struct ImportPlan {
 
 /// The call to the plugin that owns Claude, and what it listed.
 type Provided = Option<(NativeCall, ImportableList)>;
+
+fn question(provided: &Provided) -> Option<Question> {
+    provided.as_ref().map(|(call, _)| call.question())
+}
+
+const PROVIDER_CHANGED: &str =
+    "the plugin or its settings changed meanwhile; start the import again";
 
 /// `None` when aoe scans the store itself: no plugin declares the call, or the daemon is
 /// read-only and so refuses provider calls.
@@ -87,14 +96,13 @@ async fn ensure_still_provided(
     if state.read_only {
         return Ok(());
     }
-    let asked = provided.as_ref().map(|(call, _)| call.question());
     let now = tokio::task::spawn_blocking(move || {
         crate::plugin::native_data::import_sessions_call(&profile, &store).transpose()
     })
     .await??;
     anyhow::ensure!(
-        asked == now.map(|call| call.question()),
-        "the plugin or its settings changed meanwhile; start the import again"
+        question(provided) == now.map(|call| call.question()),
+        PROVIDER_CHANGED
     );
     Ok(())
 }
@@ -213,6 +221,9 @@ pub async fn apply_session_import(
             Ok(provided) => provided,
             Err(error) => return listing_failed(error),
         };
+    if question(&provided) != plan.asked {
+        return listing_failed(anyhow::anyhow!(PROVIDER_CHANGED));
+    }
     if plan.structured && provided.is_none() {
         if let Some(message) =
             structured_import_refusal(&crate::acp::AgentRegistry::with_defaults())
@@ -383,6 +394,7 @@ fn preview_import(
         .as_ref()
         .filter(|(_, listed)| listed.truncated)
         .map(|(call, _)| call.plugin_id.clone());
+    let asked = question(&provided);
     let mut discovered = inventory(&body.claude_config_dir, provided)?;
     discovered.retain(|row| !provisioned.excludes(&row.session_id, &row.cwd));
     if let Some(roots) = body.roots {
@@ -425,6 +437,7 @@ fn preview_import(
             profile,
             candidates,
             config_dir: body.claude_config_dir,
+            asked,
             structured: body.structured,
             group: body.group.unwrap_or_default(),
             launch: body.launch && !body.structured,
@@ -815,7 +828,7 @@ mod import_tests {
         std::fs::write(named.join("projects/p/on-disk.jsonl"), row.to_string()).unwrap();
         let storage = Storage::new_unwatched("default").unwrap();
         let state = crate::server::test_support::build_native_test_app_state(vec![]).await;
-        let (provider, _slot, _registry) = FakeProvider::install();
+        let (provider, _slot, registry) = FakeProvider::install();
         let mut headers = HeaderMap::new();
         headers.insert(crate::daemon::RUNTIME_EPOCH_HEADER, "test".parse().unwrap());
         let local = || Some(Extension(Principal::LocalPeer { uid: 1000 }));
@@ -846,6 +859,19 @@ mod import_tests {
         let applied = apply_session_import(State(state.clone()), headers.clone(), local(), body);
         assert_eq!(applied.await.status(), failed);
         assert!(storage.load().unwrap().is_empty());
+        // Nor does a preview the plugin made, once aoe would scan the store itself.
+        let listed = serde_json::json!({"sessions": [{"id": "on-disk", "cwd": home.path()}]});
+        provider.answer(Some(listed));
+        let preview = axum::body::to_bytes(plan().await.into_body(), 8192);
+        let preview: SessionImportPlan = serde_json::from_slice(&preview.await.unwrap()).unwrap();
+        drop(registry);
+        let body = Json(ApplyMaintenancePlanBody {
+            plan_id: preview.plan_id.unwrap(),
+        });
+        let applied = apply_session_import(State(state.clone()), headers.clone(), local(), body);
+        assert_eq!(applied.await.status(), failed);
+        assert!(storage.load().unwrap().is_empty());
+        let _registry = FakeProvider::install().2;
         // A listing made before the plugin took over does not count.
         let stale = ensure_still_provided(&state, "default".into(), named.clone(), &None);
         assert!(stale.await.is_err());
@@ -853,7 +879,7 @@ mod import_tests {
         let dir = named.canonicalize().unwrap();
         let params = provider.params.lock().unwrap();
         let asked: Vec<_> = params.iter().map(|p| &p["store"]["dir"]).collect();
-        assert_eq!(asked, [&serde_json::json!(dir); 3]);
+        assert_eq!(asked, [&serde_json::json!(dir); 4]);
     }
 
     #[test]

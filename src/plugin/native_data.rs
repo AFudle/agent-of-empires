@@ -249,7 +249,7 @@ pub struct ProviderRead {
 }
 
 /// The plugin asked, and what it was told.
-type Question = (String, Value);
+pub type Question = (String, Value);
 
 impl ProviderRead {
     pub fn new(call: &NativeCall, read: Result<NativeRead>) -> Self {
