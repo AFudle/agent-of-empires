@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import { useAgentDisplayNames } from "./agentDisplayName";
 
-/** The open Session's `acp_agent` and the Daemon's name for it, which follows that Session's own config. */
+/** The open Session's `acp_agent` and the Daemon's name for what it runs, under that Session's own config. */
 export const SessionAgentNameContext = createContext<{ agent: string | null; name?: string }>({ agent: null });
 
 /** The Daemon's name for `agent`, if it is the one the Session row names. */

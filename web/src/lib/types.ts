@@ -182,7 +182,7 @@ export interface SessionResponse {
   import_pending?: boolean;
   /** Resolved ACP registry key, used as the current agent before any `AgentSwitched`. */
   acp_agent?: string;
-  /** `acp_agent`'s name under the Session's own config. Absent from an older Daemon and some non-list responses. */
+  /** The name of what a live worker runs, else of `acp_agent`, under the Session's own config. Absent from an older Daemon and some non-list responses. */
   acp_agent_display_name?: string;
   /** Pinned LLM backend ("api" | "bedrock" | "vertex"); absent means the host decides. */
   acp_provider?: string;
