@@ -341,7 +341,8 @@ pub fn structured_fork_profile_compatible(
                 let claude = crate::session::capture::store::declared_store("claude")?;
                 Some(home.join(&claude.default_dir))
             })
-            .map(crate::session::path_identity::canonicalize_or_raw);
+            // A relative folder is read from the project the agent runs in.
+            .map(|dir| crate::session::path_identity::canonicalize_or_raw(project_path.join(dir)));
         let hooked = !config.host_hooks.before_session.is_empty();
         ((row, command, store), hooked)
     };
