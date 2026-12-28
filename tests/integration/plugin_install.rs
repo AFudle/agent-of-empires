@@ -528,10 +528,10 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     );
 
     // Withdrawing the installed version stops it from loading and offers the older pin.
+    agent_of_empires::plugin::reload_registry();
     let index = write_featured_versions(base.path(), id, source, &[("1.0.0", v1_hash.as_str())]);
     let pinned = std::fs::read_to_string(&index).unwrap();
     let revoked = pinned + "revoked = [\"1.1.0\"]\n";
-    agent_of_empires::plugin::reload_registry();
     std::fs::write(&index, &revoked).unwrap();
     let registry = load_registry();
     assert!(registry.get(id).is_none());

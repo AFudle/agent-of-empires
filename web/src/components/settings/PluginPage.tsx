@@ -126,7 +126,7 @@ export function PluginPage({
                 <button type="button" className={BUTTON_INLINE} disabled={checking} onClick={onCheckUpdate}>
                   {checking
                     ? "Checking…"
-                    : update && !update.error && !plugin.withdrawn
+                    : update && !update.error && !update.withdrawn && !plugin.withdrawn
                       ? "Up to date"
                       : "Check for updates"}
                 </button>

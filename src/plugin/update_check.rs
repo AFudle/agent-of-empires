@@ -16,7 +16,7 @@ pub struct UpdateStatus {
     pub current: String,
     pub available: Option<String>,
     pub needs_update: bool,
-    /// Set when the installed version was withdrawn. Not an error: the check did run.
+    /// Set when the installed version was withdrawn, also when looking for its replacement failed.
     pub withdrawn: Option<Withdrawn>,
     pub error: Option<String>,
 }
