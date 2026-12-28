@@ -784,12 +784,6 @@ fn package_digest(dir: &AnchoredDir) -> Result<String, SkillError> {
     hasher.update(PACKAGE_DIGEST_PREFIX);
     let mut budget = CopyBudget::default();
     for (rel, path) in &entries {
-        budget.files += 1;
-        if budget.files > COPY_LIMITS.files {
-            return Err(SkillError::InvalidInput(
-                "skill package exceeds the maximum file count".to_string(),
-            ));
-        }
         let remaining = COPY_LIMITS.total_bytes.saturating_sub(budget.bytes);
         let allowed = remaining.min(COPY_LIMITS.file_bytes);
         hasher.update(b"file\0");
@@ -870,6 +864,9 @@ fn collect_digest_entries(
                     })?
                     .replace('\\', "/");
                 out.push((key, rel));
+                if out.len() > COPY_LIMITS.files {
+                    return Err(too_many_files());
+                }
             }
             EntryKind::Special => {
                 return Err(SkillError::InvalidInput(format!(
@@ -880,6 +877,10 @@ fn collect_digest_entries(
         }
     }
     Ok(())
+}
+
+fn too_many_files() -> SkillError {
+    SkillError::InvalidInput("skill package exceeds the maximum file count".to_string())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -901,10 +902,16 @@ fn entry_kind(dir: &AnchoredDir, name: &Path) -> Result<Option<EntryKind>, Skill
     }))
 }
 
+/// The entries of one folder of a package, refused before an oversized one is read in full.
 fn entries_in(dir: &AnchoredDir) -> Result<Vec<(std::ffi::OsString, EntryKind)>, SkillError> {
+    // A deployed copy also holds the marker.
+    let limit = COPY_LIMITS.files + 1;
     let names = dir
-        .read_dir_complete(Path::new(""), usize::MAX)
+        .read_dir_complete(Path::new(""), limit + 1)
         .map_err(SkillError::Io)?;
+    if names.len() > limit {
+        return Err(too_many_files());
+    }
     let mut entries = Vec::with_capacity(names.len());
     for name in names {
         if let Some(kind) = entry_kind(dir, Path::new(&name))? {
