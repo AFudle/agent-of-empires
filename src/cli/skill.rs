@@ -435,7 +435,8 @@ fn skill_error(error: SkillError) -> anyhow::Error {
         SkillError::InvalidInput(message)
         | SkillError::NotFound(message)
         | SkillError::Collision(message)
-        | SkillError::ReadOnly(message) => anyhow::anyhow!("{message}"),
+        | SkillError::ReadOnly(message)
+        | SkillError::Moved(message) => anyhow::anyhow!("{message}"),
         SkillError::Io(error) => error,
     }
 }

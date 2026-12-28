@@ -1,5 +1,6 @@
 //! Skills management REST API.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -25,6 +26,7 @@ fn skill_error(error: SkillError) -> Response {
         SkillError::ReadOnly(message) => {
             api_error(StatusCode::FORBIDDEN, "skill_read_only", message)
         }
+        SkillError::Moved(message) => api_error(StatusCode::CONFLICT, "skill_root_moved", message),
         SkillError::Io(error) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -201,6 +203,8 @@ pub async fn delete_skill(
 #[derive(Default, Deserialize)]
 pub struct AdoptSkillBody {
     destination: Option<String>,
+    /// The source root's `location` when the user reviewed the skill.
+    location: Option<String>,
 }
 
 /// `POST /api/skills/{source}/{directory}/adopt`: copy an external skill into
@@ -219,6 +223,11 @@ pub async fn adopt_skill(
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, "invalid_skill_source", message),
     };
+    if let Some(reviewed) = &body.location {
+        if let Err(error) = skills_model::ensure_not_moved(&roots, &source, reviewed) {
+            return skill_error(error);
+        }
+    }
     let (adopted, requested) = (provenance.clone(), directory.clone());
     let result = tokio::task::spawn_blocking(move || {
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
@@ -265,6 +274,10 @@ pub struct SyncSkillsBody {
     /// report is filtered afterwards.
     #[serde(default)]
     directories: Vec<String>,
+    /// Root id to the `location` it had when the user reviewed it. The sync is refused when
+    /// one of them has moved, so `replace` cannot overwrite a skill nobody looked at.
+    #[serde(default)]
+    locations: HashMap<String, String>,
 }
 
 /// `POST /api/skills/sync`: reconcile the managed store into agent skills dirs.
@@ -288,6 +301,11 @@ pub async fn sync_skills(
                 "invalid_skill_source",
                 format!("Unknown skill root {root:?}"),
             );
+        }
+    }
+    for (root, reviewed) in &body.locations {
+        if let Err(error) = skills_model::ensure_not_moved(&known, root, reviewed) {
+            return skill_error(error);
         }
     }
     let (roots, directories) = (body.roots.clone(), body.directories.clone());
@@ -375,5 +393,59 @@ mod tests {
             let claude = skills_model::skill_root(&roots, "claude-user").unwrap();
             assert_eq!(claude.dir, store.join("skills"), "{toml}");
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_write_reviewed_at_another_location_is_refused() {
+        let guard = crate::session::test_support::isolate_app_dir();
+        crate::session::create_profile("default").unwrap();
+        crate::session::create_profile("test").unwrap();
+        let state = crate::server::test_support::build_test_app_state(Vec::new());
+        let app_dir = crate::session::get_app_dir().unwrap();
+        skills_model::create_skill(&app_dir, "review", None).unwrap();
+        let use_store = |name: &str| {
+            let store = guard.path().join(name);
+            let skill = store.join("skills/review/SKILL.md");
+            std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+            let own = format!("---\nname: review\ndescription: {name}\n---\n");
+            std::fs::write(&skill, &own).unwrap();
+            let config = format!("[session.agent_config_dir]\nclaude = {store:?}\n");
+            crate::session::config::profile_config::save_profile_config(
+                "test",
+                &toml::from_str(&config).unwrap(),
+            )
+            .unwrap();
+            (skill, own)
+        };
+        use_store("seen");
+        let roots = host_roots(&state).await.unwrap();
+        let seen = &skills_model::skill_root(&roots, "claude-user")
+            .unwrap()
+            .location;
+        let (skill, own) = use_store("moved");
+
+        let sync = serde_json::from_value(json!({
+            "roots": ["claude-user"], "replace": ["review"], "locations": { "claude-user": seen },
+        }));
+        let synced = sync_skills(
+            ElevatedMutationGuard,
+            State(state.clone()),
+            Json(sync.unwrap()),
+        )
+        .await;
+        let adopt = serde_json::from_value(json!({ "destination": "copy", "location": seen }));
+        let adopted = adopt_skill(
+            ElevatedMutationGuard,
+            State(state),
+            Path(("claude-user".into(), "review".into())),
+            Json(adopt.unwrap()),
+        )
+        .await;
+
+        assert_eq!(synced.status(), StatusCode::CONFLICT);
+        assert_eq!(adopted.status(), StatusCode::CONFLICT);
+        assert_eq!(std::fs::read_to_string(skill).unwrap(), own);
+        assert!(!app_dir.join("skills/copy").exists());
     }
 }

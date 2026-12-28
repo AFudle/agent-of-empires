@@ -30,6 +30,8 @@ pub struct SkillRoot {
     pub label: &'static str,
     /// Home-relative, or absolute for a store outside the home directory.
     pub relative_path: String,
+    /// `dir` with its symlinks resolved: which physical directory `id` names now.
+    pub location: String,
     pub consumers: Vec<&'static str>,
     pub primary_agent: &'static str,
     pub legacy: bool,
@@ -59,6 +61,7 @@ impl SkillRoot {
                 .unwrap_or(&dir)
                 .to_string_lossy()
                 .into_owned(),
+            location: String::new(),
             consumers: consumers.to_vec(),
             primary_agent,
             legacy: false,
@@ -224,6 +227,9 @@ pub fn skill_roots(
             ..compat
         }),
     }
+    for root in &mut roots {
+        root.location = real(&root.dir).to_string_lossy().into_owned();
+    }
     roots
 }
 
@@ -249,6 +255,22 @@ pub fn host_skill_roots_in(config: &super::Config) -> Result<Vec<SkillRoot>> {
 
 pub fn skill_root<'a>(roots: &'a [SkillRoot], id: &str) -> Option<&'a SkillRoot> {
     roots.iter().find(|root| root.id == id)
+}
+
+/// Refuse a write the user decided on while root `id` was at `reviewed`, if it is elsewhere now.
+pub fn ensure_not_moved(roots: &[SkillRoot], id: &str, reviewed: &str) -> Result<(), SkillError> {
+    match skill_root(roots, id) {
+        Some(root) if root.location == reviewed => Ok(()),
+        Some(root) => Err(SkillError::Moved(format!(
+            "The {} skills folder is now {}, not {reviewed}. Nothing was changed. \
+             Look at the skill in the new folder, then try again.",
+            root.label, root.location
+        ))),
+        None => Err(SkillError::Moved(format!(
+            "AoE no longer uses the skills folder {reviewed}. Nothing was changed. \
+             Load the skills list again to see the current folders."
+        ))),
+    }
 }
 
 /// The root an agent's managed skills are written to. `None` for an agent with
@@ -328,6 +350,8 @@ pub enum SkillError {
     Collision(String),
     /// The target is a host-discovered (read-only) skill; adopt it first.
     ReadOnly(String),
+    /// The root is no longer the directory the user reviewed.
+    Moved(String),
     /// A filesystem failure the caller cannot fix.
     Io(anyhow::Error),
 }
@@ -666,6 +690,9 @@ struct PropagationMarker {
 #[serde(rename_all = "camelCase")]
 pub struct SyncOutcome {
     pub root: String,
+    /// The root's [`SkillRoot::location`] this outcome is about.
+    #[serde(default)]
+    pub location: String,
     pub directory: String,
     pub status: SyncStatus,
     /// Why, for the statuses that need a reason. `None` otherwise.
@@ -918,6 +945,7 @@ fn sync_one(
 ) -> SyncOutcome {
     let outcome = |status, message: Option<String>| SyncOutcome {
         root: root_id.to_string(),
+        location: target_dir.to_string_lossy().into_owned(),
         directory: directory.to_string(),
         status,
         message,
@@ -1040,6 +1068,7 @@ fn remove_orphans(target_dir: &Path, root_id: &str, managed: &[String]) -> Vec<S
         }
         let outcome = |status, message: Option<String>| SyncOutcome {
             root: root_id.to_string(),
+            location: target_dir.to_string_lossy().into_owned(),
             directory: name.clone(),
             status,
             message,
@@ -1068,7 +1097,8 @@ fn describe(error: SkillError) -> String {
         SkillError::InvalidInput(m)
         | SkillError::NotFound(m)
         | SkillError::Collision(m)
-        | SkillError::ReadOnly(m) => m,
+        | SkillError::ReadOnly(m)
+        | SkillError::Moved(m) => m,
         SkillError::Io(e) => e.to_string(),
     }
 }
@@ -1114,11 +1144,12 @@ pub fn sync_root(
     Ok(sync_into_root(root, app_dir, options))
 }
 
-/// Markers carry the root's marker id; outcomes report its id.
+/// Markers carry the root's marker id; outcomes report its id and location.
 fn sync_into_root(root: &SkillRoot, app_dir: &Path, options: &SyncOptions) -> Vec<SyncOutcome> {
     let mut outcomes = sync_skills_into(&root.dir, app_dir, &root.marker, options);
     for outcome in &mut outcomes {
         outcome.root = root.id.to_string();
+        outcome.location.clone_from(&root.location);
     }
     outcomes
 }

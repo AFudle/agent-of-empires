@@ -71,7 +71,8 @@ fn describe_skill_error(error: SkillError) -> String {
         SkillError::InvalidInput(m)
         | SkillError::NotFound(m)
         | SkillError::Collision(m)
-        | SkillError::ReadOnly(m) => m,
+        | SkillError::ReadOnly(m)
+        | SkillError::Moved(m) => m,
         SkillError::Io(e) => format!("{e:#}"),
     }
 }

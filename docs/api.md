@@ -390,6 +390,7 @@ same directory name remain separate source-qualified entries.
       "id": "claude-user",
       "label": "Claude",
       "relativePath": ".claude/skills",
+      "location": "/home/me/.claude/skills",
       "consumers": ["claude", "opencode"],
       "primaryAgent": "claude",
       "legacy": false
@@ -397,6 +398,11 @@ same directory name remain separate source-qualified entries.
   ]
 }
 ```
+
+`location` is the physical directory behind the root, with symlinks resolved. It
+changes when the store moves. Send it back with an adopt or a sync that replaces,
+as below, to be refused with `409 skill_root_moved` when the root is no longer
+the directory you looked at.
 
 ### GET /api/skills/{source}/{directory}
 
@@ -429,10 +435,11 @@ through AoE.
 ### POST /api/skills/{source}/{directory}/adopt
 
 Copies an external package into the managed store without changing the source.
-The optional `destination` field changes the managed directory name.
+The optional `destination` field changes the managed directory name, and the
+optional `location` is the source root's `location` you reviewed.
 
 ```json
-{ "destination": "team-review" }
+{ "destination": "team-review", "location": "/home/me/.claude/skills" }
 ```
 
 ### POST /api/skills/sync
@@ -456,6 +463,11 @@ AoE-owned, so later syncs keep it current on their own. Replacing a symlinked
 entry moves the link aside and leaves whatever it pointed at alone, so a skill
 managed by another tool keeps its own store.
 
+`locations` maps a root id to the `location` you reviewed, taken from the
+conflict's outcome. When one has moved, the whole sync is refused and nothing
+is written. `aoe skill sync --replace` and `aoe skill adopt` send none: they act
+on the store as it is when the command runs.
+
 Automatic syncs never replace anything.
 
 Returns one outcome per skill per root rather than stopping at the first
@@ -465,7 +477,7 @@ conflict.
 {
   "ok": true,
   "outcomes": [
-    { "root": "claude-user", "directory": "review", "status": "created", "message": null }
+    { "root": "claude-user", "location": "/home/me/.claude/skills", "directory": "review", "status": "created", "message": null }
   ]
 }
 ```

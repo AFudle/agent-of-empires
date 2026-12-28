@@ -21,11 +21,13 @@ import { Markdown } from "./acp/Markdown";
 import { skillBody } from "../lib/skillBody";
 import { BUTTON_INLINE } from "../lib/surfaces";
 
-function sourceId(skill: SkillSummary): string {
+type SkillRef = Pick<SkillSummary, "provenance" | "directory">;
+
+function sourceId(skill: SkillRef): string {
   return skill.provenance.kind === "aoe-managed" ? "aoe-managed" : skill.provenance.root;
 }
 
-function skillKey(skill: SkillSummary): string {
+function skillKey(skill: SkillRef): string {
   return `${sourceId(skill)}:${skill.directory}`;
 }
 
@@ -117,7 +119,8 @@ function SkillGroup({
 export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {}) {
   const [data, setData] = useState<SkillsResponse | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SkillDetail | null>(null);
+  // `location` is where the content was read, which a later list reload can move on from.
+  const [detail, setDetail] = useState<(SkillDetail & { location?: string }) | null>(null);
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [hideManagedExternal, setHideManagedExternal] = useState(true);
@@ -159,6 +162,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
   }, [load]);
 
   const selected = data?.skills.find((skill) => skillKey(skill) === selectedKey) ?? null;
+  const reviewed = detail !== null && selected !== null && skillKey(detail) === skillKey(selected);
   const dirty = detail !== null && draft !== detail.content;
 
   // Keyed on the selection's primitives, NOT the `selected` object: that object is a fresh `.find()` result on
@@ -166,6 +170,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
   // unsaved edit.
   const selectedSource = selected ? sourceId(selected) : null;
   const selectedDirectory = selected?.directory ?? null;
+  const selectedLocation = data?.roots.find((root) => root.id === selectedSource)?.location;
 
   useEffect(() => {
     if (!selectedSource || !selectedDirectory) {
@@ -175,7 +180,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
     const read = async () => {
       const next = await fetchSkill(selectedSource, selectedDirectory);
       if (!cancelled) {
-        setDetail(next);
+        setDetail(next && { ...next, location: selectedLocation });
         setDraft(next?.content ?? "");
         if (!next) setNotice("Could not read the selected skill.");
       }
@@ -184,7 +189,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
     return () => {
       cancelled = true;
     };
-  }, [selectedSource, selectedDirectory]);
+  }, [selectedSource, selectedDirectory, selectedLocation]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -208,13 +213,13 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
     call: () => Promise<T>,
     fallback: string,
     onOk: (result: T) => Promise<void> | void,
-    onError?: () => void,
+    onError?: (result: T) => void,
   ) => {
     setBusy(true);
     const result = await call();
     setBusy(false);
     if (!result.ok) {
-      onError?.();
+      onError?.(result);
       setNotice(result.error ?? fallback);
       return;
     }
@@ -252,15 +257,26 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
       () => setSyncOutcomes(null),
     );
 
-  /** Re-syncs one conflict, naming it in `replace` so the backend overwrites it. */
+  /** Re-syncs one conflict, naming it in `replace` so the backend overwrites it where it was reported. */
   const replaceConflict = (outcome: SkillSyncOutcome) =>
     run(
-      () => syncSkills({ roots: [outcome.root], replace: [outcome.directory] }),
+      () =>
+        syncSkills({
+          roots: [outcome.root],
+          replace: [outcome.directory],
+          locations: { [outcome.root]: outcome.location },
+        }),
       "Could not replace skill.",
       async (result) => {
         setNotice(null);
         setSyncOutcomes((current) => mergeSyncOutcomes(current, result.outcomes));
         await reload();
+      },
+      ({ status }) => {
+        // 409: the skills folder moved, so every outcome shown may be about the old one.
+        if (status !== 409) return;
+        setSyncOutcomes(null);
+        void reload();
       },
     );
 
@@ -279,12 +295,13 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
     if (!selected || selected.provenance.kind !== "external" || !confirmDiscard()) return;
     const { root } = selected.provenance;
     await run(
-      () => adoptSkill(root, selected.directory),
+      () => adoptSkill(root, selected.directory, detail?.location),
       "Could not adopt skill.",
       async (result) => {
         setNotice("Skill adopted into AoE's managed store.");
         await load(`aoe-managed:${result.directory ?? selected.directory}`);
       },
+      () => void reload(),
     );
   };
 
@@ -636,7 +653,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
                   ) : (
                     <button
                       type="button"
-                      disabled={busy || readOnly}
+                      disabled={busy || readOnly || !reviewed}
                       onClick={() => void adopt()}
                       className="h-8 cursor-pointer rounded-md bg-brand-600 px-3 text-[12px] md:text-meta font-semibold text-text-on-brand transition-colors duration-150 hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
                     >
