@@ -407,8 +407,8 @@ the directory you looked at.
 ### GET /api/skills/{source}/{directory}
 
 Reads one source-qualified package and returns its full `SKILL.md` in the
-`content` field. Use `aoe-managed` for a managed skill or one of the external
-source ids above.
+`content` field, and the root's `location` for an external skill. Use
+`aoe-managed` for a managed skill or one of the external source ids above.
 
 ### POST /api/skills
 
@@ -465,8 +465,10 @@ managed by another tool keeps its own store.
 
 `locations` maps a root id to the `location` you reviewed, taken from the
 conflict's outcome. When one has moved, the whole sync is refused and nothing
-is written. `aoe skill sync --replace` and `aoe skill adopt` send none: they act
-on the store as it is when the command runs.
+is written.
+
+A sync and an adopt also take an optional `profile`: when the daemon serves
+another one, the request is refused with `409 profile_not_served`.
 
 Automatic syncs never replace anything.
 

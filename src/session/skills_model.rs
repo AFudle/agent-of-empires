@@ -353,6 +353,9 @@ pub struct ReadSkill {
     pub name: String,
     pub description: String,
     pub content: String,
+    /// The [`SkillRoot::location`] an external skill was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// A skills store operation that failed for a caller-attributable reason.
@@ -551,6 +554,12 @@ pub fn read_skill(
         name: parsed.name,
         description: parsed.description,
         content,
+        location: match provenance {
+            SkillProvenance::External { root } => {
+                skill_root(roots, root).map(|root| root.location.clone())
+            }
+            SkillProvenance::AoeManaged => None,
+        },
     })
 }
 

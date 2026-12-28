@@ -1,5 +1,6 @@
 //! `aoe skill` CLI for discovering and managing agent skills.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::Command;
@@ -88,6 +89,10 @@ pub struct SkillAdoptArgs {
     source: String,
     /// Source skill directory name.
     directory: String,
+    /// The folder `aoe skill view --source SOURCE` read the skill from. The skill is not copied
+    /// when the source is another folder by now.
+    #[arg(long, value_name = "PATH")]
+    location: String,
     /// Destination directory name in AoE's managed store.
     #[arg(long = "as")]
     destination: Option<String>,
@@ -102,12 +107,14 @@ pub struct SkillRemoveArgs {
 #[derive(Args, Debug)]
 pub struct SkillSyncArgs {
     /// Limit the sync to these source roots. Repeatable. Defaults to all of them.
-    #[arg(long = "root", value_name = "ID")]
+    /// With `=LOCATION`, nothing is synced when the root is another folder by now.
+    #[arg(long = "root", value_name = "ID[=LOCATION]")]
     roots: Vec<String>,
     /// Take over this skill in the agents' directories, overwriting a skill AoE
     /// does not manage or a propagated copy that was edited there. Repeatable.
     /// Without it a sync never overwrites anything it did not itself write.
-    #[arg(long = "replace", value_name = "DIRECTORY")]
+    /// Needs `--root ID=LOCATION`, as the sync that reported the conflict prints it.
+    #[arg(long = "replace", value_name = "DIRECTORY", requires = "roots")]
     replace: Vec<String>,
     /// Reconcile only this skill. Repeatable. Defaults to every managed skill.
     #[arg(long = "only", value_name = "DIRECTORY")]
@@ -243,6 +250,14 @@ async fn view(profile: &str, local: bool, args: SkillViewArgs) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&skill)?);
     } else {
         print!("{}", skill.content);
+        if let Some(location) = &skill.location {
+            eprintln!(
+                "note: to copy this skill into AoE, run: aoe skill adopt {} {} --location {}",
+                shell_words::quote(&args.source),
+                shell_words::quote(&args.directory),
+                shell_words::quote(location)
+            );
+        }
     }
     Ok(())
 }
@@ -325,33 +340,18 @@ fn read_stdin_capped() -> Result<String> {
     String::from_utf8(buf).context("stdin is not valid UTF-8")
 }
 
-/// A client for a write that uses the served profile's skills roots.
-async fn served_client(named: Option<&str>) -> Result<HttpClient> {
-    let client = super::daemon_client().await?;
-    if let Some(named) = named {
-        let about = client.mutate(Method::GET, "/api/about", None).await?;
-        let served = about["profile"]
-            .as_str()
-            .context("the daemon did not report its profile; run this without -p")?;
-        let served = crate::session::config::effective_profile(served);
-        if served != named {
-            bail!(
-                "-p {named} cannot apply: the daemon serves profile {served} \
-                 and would use that profile's skills directories"
-            );
-        }
-    }
-    Ok(client)
-}
-
 async fn adopt(named: Option<&str>, args: SkillAdoptArgs) -> Result<()> {
     let path = format!(
         "/api/skills/{}/{}/adopt",
         path_segment(&args.source)?,
         path_segment(&args.directory)?
     );
-    let body = serde_json::json!({ "destination": args.destination });
-    let reply = served_client(named)
+    let body = serde_json::json!({
+        "destination": args.destination,
+        "location": args.location,
+        "profile": named,
+    });
+    let reply = super::daemon_client()
         .await?
         .mutate(Method::POST, &path, Some(body))
         .await?;
@@ -374,12 +374,25 @@ async fn remove(args: SkillRemoveArgs) -> Result<()> {
 }
 
 async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
+    let (roots, locations) = split_locations(&args.roots);
+    if let Some(root) = roots
+        .iter()
+        .find(|root| !args.replace.is_empty() && !locations.contains_key(*root))
+    {
+        bail!(
+            "Nothing was replaced: --replace needs the folder you checked for {root}. Run \
+             `aoe skill sync --root {root}`, look at the skill it reports, then run the \
+             command it prints."
+        );
+    }
     let body = serde_json::json!({
-        "roots": args.roots,
+        "roots": roots,
         "replace": args.replace,
         "directories": args.only,
+        "locations": locations,
+        "profile": named,
     });
-    let reply = served_client(named)
+    let reply = super::daemon_client()
         .await?
         .mutate(Method::POST, "/api/skills/sync", Some(body))
         .await?;
@@ -401,6 +414,17 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
                 outcome.message.as_deref().unwrap_or("")
             );
         }
+        for outcome in &outcomes {
+            if outcome.status == skills_model::SyncStatus::Conflict {
+                println!(
+                    "To replace {0}, look at {0} in {1} first, then run: aoe skill sync --root {2} --replace {3}",
+                    outcome.directory,
+                    outcome.location,
+                    shell_words::quote(&format!("{}={}", outcome.root, outcome.location)),
+                    shell_words::quote(&outcome.directory)
+                );
+            }
+        }
     }
 
     let failed = outcomes
@@ -411,6 +435,19 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
         bail!("{failed} skill(s) could not be shared");
     }
     Ok(())
+}
+
+/// Splits each `ID[=LOCATION]` into the ids and the locations by id.
+fn split_locations(roots: &[String]) -> (Vec<&str>, HashMap<&str, &str>) {
+    let ids = roots
+        .iter()
+        .map(|root| root.split_once('=').map_or(root.as_str(), |(id, _)| id))
+        .collect();
+    let locations = roots
+        .iter()
+        .filter_map(|root| root.split_once('='))
+        .collect();
+    (ids, locations)
 }
 
 fn parse_source(roots: &[SkillRoot], source: &str) -> Result<SkillProvenance> {

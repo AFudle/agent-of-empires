@@ -55,14 +55,32 @@ fn source_provenance(roots: &[SkillRoot], source: &str) -> Result<SkillProvenanc
 }
 
 async fn host_roots(state: &AppState) -> Result<Vec<SkillRoot>, Response> {
+    host_roots_of(state, None).await
+}
+
+/// The served profile's roots, refused when `named` is another profile.
+async fn host_roots_of(
+    state: &AppState,
+    named: Option<String>,
+) -> Result<Vec<SkillRoot>, Response> {
     let config = state
-        .blocking_on_served_profile(|profile| {
-            crate::session::config::profile_config::resolve_config_or_warn(
-                &crate::session::config::effective_profile(profile),
-            )
+        .blocking_on_served_profile(move |profile| {
+            let served = crate::session::config::effective_profile(profile);
+            if let Some(named) = named.filter(|named| *named != served) {
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    "profile_not_served",
+                    format!(
+                        "Nothing was changed: the daemon serves profile {served}, not {named}, \
+                         and would use the skills folders of {served}. Run this without -p to \
+                         use those."
+                    ),
+                ));
+            }
+            Ok(crate::session::config::profile_config::resolve_config_or_warn(&served))
         })
         .await
-        .map_err(task_error)?;
+        .map_err(task_error)??;
     // Off the namespace lock: a store on a hung mount must not block profile changes.
     match tokio::task::spawn_blocking(move || skills_model::host_skill_roots_in(&config)).await {
         Ok(Ok(roots)) => Ok(roots),
@@ -205,6 +223,8 @@ pub struct AdoptSkillBody {
     destination: Option<String>,
     /// The source root's `location` when the user reviewed the skill.
     location: Option<String>,
+    /// Refuse unless the daemon serves this profile.
+    profile: Option<String>,
 }
 
 /// `POST /api/skills/{source}/{directory}/adopt`: copy an external skill into
@@ -215,7 +235,7 @@ pub async fn adopt_skill(
     Path((source, directory)): Path<(String, String)>,
     Json(body): Json<AdoptSkillBody>,
 ) -> Response {
-    let roots = match host_roots(&state).await {
+    let roots = match host_roots_of(&state, body.profile).await {
         Ok(roots) => roots,
         Err(response) => return response,
     };
@@ -276,6 +296,8 @@ pub struct SyncSkillsBody {
     /// one of them has moved, so `replace` cannot overwrite a skill nobody looked at.
     #[serde(default)]
     locations: HashMap<String, String>,
+    /// Refuse unless the daemon serves this profile.
+    profile: Option<String>,
 }
 
 /// `POST /api/skills/sync`: reconcile the managed store into agent skills dirs.
@@ -288,7 +310,7 @@ pub async fn sync_skills(
     State(state): State<Arc<AppState>>,
     Json(body): Json<SyncSkillsBody>,
 ) -> Response {
-    let known = match host_roots(&state).await {
+    let known = match host_roots_of(&state, body.profile).await {
         Ok(known) => known,
         Err(response) => return response,
     };
@@ -393,7 +415,7 @@ mod tests {
 
     #[tokio::test]
     #[serial_test::serial]
-    async fn a_write_reviewed_at_another_location_is_refused() {
+    async fn a_write_for_another_location_or_profile_is_refused() {
         let guard = crate::session::test_support::isolate_app_dir();
         crate::session::create_profile("default").unwrap();
         crate::session::create_profile("test").unwrap();
@@ -430,17 +452,19 @@ mod tests {
             Json(sync.unwrap()),
         )
         .await;
-        let adopt = serde_json::from_value(json!({ "destination": "copy", "location": seen }));
-        let adopted = adopt_skill(
-            ElevatedMutationGuard,
-            State(state),
-            Path(("claude-user".into(), "review".into())),
-            Json(adopt.unwrap()),
-        )
-        .await;
-
         assert_eq!(synced.status(), StatusCode::CONFLICT);
-        assert_eq!(adopted.status(), StatusCode::CONFLICT);
+        for refusing in [json!({ "location": seen }), json!({ "profile": "default" })] {
+            let mut adopt: AdoptSkillBody = serde_json::from_value(refusing).unwrap();
+            adopt.destination = Some("copy".into());
+            let adopted = adopt_skill(
+                ElevatedMutationGuard,
+                State(state.clone()),
+                Path(("claude-user".into(), "review".into())),
+                Json(adopt),
+            )
+            .await;
+            assert_eq!(adopted.status(), StatusCode::CONFLICT);
+        }
         assert_eq!(std::fs::read_to_string(skill).unwrap(), own);
         assert!(!app_dir.join("skills/copy").exists());
     }
