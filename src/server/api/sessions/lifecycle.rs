@@ -3985,6 +3985,8 @@ async fn finish_structured_restart(
                     }
                 };
             started.sandbox_info = sandbox_info;
+            // The worker starts on the container the hook step left, so nothing checks it again.
+            native.publish_sandbox_store_notice(&mut started);
             let prepared = (|| {
                 let reservation =
                     match tokio::runtime::Handle::current().block_on(supervisor.begin_resume(

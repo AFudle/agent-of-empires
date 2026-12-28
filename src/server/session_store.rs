@@ -105,24 +105,35 @@ impl NativeSessionStore {
         .await?
     }
 
-    /// Whether the session's state shows the notice, or cannot be read. Blocking.
-    pub(crate) fn may_show_sandbox_store_notice(&self, id: &str) -> bool {
+    /// Shows or withdraws the unmounted store notice, as this launch's container step found it.
+    /// Blocking.
+    pub(crate) fn publish_sandbox_store_notice(&self, instance: &mut Instance) {
         use crate::acp::state::{notice_id, SANDBOX_STORE_NOTICE_KEY};
-        let shown = notice_id(Some(SANDBOX_STORE_NOTICE_KEY), 0);
-        tokio::runtime::Handle::current()
-            .block_on(self.state.session_service.try_fold_control_state(id))
-            .is_none_or(|state| {
-                state
-                    .session_notices
-                    .iter()
-                    .any(|notice| notice.id == shown)
-            })
-    }
-
-    pub(crate) fn publish_sandbox_store_notice(&self, id: &str, description: Option<String>) {
+        let Some(notice) = instance.sandbox_notice.take() else {
+            return;
+        };
+        if notice.is_none() {
+            let affected = instance
+                .sandbox_info
+                .as_ref()
+                .is_some_and(|sandbox| sandbox.runtime().file_mount_drops_directory());
+            let shown = notice_id(Some(SANDBOX_STORE_NOTICE_KEY), 0);
+            let may_show = || {
+                tokio::runtime::Handle::current()
+                    .block_on(
+                        self.state
+                            .session_service
+                            .try_fold_control_state(&instance.id),
+                    )
+                    .is_none_or(|state| state.session_notices.iter().any(|n| n.id == shown))
+            };
+            if !affected || !may_show() {
+                return;
+            }
+        }
         self.state
             .acp_supervisor
-            .publish_sandbox_store_notice(id, description);
+            .publish_sandbox_store_notice(&instance.id, notice);
     }
 
     fn validate_launch_identity(&self, rows: &[Instance]) -> Result<()> {
