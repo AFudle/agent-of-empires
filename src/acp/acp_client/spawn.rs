@@ -1097,6 +1097,8 @@ mod tests {
         let mut config = env_test_spawn_config(home.path().to_path_buf());
         config.agent_key = "mywrap".into();
         config.wrapper_substitution = Some(("mywrap".into(), "claude".into()));
+        let home_value = home.path().to_string_lossy().into_owned();
+        config.host_environment = vec![("HOME".into(), home_value)];
         config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
             agent: "claude".into(),
             store: home.path().join(".claude"),
