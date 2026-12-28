@@ -1587,6 +1587,7 @@ AoE refuses a request that needs a new sandbox container when the current one ma
 | --- | --- |
 | The endpoints above, `/send` when it revives the session, `/container-terminal` and its WebSocket, `/acp/restart`, `/acp/switch-agent`, `/acp/switch-provider` | `409` `sandbox_refused`, also when the sandbox could not be set up |
 | `/restart` with a `tool` and `require_account_carry` | `409` `account_swap_unavailable` |
+| `POST /api/sessions/restart-all` | The target's outcome is `unconfirmed`, without the message |
 | `/acp/disable` (switch to Terminal view) | `409` `sandbox_start_failed` |
 | `PATCH /api/sessions/{id}` and `PATCH /api/sessions/{id}/worktree-name`, when the edit moves the worktree or repairs its recorded path | `409` `worktree_edit_failed` |
 | `POST /api/sessions/{id}/projects` | `400` `attach_failed`, or `400` `attach_project_refused` with `expected_profile`, where only a local client gets the reason |
