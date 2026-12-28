@@ -333,12 +333,16 @@ export interface SendPlace {
   release(): void;
 }
 const placesInOrder = new WeakMap<SendPlace, Promise<void> | undefined>();
-const heldPlaces = new Map<string, number>();
+// Each Session's held places, by the id of the message each sends again; a new array on every change.
+const heldPlaces = new Map<string, readonly string[]>();
 const heldPlaceListeners = new Set<() => void>();
+const NOTHING_HELD: readonly string[] = [];
 
-function countHeldPlace(sessionId: string, by: 1 | -1): void {
-  const count = (heldPlaces.get(sessionId) ?? 0) + by;
-  if (count > 0) heldPlaces.set(sessionId, count);
+function holdPlace(sessionId: string, forId: string, held: boolean): void {
+  const ids = heldPlaces.get(sessionId) ?? NOTHING_HELD;
+  const at = ids.indexOf(forId);
+  const next = held ? [...ids, forId] : ids.filter((_, i) => i !== at);
+  if (next.length > 0) heldPlaces.set(sessionId, next);
   else heldPlaces.delete(sessionId);
   for (const listener of heldPlaceListeners) listener();
 }
@@ -348,9 +352,15 @@ function subscribeHeldPlaces(listener: () => void): () => void {
   return () => heldPlaceListeners.delete(listener);
 }
 
-/** Takes the next place in `sessionId`'s send order now. Sends made meanwhile wait behind it with their waiting
- *  rows, as behind any earlier send; it is given up after `deadlineMs`, `onExpire` runs, and `claim` refuses. */
-export function reserveSendPlace(sessionId: string, deadlineMs: number, onExpire?: () => void): SendPlace {
+/** Takes the next place in `sessionId`'s send order now, for the message `forId` sends again. Sends made meanwhile
+ *  wait behind it with their waiting rows, as behind any earlier send; it is given up after `deadlineMs`, `onExpire`
+ *  runs, and `claim` refuses. */
+export function reserveSendPlace(
+  sessionId: string,
+  forId: string,
+  deadlineMs: number,
+  onExpire?: () => void,
+): SendPlace {
   const order = admissionOrder(sessionId);
   const ahead = order.lastSend;
   let finish!: () => void;
@@ -359,12 +369,12 @@ export function reserveSendPlace(sessionId: string, deadlineMs: number, onExpire
   // Keeps the order, and its last send, from being forgotten while the place is held.
   const key = newRandomId();
   order.pending.add(key);
-  countHeldPlace(sessionId, 1);
+  holdPlace(sessionId, forId, true);
   const done = () => {
     finish();
     if (order.lastSend === mine) order.lastSend = undefined;
     if (order.pending.delete(key)) forgetSettledOrder(sessionId, order);
-    countHeldPlace(sessionId, -1);
+    holdPlace(sessionId, forId, false);
   };
   let state: "held" | "claimed" | "released" = "held";
   const giveUp = () => {
@@ -393,12 +403,12 @@ export function reserveSendPlace(sessionId: string, deadlineMs: number, onExpire
   return place;
 }
 
-/** Whether a send place is held in `sessionId`'s order, until the send in it has gone or it is given up. */
-function useSendPlaceHeld(sessionId: string | null): boolean {
+/** The messages being sent again in `sessionId`, each until the send in its place has gone or it is given up. */
+function useResending(sessionId: string | null): readonly string[] {
   return useSyncExternalStore(
     subscribeHeldPlaces,
-    () => sessionId !== null && heldPlaces.has(sessionId),
-    () => false,
+    () => (sessionId !== null && heldPlaces.get(sessionId)) || NOTHING_HELD,
+    () => NOTHING_HELD,
   );
 }
 
@@ -1033,7 +1043,7 @@ export function useAcpSession(
 ) {
   sweepExpiredStorage();
   const [state, dispatch] = useReducer(reducer, sessionId, initialState);
-  const resendHeld = useSendPlaceHeld(sessionId);
+  const resending = useResending(sessionId);
   const queueClear = useSyncExternalStore(
     subscribeQueueClears,
     () => (sessionId === null ? null : (queueAdmissionOrder.get(sessionId)?.clear ?? null)),
@@ -1778,7 +1788,7 @@ export function useAcpSession(
   return {
     state: visibleState,
     queueClearState,
-    resendHeld,
+    resending,
     ...connection,
     maxRetries: ACP_MAX_RETRIES,
     resolveApproval,

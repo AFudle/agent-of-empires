@@ -344,7 +344,7 @@ function AcpChrome({
       }) === "generic",
   });
   const [composerCollapsed, setComposerCollapsed] = useState(false);
-  const { editPrompt, resendPrompt } = ctx;
+  const { editPrompt, resendPrompt, resending } = ctx;
   // Off where the composer can't send: no box in a feed, or a reason blocking it.
   const promptsOff = readOnly || !!view.serverReadOnly || feedOnly || !!session.reason?.blocking;
   const promptActions = useMemo(
@@ -358,8 +358,9 @@ function AcpChrome({
               return result;
             },
             resend: resendPrompt,
+            resending,
           },
-    [promptsOff, editPrompt, resendPrompt],
+    [promptsOff, editPrompt, resendPrompt, resending],
   );
   const {
     viewportRef,
@@ -930,7 +931,7 @@ function ComposerDock({
           connected={status === "open" && !state.workerStopped && !state.workerRestarting}
           turnActive={state.turnActive}
           enqueuePrompt={ctx.sendPrompt}
-          resendHeld={ctx.resendHeld}
+          resendHeld={ctx.resending.length > 0}
           queueClearState={ctx.queueClearState}
           resumeAfterClear={ctx.resumeAfterClear}
           promptCapabilities={state.promptCapabilities}
