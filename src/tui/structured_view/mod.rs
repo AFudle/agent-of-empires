@@ -570,11 +570,17 @@ async fn apply_ws_message(
             let prior_failure = state.transcript.config_option_switch_failed.clone();
             let prior_switch = state.transcript.agent_switched_at;
             let prior_degraded = proxy_degraded(&state.transcript);
+            // Each launch has its own generation, seen with its first Turn.
+            let generation = reduced.turn_identity.map(|turn| turn.generation);
+            let relaunched = generation.is_some() && generation != state.worker_generation;
+            state.worker_generation = generation.or(state.worker_generation);
             state
                 .transcript
                 .apply_reduced_state(seq, *reduced, &unchanged);
-            // A neutral boot changes what runs under the same agent id; only its notice says so.
-            if state.transcript.agent_switched_at != prior_switch
+            // A relaunch can change what runs under the same agent id; a neutral boot says so
+            // at once by its notice.
+            if relaunched
+                || state.transcript.agent_switched_at != prior_switch
                 || proxy_degraded(&state.transcript) != prior_degraded
             {
                 refresh_session_info(state);
@@ -3399,6 +3405,11 @@ mod tests {
             },
             Event::AcpSessionAssigned {
                 acp_session_id: "s-1".into(),
+            },
+            // A restart without the notice shows as the next Turn's worker generation.
+            Event::TurnStarted {
+                generation: 2,
+                ordinal: 1,
             },
         ];
         for (seq, event) in (1..).zip(events) {

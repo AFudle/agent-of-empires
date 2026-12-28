@@ -101,6 +101,8 @@ pub struct StructuredViewState {
     /// Sequence of the last such read requested, and of the last one applied (0: none).
     pub(super) session_info_requested: u64,
     pub(super) session_info_applied: u64,
+    /// Launch generation of the last Turn seen.
+    pub(super) worker_generation: Option<u64>,
     /// Session roots used to shorten tool-call paths in the transcript.
     /// Fetched best-effort from the daemon; `None` keeps raw paths.
     pub path_roots: Option<SessionPathRoots>,
@@ -538,6 +540,7 @@ impl StructuredViewState {
             session_info_tx: None,
             session_info_requested: 0,
             session_info_applied: 0,
+            worker_generation: None,
             path_roots: None,
             mention: None,
             dismissed_mention: None,
