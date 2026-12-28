@@ -81,17 +81,17 @@ fn declaring_owner(agent: &str, call: &str, session: &SessionConfig) -> Option<S
 fn route_store(
     agent: &str,
     declared: Option<&Path>,
+    home: Option<&Path>,
     ambient: impl FnOnce(&str) -> Option<PathBuf>,
 ) -> Result<Store> {
     let declaration = store::declared_store(agent)
         .with_context(|| format!("aoe knows no native store for {agent}"))?;
     let ambient = ambient(&declaration.config_dir_env);
-    let home = dirs::home_dir();
     let inputs = StoreInputs {
         recorded: None,
         declared,
         ambient: ambient.as_deref(),
-        home: home.as_deref(),
+        home,
         container: false,
     };
     let route = store::resolve(declaration, &inputs, |path| Ok(path.to_path_buf()))?;
@@ -123,16 +123,31 @@ fn mcp_store(agent: &str, session: &SessionConfig, input: &NativeInput) -> Resul
             exported,
         });
     }
-    let declared = dirs::home_dir().and_then(|home| session.agent_config_dir_for(agent, &home));
-    route_store(native_name(agent), declared.as_deref(), |variable| {
-        from_session(variable)
-            .filter(|dir| dir.is_absolute())
-            .or_else(|| {
-                std::env::var_os(variable)
-                    .map(PathBuf::from)
-                    .filter(|dir| dir.is_absolute())
-            })
-    })
+    let home = input
+        .session_env
+        .iter()
+        .rev()
+        .find(|(key, value)| key == "HOME" && !value.is_empty())
+        .map(|(_, value)| PathBuf::from(value))
+        .filter(|home| home.is_absolute())
+        .or_else(dirs::home_dir);
+    let declared = home
+        .as_deref()
+        .and_then(|home| session.agent_config_dir_for(agent, home));
+    route_store(
+        native_name(agent),
+        declared.as_deref(),
+        home.as_deref(),
+        |variable| {
+            from_session(variable)
+                .filter(|dir| dir.is_absolute())
+                .or_else(|| {
+                    std::env::var_os(variable)
+                        .map(PathBuf::from)
+                        .filter(|dir| dir.is_absolute())
+                })
+        },
+    )
 }
 
 fn session_config(profile: Option<&str>) -> SessionConfig {
@@ -160,7 +175,8 @@ fn native_call(plugin_id: String, name: &'static str, agent: &str, store: Store)
 /// Reads configuration, so call it off the runtime.
 pub fn sessions_call(agent: &str, profile: &str) -> Option<Result<NativeCall>> {
     let plugin_id = declaring_owner(agent, LIST_SESSIONS, &session_config(Some(profile)))?;
-    let store = route_store(native_name(agent), None, |variable| {
+    let home = dirs::home_dir();
+    let store = route_store(native_name(agent), None, home.as_deref(), |variable| {
         std::env::var_os(variable)
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
@@ -483,6 +499,12 @@ mod tests {
                 Some(Path::new("/pin")),
                 Path::new("/pin"),
                 true,
+            ),
+            (
+                vec![("HOME".to_string(), "/work".to_string())],
+                None,
+                Path::new("/work/.claude"),
+                false,
             ),
             // An unexported pin hands over the home.
             (vec![], Some(home.path()), default.as_path(), false),
