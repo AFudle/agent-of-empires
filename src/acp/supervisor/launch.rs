@@ -3406,10 +3406,18 @@ time.sleep(60)
         assert_eq!(row.selected_claude_store_pin(), None);
         row.acp_session_id = Some("acp-sid".into());
         assert_eq!(row.selected_claude_store_pin(), None);
-        assert!(row.record_observed_acp_store("acp-sid", Some(&execution(recorded.clone()))));
+        assert!(row.record_observed_acp_store(
+            &crate::acp::AgentRegistry::with_defaults(),
+            "acp-sid",
+            Some(&execution(recorded.clone()))
+        ));
         // A worker reattached after a daemon restart clears into a new conversation.
         row.acp_session_id = Some("cleared-sid".into());
-        assert!(row.record_observed_acp_store("cleared-sid", None));
+        assert!(row.record_observed_acp_store(
+            &crate::acp::AgentRegistry::with_defaults(),
+            "cleared-sid",
+            None
+        ));
 
         let supervisor = Supervisor::new(VecSink::new());
         let mut request = zeta_request("own-store");

@@ -3719,7 +3719,7 @@ impl Instance {
         } else if let Some(store) = store {
             let (declared_store, layout) =
                 crate::session::capture::store::declared_store(&execution.agent)
-                    .and_then(|declared| Some((declared, declared.transcript_layout()?)))
+                    .zip(crate::session::capture::store::transcript_layout(&execution.agent))
                     .context("--store doesn't work with this agent. Nothing changed. For a session in Terminal view, run the command again without --store.")?;
             let primary = execution
                 .stores
@@ -3741,7 +3741,7 @@ impl Instance {
                         &selected_home.join(&declared_store.default_dir),
                     )
                     && crate::session::capture::store::is_default(
-                        declared_store,
+                        &declared_store,
                         primary,
                         &selected_home,
                     ),

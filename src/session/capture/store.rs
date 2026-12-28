@@ -35,7 +35,28 @@ pub fn declared_store(agent: &str) -> Option<AgentStoreDeclaration> {
 }
 
 pub fn transcript_layout(agent: &str) -> Option<TranscriptLayout<'static>> {
-    declared_store(agent)?.transcript_layout()
+    let store = declared_store(agent)?;
+    let layout = store.transcript_layout()?;
+    Some(TranscriptLayout {
+        directory: intern(layout.directory),
+        suffix: intern(layout.suffix),
+    })
+}
+
+/// A plugin's declaration is owned, and a layout outlives it. Bounded by the distinct values
+/// installed plugins declare.
+fn intern(value: &str) -> &'static str {
+    static VALUES: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut values = VALUES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = values.get(value) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(value.into());
+    values.insert(leaked);
+    leaked
 }
 
 /// The `{cwd}` of a transcript layout: every char other than ASCII alphanumerics and `-`
@@ -113,7 +134,7 @@ pub fn host_store(agent: &str, declared: Option<&Path>, host_env: &[String]) -> 
         home: home.as_deref(),
         container: false,
     };
-    Ok(resolve(store, &inputs, |path| Ok(path.to_path_buf()))?.dir)
+    Ok(resolve(&store, &inputs, |path| Ok(path.to_path_buf()))?.dir)
 }
 
 /// The file name `layout` gives `session_id`.
