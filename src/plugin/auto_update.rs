@@ -45,7 +45,7 @@ impl UpdateNotifier for super::host::PluginHost {
         plugin_id: String,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(async move {
-            self.restart_worker(&plugin_id, &super::registry()).await;
+            self.restart_worker(&plugin_id).await;
         })
     }
 }

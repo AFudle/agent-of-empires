@@ -2796,7 +2796,7 @@ mod daemon_update_tests {
             },
         );
         let host = state.plugin_host.as_ref().unwrap();
-        host.reconcile(&crate::plugin::registry()).await;
+        host.reconcile().await;
         let socket = effects.path().join("daemon.sock");
         let submissions = Arc::new(AtomicUsize::new(0));
         let server = crate::server::test_support::serve_local_plugin_fixture(

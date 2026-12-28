@@ -1327,7 +1327,7 @@ pub async fn apply_plugin_update(
                 .await?;
         }
         if let Some(host) = host {
-            host.restart_worker(&plugin_id, &plugin::registry()).await;
+            host.restart_worker(&plugin_id).await;
         }
         Ok(())
     })
@@ -1396,7 +1396,7 @@ pub async fn set_plugin_enabled(
             // without a daemon restart. reconcile is async, so it runs after
             // the sync spawn_blocking returns, never inside it.
             if let Some(host) = state.plugin_host.clone() {
-                host.reconcile(&crate::plugin::registry()).await;
+                host.reconcile().await;
             }
             list_plugins(State(state)).await
         }
@@ -1484,13 +1484,12 @@ pub async fn restart_plugin_worker(
     if let Err(resp) = mutation_gate(&state, session.as_deref(), loopback.as_deref()).await {
         return resp;
     }
-    let registry = match tokio::task::spawn_blocking(plugin::reload_registry).await {
-        Ok(registry) => registry,
-        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
-    };
+    if let Err(e) = tokio::task::spawn_blocking(plugin::reload_registry).await {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string());
+    }
     tracing::info!(target: "plugin.host", plugin = %id, "worker restart requested");
     if let Some(host) = state.plugin_host.clone() {
-        host.restart_worker(&id, &registry).await;
+        host.restart_worker(&id).await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1720,7 +1719,7 @@ fn spawn_bundle_job(
             crate::session::cityhall_bundle::apply_plugins(&plugins, approval, &mut report, &log)
                 .await;
             if let Some(host) = task_state.plugin_host.clone() {
-                host.reconcile(&crate::plugin::registry()).await;
+                host.reconcile().await;
             }
             let failures = report.failures.clone();
             if let Some(finished) = finished {
@@ -1856,7 +1855,7 @@ pub async fn start_plugin_install(
         move |log| async move {
             plugin::install::apply_install(&source, &fingerprint, body.dev, log).await?;
             if let Some(host) = host {
-                host.reconcile(&plugin::registry()).await;
+                host.reconcile().await;
             }
             Ok(())
         },
@@ -1883,7 +1882,7 @@ pub async fn start_plugin_uninstall(
             .await
             .map_err(|e| anyhow::anyhow!("uninstall task failed: {e}"))??;
         if let Some(host) = host {
-            host.reconcile(&plugin::registry()).await;
+            host.reconcile().await;
         }
         Ok(())
     })

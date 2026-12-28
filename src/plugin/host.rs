@@ -180,6 +180,9 @@ pub struct PluginHost {
     sandbox: Arc<dyn SandboxBackend>,
     workers_dir: PathBuf,
     state: Mutex<WorkerTable>,
+    /// Held while workers are stopped and launched. What a stopped worker leaves behind is
+    /// cleared by plugin id, so its successor must not launch before that is done.
+    lifecycle: Mutex<()>,
     /// Worker concurrency cap: [`MAX_WORKERS`] outside tests.
     max_workers: usize,
     /// Missing when the automation ledger could not open or in reduced tests.
@@ -217,6 +220,7 @@ impl PluginHost {
                 crashed: HashSet::new(),
                 next_supervisor_id: 1,
             }),
+            lifecycle: Mutex::new(()),
             max_workers: MAX_WORKERS,
             session_rpc,
             work,
@@ -676,7 +680,7 @@ impl PluginHost {
     /// handler calls it to recover a worker without a full restart.
     pub async fn start(self: &Arc<Self>, registry: &PluginRegistry) {
         Self::log_start_observability(registry);
-        self.reconcile(registry).await;
+        self.reconcile().await;
     }
 
     /// WARN every registry load error and every runtime-declaring plugin that
@@ -721,18 +725,14 @@ impl PluginHost {
         }
     }
 
-    /// Idempotently reconcile the running set against `registry.active()`.
+    /// Idempotently reconcile the running set against the active plugins of the live registry,
+    /// read here because a caller's copy may predate an update that already runs.
     /// Diffs under the table lock, drains torn-down workers into a local vec,
     /// then reaps them after releasing the lock (the escalating reap awaits a
     /// grace period, which must not be held across the mutex, matching
     /// [`PluginHost::shutdown`]).
-    pub async fn reconcile(self: &Arc<Self>, registry: &PluginRegistry) {
-        let desired: HashSet<String> = registry
-            .active()
-            .filter(|p| p.manifest.runtime.is_some())
-            .map(|p| p.id().to_string())
-            .collect();
-
+    pub async fn reconcile(self: &Arc<Self>) {
+        let lifecycle = self.lifecycle.lock().await;
         // A marker whose worker is not running is owed to nobody else: pay it
         // before anything launches, so a same-ID reinstall or an uninstalled
         // disabled provider cannot republish behind a later clear.
@@ -743,6 +743,12 @@ impl PluginHost {
             }
         }
 
+        let registry = crate::plugin::registry();
+        let desired: HashSet<String> = registry
+            .active()
+            .filter(|p| p.manifest.runtime.is_some())
+            .map(|p| p.id().to_string())
+            .collect();
         let to_teardown: Vec<(String, RunningWorker)> = {
             let mut table = self.state.lock().await;
             // Forget the crash tombstone for any plugin that is no longer
@@ -782,6 +788,7 @@ impl PluginHost {
         for id in uninstalled {
             self.settle_owed_cleanup(&id, true).await;
         }
+        drop(lifecycle);
         let _ = tokio::task::spawn_blocking(super::page_terminal::stop_undeclared).await;
     }
 
@@ -835,9 +842,11 @@ impl PluginHost {
     /// Replace one plugin's worker so it runs the build now on disk, clearing its
     /// crash tombstone so an update also retries a crashed worker. Reconcile
     /// alone keeps a running worker. A placeholder holds the worker's slot
-    /// through teardown, so a plugin waiting on the worker cap cannot take it. A
-    /// plugin `registry` does not want running stays stopped.
-    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str, registry: &PluginRegistry) {
+    /// through teardown, so a shutdown meanwhile is noticed. A plugin the live
+    /// registry does not want running stays stopped.
+    pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str) {
+        let lifecycle = self.lifecycle.lock().await;
+        let registry = crate::plugin::registry();
         let replaced = {
             let mut table = self.state.lock().await;
             table.crashed.remove(plugin_id);
@@ -883,7 +892,7 @@ impl PluginHost {
             self.settle_owed_cleanup(plugin_id, old_spec != new_spec)
                 .await;
             let mut table = self.state.lock().await;
-            // A concurrent reconcile or restart may have claimed the slot since.
+            // A shutdown may have emptied the slot since.
             if table
                 .running
                 .get(plugin_id)
@@ -898,7 +907,8 @@ impl PluginHost {
                 }
             }
         }
-        self.reconcile(registry).await;
+        drop(lifecycle);
+        self.reconcile().await;
     }
 
     /// Insert a placeholder entry and spawn its supervisor under the held table
@@ -3181,7 +3191,7 @@ rl.on('line', (line) => {
             .unwrap();
             for restart in [false, true] {
                 if restart {
-                    host.restart_worker(id, &registry).await;
+                    host.restart_worker(id).await;
                 } else {
                     host.start(&registry).await;
                 }
@@ -3198,7 +3208,7 @@ rl.on('line', (line) => {
             }
             if !persistence_fails {
                 std::fs::remove_file(&marker).unwrap();
-                host.restart_worker(id, &registry).await;
+                host.restart_worker(id).await;
                 wait_until("worker after explicit recovery", || async {
                     worker_pid(&host, id).await.is_some()
                 })
@@ -3259,17 +3269,17 @@ rl.on('line', (line) => {
         .await;
         let first = worker_pid(&host, plugin_id).await.unwrap();
 
-        host.reconcile(&registry).await;
+        host.reconcile().await;
         assert_eq!(worker_pid(&host, plugin_id).await, Some(first));
 
         // Sorts before the target, so it would win a slot the restart freed.
         let waiting = "acme.aaa";
         install_sleeper(waiting);
-        let registry = crate::plugin::reload_registry();
-        host.reconcile(&registry).await;
+        crate::plugin::reload_registry();
+        host.reconcile().await;
         assert!(!host.state.lock().await.running.contains_key(waiting));
 
-        host.restart_worker(plugin_id, &registry).await;
+        host.restart_worker(plugin_id).await;
         wait_until("a replacement worker", || async {
             worker_pid(&host, plugin_id)
                 .await
@@ -3605,7 +3615,7 @@ rl.on('line', (line) => {
         })
         .await;
 
-        host.restart_worker(plugin_id, &registry).await;
+        host.restart_worker(plugin_id).await;
         let (result, elapsed) = waiter.await.unwrap();
         assert!(
             matches!(result, Err(WorkerRequestError::WorkerGone)),
@@ -3761,8 +3771,8 @@ variables = []
         };
 
         let first = worker_pid(&host, plugin_id).await.unwrap();
-        host.restart_worker(plugin_id, &install("1.0.1", "Assigned"))
-            .await;
+        install("1.0.1", "Assigned");
+        host.restart_worker(plugin_id).await;
         wait_until("the replacement", || async {
             worker_pid(&host, plugin_id)
                 .await
@@ -3772,8 +3782,8 @@ variables = []
         assert_eq!(published(), 1, "the same spec keeps what was published");
 
         let second = worker_pid(&host, plugin_id).await.unwrap();
-        host.restart_worker(plugin_id, &install("1.1.0", "Renamed"))
-            .await;
+        install("1.1.0", "Renamed");
+        host.restart_worker(plugin_id).await;
         wait_until("the second replacement", || async {
             worker_pid(&host, plugin_id)
                 .await
@@ -3798,8 +3808,8 @@ variables = []
             .unwrap();
         });
         let third = worker_pid(&host, plugin_id).await.unwrap();
-        host.restart_worker(plugin_id, &install("1.1.1", "Renamed"))
-            .await;
+        install("1.1.1", "Renamed");
+        host.restart_worker(plugin_id).await;
         wait_until("the third replacement", || async {
             worker_pid(&host, plugin_id)
                 .await
@@ -3863,12 +3873,14 @@ variables = []
         });
 
         update_config(|config| config.plugins.get_mut(plugin_id).unwrap().enabled = false).unwrap();
-        host.reconcile(&crate::plugin::reload_registry()).await;
+        crate::plugin::reload_registry();
+        host.reconcile().await;
         assert!(host.state.lock().await.running.is_empty());
         assert_eq!(published(), 1);
 
         update_config(|config| config.plugins.get_mut(plugin_id).unwrap().enabled = true).unwrap();
-        host.reconcile(&crate::plugin::reload_registry()).await;
+        crate::plugin::reload_registry();
+        host.reconcile().await;
         wait_until("the worker again", || async {
             worker_pid(&host, plugin_id).await.is_some()
         })
@@ -3879,10 +3891,99 @@ variables = []
         crate::plugin::install::persist_suggestions_cleanup(plugin_id, true).unwrap();
         update_config(|config| config.plugins.remove(plugin_id)).unwrap();
         std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
-        host.reconcile(&crate::plugin::reload_registry()).await;
+        crate::plugin::reload_registry();
+        host.reconcile().await;
         assert!(host.state.lock().await.running.is_empty());
         assert_eq!(published(), 0);
         assert!(!crate::plugin::install::suggestions_cleanup_owed(plugin_id));
+        host.shutdown().await;
+    }
+
+    /// Holds each stopped worker's teardown until the test lets it go.
+    #[derive(Default)]
+    struct GatedStop {
+        stopping: tokio::sync::Notify,
+        go: tokio::sync::Notify,
+    }
+
+    impl SessionRpc for GatedStop {
+        fn call<'a>(
+            self: Arc<Self>,
+            _: &'a PluginRpcContext,
+            _: &'a str,
+            _: &'a Value,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<Value, crate::plugin::host_api::DispatchError>,
+        > {
+            unreachable!()
+        }
+
+        fn start_errors(&self) -> Arc<crate::acp::control_cache::ControlStateCache> {
+            Default::default()
+        }
+
+        fn worker_stopped<'a>(&'a self, _: &'a str) -> futures_util::future::BoxFuture<'a, ()> {
+            Box::pin(async {
+                self.stopping.notify_one();
+                self.go.notified().await;
+            })
+        }
+
+        fn ask_user(&self) -> &dyn crate::plugin::ask_user::AskUser {
+            unreachable!()
+        }
+    }
+
+    /// A stopped worker's teardown clears sessions and suggestions by plugin id, so a replacement
+    /// installed meanwhile launches only after it and keeps what it publishes.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_replacement_launches_only_after_the_withdrawn_workers_teardown() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let home = crate::session::test_support::isolate_app_dir();
+        let plugin_id = "acme.sleeper";
+        install_sleeper(plugin_id);
+        let gate = Arc::new(GatedStop::default());
+        let host = PluginHost::new(
+            &home.path().join("host"),
+            "default",
+            Some(gate.clone()),
+            Arc::new(crate::runtime_work::RuntimeWork::default()),
+        )
+        .unwrap();
+        host.start(&crate::plugin::reload_registry()).await;
+        wait_until("the worker", || async {
+            worker_pid(&host, plugin_id).await.is_some()
+        })
+        .await;
+
+        let dir = crate::plugin::plugins_dir().unwrap().join(plugin_id);
+        std::fs::remove_dir_all(dir).unwrap();
+        crate::plugin::reload_registry();
+        let reconcile = || {
+            let host = host.clone();
+            tokio::spawn(async move { host.reconcile().await })
+        };
+        let withdrawal = reconcile();
+        gate.stopping.notified().await;
+
+        install_sleeper(plugin_id);
+        crate::plugin::reload_registry();
+        let mut install = reconcile();
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut install).await;
+        assert!(early.is_err(), "the install waits for the teardown");
+        assert!(!host.state.lock().await.running.contains_key(plugin_id));
+
+        gate.go.notify_one();
+        withdrawal.await.unwrap();
+        install.await.unwrap();
+        wait_until("the replacement", || async {
+            worker_pid(&host, plugin_id).await.is_some()
+        })
+        .await;
+        gate.go.notify_one();
         host.shutdown().await;
     }
 
@@ -3985,14 +4086,16 @@ variables = []
         publish_and_owe();
         update_config(|config| config.plugins.remove(plugin_id)).unwrap();
         std::fs::remove_dir_all(crate::plugin::plugins_dir().unwrap().join(plugin_id)).unwrap();
-        host.reconcile(&crate::plugin::reload_registry()).await;
+        crate::plugin::reload_registry();
+        host.reconcile().await;
         assert_eq!(published(), 0);
         assert!(!crate::plugin::install::suggestions_cleanup_owed(plugin_id));
 
         // Reinstalled under the same id while the daemon stays up.
         publish_and_owe();
         install_sleeper(plugin_id);
-        host.reconcile(&crate::plugin::reload_registry()).await;
+        crate::plugin::reload_registry();
+        host.reconcile().await;
         wait_until("the fresh worker", || async {
             worker_pid(&host, plugin_id).await.is_some()
         })

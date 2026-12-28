@@ -332,9 +332,9 @@ async fn follow_featured_list(
                     }
                     sweep_due |= std::mem::take(&mut retry_due);
                 }
-                if let Some(registry) = featured_remote::apply_stored(&mut applied).await {
+                if featured_remote::apply_stored(&mut applied).await.is_some() {
                     if let Some(host) = &host {
-                        host.reconcile(&registry).await;
+                        host.reconcile().await;
                     }
                     sweep_due = !read_only;
                 }
