@@ -881,6 +881,8 @@ export interface AcpState {
   dismissedLabels: string[];
   /** Failed handoffs received since this state was created. A page read before one was stored can arrive after it. */
   failedHandoffs: FailedHandoff[];
+  /** Seq of the latest withdrawal received of each notice row. Rows read before it can arrive after it. */
+  withdrawnNotices: Record<string, number>;
 }
 
 /** Progress an agent reports for a `_meta.aoe` workflow run. */
@@ -1469,6 +1471,7 @@ export function emptyAcpState(): AcpState {
     dismissedNoticeIds: [],
     dismissedLabels: [],
     failedHandoffs: [],
+    withdrawnNotices: {},
   };
 }
 
@@ -2474,8 +2477,9 @@ export function normaliseTurnState(
       : 0;
   return {
     ...state,
-    // Pages read after a reload have these failures.
+    // Pages read after a reload reflect both.
     failedHandoffs: [],
+    withdrawnNotices: {},
     oldestSeq,
     rejectedPrompts,
     agentUnresponsive,

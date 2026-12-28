@@ -330,6 +330,7 @@ export function useAcpConnection(
     const snapshotAction = (rows: ActivityRow[], seq?: number, withdrawn?: string[]): Action => ({
       kind: "transcript_snapshot",
       rows,
+      head: seq,
       withdrawn,
       keepExisting: seq !== undefined && seq <= rowsWatermark,
     });

@@ -39,9 +39,6 @@ const getReplay = (sid: string, params: string, signal?: AbortSignal): Promise<R
 const getReplayPair = (sid: string, params: string, signal: AbortSignal): Promise<[Response, Response]> =>
   Promise.all([getReplay(sid, params, signal), getReplay(sid, `${params}&view=rows`, signal)]);
 
-const readRows = async (res: Response): Promise<TranscriptRow[]> =>
-  ((await res.json()) as ReplayPageResponse).rows ?? [];
-
 /**
  * Catch up from `lastSeq.current`, updating it on a cold open. A state with a cursor but no loaded history
  * (`oldestSeq` 0) recovers its transcript from the tail, then folds frames forward from its own cursor; the
@@ -178,8 +175,9 @@ async function fetchTail(
   }
   signal.throwIfAborted();
   if (dropHeldRows) dispatch({ kind: "drop_rows" });
-  dispatch({ kind: "frames", frames: applyFrames ? (tail.frames ?? []) : [], rows, oldestSeq: cursor });
-  caughtUp.forEach(dispatch);
+  const head = tailRows.highest_seq;
+  dispatch({ kind: "frames", frames: applyFrames ? (tail.frames ?? []) : [], rows, head, oldestSeq: cursor });
+  caughtUp.forEach((a) => dispatch(a.kind === "frames" && !a.rows ? { ...a, head } : a));
   // The dial reads this ref before React commits the dispatches above, so hand the cursor over explicitly.
   if (reached !== null && reached > lastSeq.current) lastSeq.current = reached;
   setHasMoreOlder(hasMore);
@@ -227,7 +225,8 @@ async function fetchForward(
     ]);
     if (!res.ok || (rowsRes && !rowsRes.ok)) return null;
     const data = (await res.json()) as ReplayPageResponse;
-    const pageRows = rowsOnly ? (data.rows ?? []) : rowsRes ? await readRows(rowsRes) : [];
+    const rowsData = rowsRes ? ((await rowsRes.json()) as ReplayPageResponse) : data;
+    const pageRows = rowsData.rows ?? [];
     signal.throwIfAborted();
     if (target === null) {
       target = data.highest_seq;
@@ -244,7 +243,7 @@ async function fetchForward(
     overlapped = false;
     if ((data.frames ?? []).length > 0 || pageRows.length > 0) {
       const rows = legs === "frames" ? undefined : toActivityRows(pageRows, sid);
-      dispatch({ kind: "frames", frames: data.frames ?? [], rows });
+      dispatch({ kind: "frames", frames: data.frames ?? [], rows, head: rowsData.highest_seq });
     }
     const next = data.next_cursor;
     if (!(data.has_more && next != null && next > cursor && next < target)) break;
@@ -266,6 +265,7 @@ export async function fetchOlderPage(
   const data = (await res.json()) as ReplayPageResponse;
   signal.throwIfAborted();
   const rows = toActivityRows(data.rows ?? [], sid);
-  if (rows.length > 0) dispatch({ kind: "prepend", rows, oldestSeq: data.next_cursor ?? before });
+  if (rows.length > 0)
+    dispatch({ kind: "prepend", rows, head: data.highest_seq, oldestSeq: data.next_cursor ?? before });
   return data.has_more ?? false;
 }
