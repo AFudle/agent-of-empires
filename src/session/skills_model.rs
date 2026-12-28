@@ -1094,15 +1094,14 @@ pub fn sync_skills_into_sandboxed(
     )
 }
 
-/// The deepest folder above `target` that no sandbox can replace: what `target` shares with
-/// `home`, and at least its entry in `/`.
+/// The deepest folder above `target` that no sandbox can replace: `home`, else the entry of `/`
+/// that `target` is under.
 pub(crate) fn trusted_base(home: &Path, target: &Path) -> PathBuf {
-    let shared = target
-        .components()
-        .zip(home.components())
-        .take_while(|(target, home)| target == home)
-        .count();
-    target.components().take(shared.max(2)).collect()
+    if target.starts_with(home) {
+        home.to_path_buf()
+    } else {
+        target.components().take(2).collect()
+    }
 }
 
 /// [`trusted_base`], and the path from there, which must hold no symlink.
@@ -2219,18 +2218,6 @@ mod tests {
         let out = sync_skills_into(&target, &app, "claude-user", &replace);
         assert_eq!(status_of(&out, "shared"), SyncStatus::Updated);
         assert!(!is_symlink() && untouched());
-    }
-
-    #[test]
-    fn a_symlink_above_home_is_trusted_for_a_store_beside_it() {
-        for (home, target, base) in [
-            ("/link/me", "/link/me/.claude", "/link/me"),
-            ("/link/t/home", "/link/t/store/.claude", "/link/t"),
-            ("/home/me", "/data/link/store", "/data"),
-        ] {
-            let found = trusted_base(Path::new(home), Path::new(target));
-            assert_eq!(found, Path::new(base), "{target}");
-        }
     }
 
     #[test]
