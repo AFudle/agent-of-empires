@@ -24,6 +24,11 @@ fn skill_error(error: SkillError) -> Response {
         }
         SkillError::Collision(message) => api_error(StatusCode::CONFLICT, "skill_exists", message),
         SkillError::Moved(message) => api_error(StatusCode::CONFLICT, "skill_root_moved", message),
+        SkillError::Unanswered(message) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "skill_root_unavailable",
+            message,
+        ),
         SkillError::Io(error) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -50,9 +55,6 @@ fn source_provenance(roots: &[SkillRoot], source: &str) -> Result<SkillProvenanc
         })
         .ok_or_else(|| format!("Unknown skill source {source:?}"))
 }
-
-/// How long a skills list waits for the host roots, one of which may be on a hung mount.
-const HOST_ROOTS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn host_roots(state: &AppState) -> Result<Vec<SkillRoot>, Response> {
     host_roots_of(state, None).await
@@ -89,27 +91,20 @@ async fn host_roots_of(
     }
 }
 
-/// `GET /api/skills`: discover skills across every supported host root. The managed skills are
-/// listed even when a host root does not answer.
+/// `GET /api/skills`: discover skills across every supported host root that answers.
 pub async fn list_skills(State(state): State<Arc<AppState>>) -> Response {
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    let discover = |roots: Vec<SkillRoot>| {
-        tokio::task::spawn_blocking(move || {
-            let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
-            anyhow::Ok((skills, roots))
-        })
+    let roots = match host_roots(&state).await {
+        Ok(roots) => roots,
+        Err(response) => return response,
     };
-    let all = async { Ok(discover(host_roots(&state).await?).await) };
-    let (result, unanswered) = match tokio::time::timeout(HOST_ROOTS_WAIT, all).await {
-        Ok(Ok(result)) => (result, false),
-        Ok(Err(response)) => return response,
-        Err(_) => {
-            tracing::warn!(target: "session.skills", "host skills folders did not answer in time");
-            (discover(Vec::new()).await, true)
-        }
-    };
+    let result = tokio::task::spawn_blocking(move || {
+        let skills = skills_model::discover(&roots, &crate::session::get_app_dir()?);
+        anyhow::Ok((skills, roots))
+    })
+    .await;
     match result {
         Ok(Ok((skills, roots))) => Json(json!({
             "skills": skills.into_iter().map(|skill| {
@@ -125,7 +120,6 @@ pub async fn list_skills(State(state): State<Arc<AppState>>) -> Response {
                 })
             }).collect::<Vec<_>>(),
             "roots": roots,
-            "rootsUnavailable": unanswered,
         }))
         .into_response(),
         Ok(Err(error)) => skill_error(SkillError::Io(error)),
@@ -473,23 +467,37 @@ mod tests {
         assert!(!app_dir.join("skills/copy").exists());
     }
 
-    /// A held namespace stands in for host roots that never resolve.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     #[serial_test::serial]
-    async fn managed_skills_do_not_wait_for_the_host_roots() {
+    async fn a_folder_that_never_answers_holds_up_nothing_else() {
         let _guard = crate::session::test_support::isolate_app_dir();
         let state = crate::server::test_support::build_test_app_state(Vec::new());
         let app_dir = crate::session::get_app_dir().unwrap();
         skills_model::create_skill(&app_dir, "mine", None).unwrap();
-        let _held = state.profile_namespace.write().await;
+        let home = dirs::home_dir().unwrap();
+        skills_model::hang_for_test(&home.join(".claude/skills"));
+        let json = |response: Response| async {
+            let body = axum::body::to_bytes(response.into_body(), 65536).await;
+            serde_json::from_slice::<serde_json::Value>(&body.unwrap()).unwrap()
+        };
 
-        let listed = list_skills(State(state.clone())).await;
-        let body = axum::body::to_bytes(listed.into_body(), 8192)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body = json(list_skills(State(state.clone())).await).await;
         assert_eq!(body["skills"][0]["directory"], "mine");
-        assert_eq!(body["rootsUnavailable"], true);
+        for root in body["roots"].as_array().unwrap() {
+            assert_eq!(root["unanswered"], root["id"] == "claude-user", "{root}");
+        }
+
+        let sync = Json(SyncSkillsBody::default());
+        let body = json(sync_skills(ElevatedMutationGuard, State(state.clone()), sync).await).await;
+        for outcome in body["outcomes"].as_array().unwrap() {
+            let silent = outcome["root"] == "claude-user";
+            assert_eq!(outcome["status"], if silent { "error" } else { "created" });
+        }
+        assert!(home.join(".gemini/skills/mine/SKILL.md").exists());
+        let source = Path(("claude-user".to_string(), "theirs".to_string()));
+        let adopt = Json(AdoptSkillBody::default());
+        let adopted = adopt_skill(ElevatedMutationGuard, State(state.clone()), source, adopt).await;
+        assert_eq!(adopted.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         let path = || Path("mine".to_string());
         let read = read_skill(

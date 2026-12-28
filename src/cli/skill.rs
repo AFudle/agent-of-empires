@@ -190,12 +190,6 @@ async fn list(profile: &str, local: bool, args: SkillListArgs) -> Result<()> {
         Some(mut reply) => {
             // Typed, so the endpoint's extra fields stay out of `--json`.
             let skills = serde_json::from_value(reply["skills"].take())?;
-            if reply["rootsUnavailable"] == true {
-                eprintln!(
-                    "note: the other agents' skills folders did not answer in time, so only \
-                     AoE-managed skills are listed"
-                );
-            }
             (skills, reply["roots"].take())
         }
         None => {
@@ -204,6 +198,11 @@ async fn list(profile: &str, local: bool, args: SkillListArgs) -> Result<()> {
             (skills, serde_json::to_value(&roots)?)
         }
     };
+    let silent = roots.as_array().into_iter().flatten();
+    let silent = silent.filter(|root| root["unanswered"] == true);
+    if let Some(note) = skills_model::unanswered_note(silent.filter_map(|r| r["label"].as_str())) {
+        eprintln!("note: {note}");
+    }
     if args.json {
         println!(
             "{}",
@@ -448,7 +447,7 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
         .filter(|o| o.status == skills_model::SyncStatus::Error)
         .count();
     if failed > 0 {
-        bail!("{failed} skill(s) could not be shared");
+        bail!("the sync had {failed} error(s), listed above");
     }
     Ok(())
 }
@@ -488,7 +487,8 @@ fn skill_error(error: SkillError) -> anyhow::Error {
         SkillError::InvalidInput(message)
         | SkillError::NotFound(message)
         | SkillError::Collision(message)
-        | SkillError::Moved(message) => anyhow::anyhow!("{message}"),
+        | SkillError::Moved(message)
+        | SkillError::Unanswered(message) => anyhow::anyhow!("{message}"),
         SkillError::Io(error) => error,
     }
 }

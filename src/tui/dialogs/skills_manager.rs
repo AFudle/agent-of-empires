@@ -105,7 +105,8 @@ fn describe_skill_error(error: SkillError) -> String {
         SkillError::InvalidInput(m)
         | SkillError::NotFound(m)
         | SkillError::Collision(m)
-        | SkillError::Moved(m) => m,
+        | SkillError::Moved(m)
+        | SkillError::Unanswered(m) => m,
         SkillError::Io(e) => format!("{e:#}"),
     }
 }
@@ -191,6 +192,10 @@ impl SkillsManagerDialog {
         if let Some(outcomes) = resolved.outcomes {
             self.syncing = false;
             self.info = Some(summarize_sync(&outcomes));
+        } else if let Some(note) = skills_model::unanswered_note(
+            (self.roots.iter().filter(|root| root.unanswered)).map(|root| root.label),
+        ) {
+            self.info = Some(note);
         } else if !self.loading {
             self.info = Some("Refreshed.".to_string());
         } else if self.info.as_deref() == Some(LOADING_HOST_ROWS) {

@@ -670,6 +670,7 @@ impl Instance {
         let roots = self.host_skill_roots(&home, &[]);
         targets.extend(
             skills_model::primary_root_for_agent(&roots, &self.tool)
+                .filter(|root| !root.unanswered)
                 .map(|root| root.configured.clone()),
         );
         targets.sort();

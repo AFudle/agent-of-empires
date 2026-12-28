@@ -4514,13 +4514,13 @@ export interface SkillRoot {
   location: string;
   consumers: string[];
   legacy: boolean;
+  /** The folder did not answer in time, so none of its skills are listed. */
+  unanswered?: boolean;
 }
 
 export interface SkillsResponse {
   skills: SkillSummary[];
   roots: SkillRoot[];
-  /** The other agents' folders did not answer in time, so `skills` holds only managed skills. */
-  rootsUnavailable?: boolean;
 }
 
 export interface SkillMutationResult {

@@ -1,10 +1,12 @@
 //! Always-compiled model of skills discovered by AoE.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,8 @@ pub struct SkillRoot {
     pub consumers: Vec<&'static str>,
     pub primary_agent: &'static str,
     pub legacy: bool,
+    /// The folder did not answer, as one on a hung mount never does, so nothing may touch it.
+    pub unanswered: bool,
     #[serde(skip)]
     pub dir: PathBuf,
     /// `dir` as configured, before a symlinked store is matched to a root it leads to.
@@ -70,10 +74,93 @@ impl SkillRoot {
             consumers: consumers.to_vec(),
             primary_agent,
             legacy: false,
+            unanswered: false,
             configured: dir.clone(),
             dir,
         }
     }
+
+    fn answered(&self) -> Result<&Self, SkillError> {
+        if self.unanswered {
+            return Err(SkillError::Unanswered(format!(
+                "The {} skills folder {} did not answer, so nothing was changed there. Check \
+                 that the drive it is on is connected, then try again.",
+                self.label,
+                self.dir.display()
+            )));
+        }
+        Ok(self)
+    }
+}
+
+/// How long a skills folder has to answer.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// The folders asked and not heard from yet, with when they were asked.
+static ASKED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+static ANSWERED: Condvar = Condvar::new();
+
+/// The ones of `dirs` that do not answer within [`ANSWER_WAIT`]. A thread blocked on a hung mount
+/// cannot be stopped, so each folder has at most one, which later calls find still waiting.
+fn unanswered(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    for dir in &dirs {
+        if asked.contains_key(dir) {
+            continue;
+        }
+        let asking = dir.clone();
+        let ask = move || {
+            let _ = std::fs::canonicalize(&asking);
+            let _ = std::fs::read_dir(&asking).map(|mut entries| entries.next());
+            let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+            asked.remove(&asking);
+            ANSWERED.notify_all();
+        };
+        let name = "aoe-skills-folder".to_string();
+        match std::thread::Builder::new().name(name).spawn(ask) {
+            Ok(_) => {
+                asked.insert(dir.clone(), Instant::now());
+            }
+            Err(error) => {
+                warn!(target: "session.skills", dir = %dir.display(), %error, "could not check a skills folder");
+            }
+        }
+    }
+    loop {
+        let left = dirs
+            .iter()
+            .filter_map(|dir| ANSWER_WAIT.checked_sub(asked.get(dir)?.elapsed()))
+            .max();
+        let Some(left) = left else {
+            return dirs
+                .into_iter()
+                .filter(|dir| asked.contains_key(dir))
+                .collect();
+        };
+        asked = ANSWERED
+            .wait_timeout(asked, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+}
+
+/// Makes `dir` look like a folder that was asked long ago and never answered.
+#[cfg(any(test, debug_assertions))]
+pub fn hang_for_test(dir: &Path) {
+    let long_ago = Instant::now().checked_sub(ANSWER_WAIT * 2).unwrap();
+    ASKED.lock().unwrap().insert(dir.to_path_buf(), long_ago);
+}
+
+/// Tells the user which folders, by label, a skills list leaves out.
+pub fn unanswered_note<'a>(labels: impl Iterator<Item = &'a str>) -> Option<String> {
+    let labels: Vec<_> = labels.collect();
+    (!labels.is_empty()).then(|| {
+        format!(
+            "Skills are missing from this list, because these skills folders did not answer: {}. \
+             Check that the drive they are on is connected, then load the list again.",
+            labels.join(", ")
+        )
+    })
 }
 
 struct StaticRoot {
@@ -219,7 +306,21 @@ pub fn skill_roots(
     roots.extend(STATIC_ROOTS.iter().map(from_static));
     // Last, so `opencode-user` stays OpenCode's primary root.
     let compat = from_static(&OPENCODE_CLAUDE);
-    let real = |dir: &Path| super::capture::canonicalize_or_raw(dir);
+    let silent = unanswered(
+        roots
+            .iter()
+            .flat_map(|root| [&root.dir, &root.configured])
+            .chain([&compat.dir])
+            .cloned()
+            .collect(),
+    );
+    let real = |dir: &Path| {
+        if silent.contains(dir) {
+            dir.to_path_buf()
+        } else {
+            super::capture::canonicalize_or_raw(dir)
+        }
+    };
     let compat_real = real(&compat.dir);
     let merged = roots[..declared_roots]
         .iter_mut()
@@ -228,7 +329,7 @@ pub fn skill_roots(
         Some(root) => {
             root.consumers.extend(compat.consumers);
             // Reads refuse a symlinked root, so keep whichever path is the directory.
-            if !compat.dir.is_symlink() {
+            if !silent.contains(&compat.dir) && !compat.dir.is_symlink() {
                 root.dir = compat.dir;
                 root.relative_path = compat.relative_path;
             }
@@ -239,7 +340,8 @@ pub fn skill_roots(
         }),
     }
     for root in &mut roots {
-        root.location = physical_location(&root.dir);
+        root.unanswered = silent.contains(&root.dir) || silent.contains(&root.configured);
+        root.location = real(&root.dir).to_string_lossy().into_owned();
     }
     roots
 }
@@ -283,6 +385,7 @@ fn open_reviewed(roots: &[SkillRoot], id: &str, reviewed: &str) -> Result<Anchor
              Load the skills list again to see the current folders."
         )));
     };
+    root.answered()?;
     let label = root.label;
     let store = match open_located(&root.dir) {
         Err(error) if is_missing(&error) => {
@@ -402,6 +505,8 @@ pub enum SkillError {
     Collision(String),
     /// The root is no longer the directory the user reviewed.
     Moved(String),
+    /// The root's folder does not answer; it was not touched.
+    Unanswered(String),
     /// A filesystem failure the caller cannot fix.
     Io(anyhow::Error),
 }
@@ -477,7 +582,7 @@ pub fn managed_skills_dir() -> Result<PathBuf> {
 /// and sorted deterministically (by provenance label, then directory).
 pub fn discover(roots: &[SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill> {
     let mut out = Vec::new();
-    for root in roots {
+    for root in roots.iter().filter(|root| !root.unanswered) {
         collect_from_dir(
             &root.dir,
             &SkillProvenance::External {
@@ -735,6 +840,7 @@ pub struct SyncOutcome {
     /// The physical root directory this outcome is about.
     #[serde(default)]
     pub location: String,
+    /// Empty when the outcome is about the whole root.
     pub directory: String,
     pub status: SyncStatus,
     /// A conflict that naming this skill in [`SyncOptions::replace`] settles.
@@ -1322,7 +1428,8 @@ fn describe(error: SkillError) -> String {
         SkillError::InvalidInput(m)
         | SkillError::NotFound(m)
         | SkillError::Collision(m)
-        | SkillError::Moved(m) => m,
+        | SkillError::Moved(m)
+        | SkillError::Unanswered(m) => m,
         SkillError::Io(e) => format!("{e:#}"),
     }
 }
@@ -1390,7 +1497,22 @@ pub fn sync_roots(
     Ok(out)
 }
 
+/// One outcome for the whole root, so it names no skill.
+fn unanswered_outcome(root: &SkillRoot, error: SkillError) -> SyncOutcome {
+    SyncOutcome {
+        root: root.id.to_string(),
+        location: root.location.clone(),
+        directory: String::new(),
+        status: SyncStatus::Error,
+        replaceable: false,
+        message: Some(describe(error)),
+    }
+}
+
 fn sync_into_root(root: &SkillRoot, app_dir: &Path, options: &SyncOptions) -> Vec<SyncOutcome> {
+    if let Err(error) = root.answered() {
+        return vec![unanswered_outcome(root, error)];
+    }
     as_root(
         root,
         sync_skills_into(&root.dir, app_dir, &root.marker, options),
@@ -1427,6 +1549,9 @@ pub fn sync_for_agent(
     sandboxed_home: Option<&Path>,
 ) -> Option<Vec<SyncOutcome>> {
     let root = primary_root_for_agent(roots, agent)?;
+    if let Err(error) = root.answered() {
+        return Some(vec![unanswered_outcome(root, error)]);
+    }
     if let Some(home) = sandboxed_home {
         return Some(sync_skills_into_sandboxed(
             home,
@@ -1441,9 +1566,8 @@ pub fn sync_for_agent(
 }
 
 fn external_skill_dir<'a>(roots: &'a [SkillRoot], root: &str) -> Result<&'a Path, SkillError> {
-    skill_root(roots, root)
-        .map(|entry| entry.dir.as_path())
-        .ok_or_else(|| unsupported_root(root))
+    let root = skill_root(roots, root).ok_or_else(|| unsupported_root(root))?;
+    Ok(root.answered()?.dir.as_path())
 }
 
 fn unsupported_root(root: &str) -> SkillError {

@@ -170,6 +170,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
   // unsaved edit.
   const selectedSource = selected ? sourceId(selected) : null;
   const selectedDirectory = selected?.directory ?? null;
+  const silentRoots = data?.roots.filter((root) => root.unanswered).map((root) => root.label) ?? [];
   const selectedLocation = data?.roots.find((root) => root.id === selectedSource)?.location;
 
   useEffect(() => {
@@ -427,13 +428,13 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
         )}
       </div>
 
-      {data?.rootsUnavailable && (
+      {silentRoots.length > 0 && (
         <div
           role="status"
           className="rounded border border-surface-700 bg-surface-800 px-3 py-2 text-[12px] md:text-meta text-text-secondary"
         >
-          The other agents&apos; skills folders did not answer in time, so only the skills AoE manages are listed. You
-          can still edit and delete them.
+          Skills are missing from this list, because these skills folders did not answer: {silentRoots.join(", ")}.
+          Check that the drive they are on is connected, then reload.
         </div>
       )}
 
@@ -460,9 +461,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
                   <li key={`${outcome.root}:${outcome.directory}:${index}`} className="flex items-center gap-2">
                     <span>
                       {outcome.status}{" "}
-                      <span className="font-mono">
-                        {outcome.root}/{outcome.directory}
-                      </span>
+                      <span className="font-mono">{[outcome.root, outcome.directory].filter(Boolean).join("/")}</span>
                       {outcome.message ? `: ${outcome.message}` : ""}
                     </span>
                     {outcome.replaceable && (

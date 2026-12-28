@@ -393,15 +393,17 @@ same directory name remain separate source-qualified entries.
       "location": "/home/me/.claude/skills",
       "consumers": ["claude", "opencode"],
       "primaryAgent": "claude",
-      "legacy": false
+      "legacy": false,
+      "unanswered": false
     }
-  ],
-  "rootsUnavailable": false
+  ]
 }
 ```
 
-When the external roots do not answer within five seconds, `rootsUnavailable` is
-true, `roots` is empty, and `skills` holds only the managed skills.
+A root whose folder does not answer within five seconds, for example on a hung
+network drive, has `unanswered` true and none of its skills are listed. Reading
+or adopting from it answers `503 skill_root_unavailable`, and a sync reports one
+`error` outcome with an empty `directory` for it and still reaches the others.
 
 `location` is the physical directory behind the root, with symlinks resolved. It
 changes when the store moves. Send it back with an adopt or a sync that replaces,
