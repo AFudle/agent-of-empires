@@ -47,6 +47,15 @@ fn visible_rows(capture: &str, height: usize) -> &str {
     }
 }
 
+/// The frame a check before typing reads.
+#[derive(Clone, Copy)]
+enum InputFrame {
+    /// The caller's frame, the visible rows, with no second capture.
+    VisibleRows,
+    /// The plan's capture scope, with the pane height read once.
+    PlanScope(Option<usize>),
+}
+
 /// Core's input checks for an owned Session over the visible rows of the frame `plan` read: a
 /// dialog it reads as waiting refuses input whatever the declared `status`, and its prompt box
 /// counts, as `observation` reads it, when the declared read is idle or kept the last status.
@@ -1123,18 +1132,19 @@ impl Instance {
         reuse: Option<(&str, usize)>,
         pane: Option<&str>,
     ) -> Option<(Option<Status>, &'static str)> {
-        self.detect_pane_frame(profile, session, reuse, pane, false)
+        self.detect_pane_frame(profile, session, reuse, pane, None)
     }
 
-    /// [`Self::detect_pane_now`]; with `for_input`, a check before typing into `pane`, which
+    /// [`Self::detect_pane_now`]; with `visible_only`, a check before typing into `pane`, which
     /// needs `reuse` and `pane` and reads core's input checks with the plan that read the frame.
+    /// `Some(true)` reads `reuse`, the visible rows, and captures nothing.
     fn detect_pane_frame(
         &self,
         profile: &str,
         session: &tmux::Session,
         reuse: Option<(&str, usize)>,
         pane: Option<&str>,
-        for_input: bool,
+        visible_only: Option<bool>,
     ) -> Option<(Option<Status>, &'static str)> {
         let dead = match pane {
             Some(pane) => tmux::utils::is_pane_dead_at(pane),
@@ -1151,17 +1161,16 @@ impl Instance {
             Some((_, lines)) if plan.capture_policy().scope.can_reuse(lines) => lines,
             _ => plan.capture_policy().scope.lines(),
         };
-        let height = pane
-            .filter(|_| for_input && frame_lines != 0)
-            .and_then(tmux::utils::pane_height_at);
-        self.detect_pane_with_plan(
-            &plan,
-            session,
-            reuse,
-            pane,
-            for_input.then_some(height),
-            dead,
-        )
+        let input = visible_only.map(|visible_only| {
+            if visible_only {
+                return InputFrame::VisibleRows;
+            }
+            let height = pane
+                .filter(|_| frame_lines != 0)
+                .and_then(tmux::utils::pane_height_at);
+            InputFrame::PlanScope(height)
+        });
+        self.detect_pane_with_plan(&plan, session, reuse, pane, input, dead)
     }
 
     /// The status an agent integration that owns this Session reports, with its rule.
@@ -1176,18 +1185,18 @@ impl Instance {
     }
 
     /// The read of [`Self::detect_pane_frame`] after its plan lookup, with the caller's `plan`.
-    /// `input_height` is the pane height read once, present only for a check before typing.
+    /// `input` is present only for a check before typing.
     fn detect_pane_with_plan(
         &self,
         plan: &tmux::DetectionPlan<'_>,
         session: &tmux::Session,
         reuse: Option<(&str, usize)>,
         pane: Option<&str>,
-        input_height: Option<Option<usize>>,
+        input: Option<InputFrame>,
         dead: bool,
     ) -> Option<(Option<Status>, &'static str)> {
         let hook = HookRead::load(&self.id).map(HookRead::observation);
-        let for_input = input_height.is_some();
+        let for_input = input.is_some();
         if !for_input {
             if let Some(status) = plan.hook_before_pane(hook) {
                 if dead {
@@ -1198,6 +1207,7 @@ impl Instance {
         }
         let policy = plan.capture_policy();
         let fresh = match reuse {
+            _ if matches!(input, Some(InputFrame::VisibleRows)) => None,
             Some((_, lines)) if policy.scope.can_reuse(lines) => None,
             _ => match pane {
                 Some(pane) => session
@@ -1225,8 +1235,12 @@ impl Instance {
             }
         }
         let status = Some((detection.status, detection.rule));
-        match (input_height, reuse, pane) {
-            (Some(height), Some(capture), Some(_)) => {
+        match (input, reuse, pane) {
+            (Some(input), Some(capture), Some(_)) => {
+                let height = match input {
+                    InputFrame::VisibleRows => None,
+                    InputFrame::PlanScope(height) => height,
+                };
                 owned_input_status(plan, status, fresh, capture, height, &observation)
             }
             _ => status,
@@ -1284,11 +1298,11 @@ impl Instance {
         capture: (&str, usize),
         pane: &str,
     ) -> Option<(Option<Status>, &'static str)> {
-        self.detect_pane_frame(profile, session, Some(capture), Some(pane), true)
+        self.detect_pane_frame(profile, session, Some(capture), Some(pane), Some(false))
     }
 
-    /// [`Self::detect_pane_for_input`] over `visible`, the pane's visible rows, before the first
-    /// prompt of an agent with ready markers. A hook that holds input decides when no rule
+    /// [`Self::detect_pane_for_input`] over only `visible`, the pane's visible rows, before the
+    /// first prompt of an agent with ready markers. A hook that holds input decides when no rule
     /// published a status, on core's rules too.
     pub fn detect_marked_pane_for_input(
         &self,
@@ -1302,7 +1316,8 @@ impl Instance {
             .filter(|hook| hook.holds_input())
             .map(|hook| (Some(hook.status), Self::HOOK_RULE));
         let no_rule = tmux::detect::Detection::idle_by_default().rule;
-        let read = self.detect_pane_for_input(profile, session, (visible, 0), pane);
+        let frame = Some((visible, 0));
+        let read = self.detect_pane_frame(profile, session, frame, Some(pane), Some(true));
         match read {
             // No detector reads this agent, so only a configured rule can decide before the hook.
             None => {
@@ -1428,7 +1443,7 @@ impl Instance {
                 session,
                 Some((&capture, lines)),
                 Some(pane),
-                Some(height),
+                Some(InputFrame::PlanScope(height)),
                 dead,
             )
         });
@@ -2112,6 +2127,37 @@ contains = "task failed"
                 .detect_pane_now("default", &session, None, None)
                 .unwrap();
             assert_eq!((inst.status, now), (expected, Some(expected)), "{message}");
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_marked_pane_read_ignores_a_dialog_in_scrollback() {
+        tmux::test_helpers::require_tmux!();
+        let home = crate::session::test_support::isolate_app_dir();
+        let dialog = "Do you want to proceed?\n\u{276F} 1. Yes\n  2. No\n";
+        let rule = "\u{2500}".repeat(60);
+        // Blank rows: the rules read only the last 30 non-empty lines, and must reach the dialog.
+        let ready = format!("{dialog}{}{rule}\n\u{276F} \n{rule}\n", "\n".repeat(42));
+        for (screen, status, rule) in [
+            (ready.as_str(), Status::Idle, "ready_prompt"),
+            (dialog, Status::Waiting, "approval_prompt"),
+        ] {
+            let mut inst = Instance::new("aoe_test_7838_marked", "/tmp");
+            inst.tool = "claude".into();
+            inst.view = crate::session::View::Terminal;
+            let session = inst.tmux_session().unwrap();
+            let file = home.path().join("pane.txt");
+            std::fs::write(&file, format!("{screen}end-of-frame\n")).unwrap();
+            let launch = format!("cat {}; sleep 300", shell_quote(&file));
+            let _pane = spawn_pane(session.name(), &launch);
+            assert!(wait_for_pane(session.name(), "end-of-frame"));
+            let pane = tmux::first_pane_id(session.name()).unwrap();
+            let visible = session.try_capture_pane_in(&pane, 0).unwrap();
+            assert_eq!(visible.contains("proceed?"), status == Status::Waiting);
+            assert!(session.capture_pane(50).unwrap().contains("proceed?"));
+            let read = inst.detect_marked_pane_for_input(&session, &visible, &pane);
+            assert_eq!(read, Some((Some(status), rule)));
         }
     }
 
