@@ -263,6 +263,11 @@ impl SkillsManagerDialog {
                 self.share_all();
                 DialogResult::Continue
             }
+            // A share refreshes the list too, and its summary must stay on screen.
+            KeyCode::Char('r') if self.syncing => {
+                self.info = Some("Already sharing.".to_string());
+                DialogResult::Continue
+            }
             KeyCode::Char('r') => {
                 self.request_roots(false);
                 self.info = Some("Refreshing...".to_string());
