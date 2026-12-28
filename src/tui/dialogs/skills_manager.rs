@@ -30,7 +30,14 @@ enum Request {
         share: bool,
     },
     Open(HostSkill),
-    Adopt(HostSkill),
+    Adopt {
+        profile: String,
+        app_dir: PathBuf,
+        root: String,
+        directory: String,
+        /// Where the root was when the skill was listed.
+        reviewed: String,
+    },
 }
 
 /// A listed host skill, with the roots it was listed from.
@@ -96,18 +103,27 @@ fn work(request: Request) -> Reply {
             );
             Reply::Opened((skill.root, skill.directory), read.map(|read| read.content))
         }
-        Request::Adopt(skill) => {
-            let listed = skills_model::skill_root(&skill.roots, &skill.root);
-            let reviewed = listed.map(|root| root.location.clone());
-            let adopted = skills_model::adopt_skill(
-                &skill.roots,
-                &skill.app_dir,
-                &SkillProvenance::External { root: skill.root },
-                &skill.directory,
-                None,
-                reviewed.as_deref(),
-            );
-            Reply::Adopted(skill.directory, adopted)
+        Request::Adopt {
+            profile,
+            app_dir,
+            root,
+            directory,
+            reviewed,
+        } => {
+            // The settings can name another folder since the skill was listed.
+            let adopted = skills_model::host_skill_roots(&profile)
+                .map_err(SkillError::Io)
+                .and_then(|roots| {
+                    skills_model::adopt_skill(
+                        &roots,
+                        &app_dir,
+                        &SkillProvenance::External { root },
+                        &directory,
+                        None,
+                        Some(&reviewed),
+                    )
+                });
+            Reply::Adopted(directory, adopted)
         }
     }
 }
@@ -625,9 +641,17 @@ impl SkillsManagerDialog {
             self.info = Some("Already adopting a skill.".to_string());
             return;
         }
+        let Some(listed) = skills_model::skill_root(&self.roots, root) else {
+            return;
+        };
         self.info = Some(format!("Adopting {}...", row.directory));
-        let skill = self.host_skill(root, &row.directory);
-        self.worker.request(Request::Adopt(skill));
+        self.worker.request(Request::Adopt {
+            profile: self.profile.clone(),
+            app_dir: self.app_dir.clone(),
+            root: root.clone(),
+            directory: row.directory.clone(),
+            reviewed: listed.location.clone(),
+        });
         self.adopting = true;
     }
 
@@ -952,6 +976,7 @@ impl SkillsManagerDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::test_support::isolate_app_dir_at;
     use crossterm::event::KeyModifiers;
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -1002,6 +1027,7 @@ mod tests {
     /// message and whether a popup opened.
     fn press_on(directory: &str, code: KeyCode) -> (Option<String>, bool) {
         let tmp = tempfile::tempdir().unwrap();
+        let _env = isolate_app_dir_at(&tmp.path().join("home"));
         write_host_skill(&tmp.path().join("home"), "host1");
         let mut dialog = dialog_in(tmp.path());
         skills_model::create_skill(&dialog.app_dir, "managed1", Some("d")).unwrap();
@@ -1021,6 +1047,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn provenance_gates_edit_delete_and_adopt() {
         let cases = [
             ('e', "managed1", true, None),
@@ -1067,9 +1094,11 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn a_folder_that_hangs_after_listing_does_not_block_the_worker() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
+        let _env = isolate_app_dir_at(&home);
         write_host_skill(&home, "host1");
         let mut dialog = dialog_in(tmp.path());
         dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
@@ -1093,12 +1122,43 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
+    fn adopt_is_refused_when_only_the_settings_name_another_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let _env = isolate_app_dir_at(&home);
+        write_host_skill(&home, "host1");
+        let mut dialog = dialog_in(tmp.path());
+        dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
+
+        // The listed folder stays, and the new one has a skill of the same name.
+        let other = tmp.path().join("other/.claude");
+        write_host_skill(&tmp.path().join("other"), "host1");
+        let config = format!("[session.agent_config_dir]\nclaude = {other:?}\n");
+        let app_dir = crate::session::get_app_dir().unwrap();
+        std::fs::write(app_dir.join("config.toml"), config).unwrap();
+
+        dialog.handle_key(key(KeyCode::Char('a')));
+        settle(&mut dialog);
+        let info = dialog.info.clone().unwrap();
+        assert!(info.contains("skills folder is now"), "{info}");
+        assert!(!dialog.app_dir.join("skills").exists());
+
+        dialog.handle_key(key(KeyCode::Char('r')));
+        settle(&mut dialog);
+        dialog.handle_key(key(KeyCode::Char('a')));
+        settle(&mut dialog);
+        assert!(dialog.app_dir.join("skills/host1/SKILL.md").is_file());
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn adopt_copies_the_listed_skill_until_moved_roots_are_shown() {
         use std::os::unix::fs::symlink;
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let store = tmp.path().join("seen");
-        std::fs::create_dir_all(&home).unwrap();
+        let _env = isolate_app_dir_at(&home);
         std::fs::create_dir_all(&store).unwrap();
         symlink(&store, home.join(".claude")).unwrap();
         write_host_skill(&home, "host1");
