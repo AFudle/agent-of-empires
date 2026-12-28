@@ -188,6 +188,14 @@ pub fn ensure_removable(
     }
 }
 
+/// [`ensure_removable`] for a session that may be archived, in the trash or deleted.
+pub(crate) fn ensure_removable_by_hand(
+    container: &DockerContainer,
+    session_id: &str,
+) -> Result<(), SandboxRefusal> {
+    by_hand(find(container), &container.name, session_id, "")
+}
+
 /// [`ensure_removable`] for the stopped container a session pinned, on the runtime it pinned,
 /// for an edit of a worktree that is no longer at `project_path`. The session cannot start
 /// there, so the way out is by hand.

@@ -4909,19 +4909,38 @@ mod tests {
         let registry = app.join("sessions.json");
         fs::write(&registry, serde_json::to_vec(&vec![row]).unwrap()).unwrap();
         let target = (registry.as_path(), instance.id.as_str(), "codex");
+        let apple = crate::session::test_support::FakeAppleContainer::new(temporary.path());
+        apple.create_old(&instance.id, false, false, &[]);
+        let runtime = crate::containers::get_container_runtime();
+        let reap = |id: &str| layout::reap_migrated_container(id, &runtime);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let reporter = progress::install(Some(std::sync::Arc::new(move |event| {
+            sink.lock().unwrap().push(event);
+        })));
 
+        // v027 asks for the same container earlier in a run.
+        assert!(!reap(&instance.id).unwrap());
         assert!(
-            !migrate_target(
-                &app,
-                &home,
-                target,
-                &|_| Ok(false),
-                &|_| Ok(false),
-                &|_| Ok(Vec::new()),
-            )
+            !migrate_target(&app, &home, target, &|_| Ok(false), &reap, &|_| Ok(
+                Vec::new()
+            ),)
             .unwrap(),
             "a container that cannot be reaped defers the row"
         );
+        drop(reporter);
+        let events = std::mem::take(&mut *events.lock().unwrap());
+        let told: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                progress::Event::SandboxDeferred { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("container cp "), "{told:?}");
+        assert!(!told[0].contains("Recreate container"), "{told:?}");
+        assert!(apple.calls("delete").is_empty());
         let stored = read_receipt(&receipt_path(&app, &instance.id, "codex").unwrap())
             .unwrap()
             .unwrap();

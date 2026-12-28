@@ -239,10 +239,11 @@ pub(super) fn reap_migrated_container(
     match runtime.does_container_exist(&name) {
         Ok(true) => {
             let container = crate::containers::DockerContainer::new(id, "", runtime.clone());
-            if let Err(refusal) = crate::session::unmounted_store::ensure_removable(&container, id)
+            if let Err(refusal) =
+                crate::session::unmounted_store::ensure_removable_by_hand(&container, id)
             {
                 tracing::warn!(session = id, %refusal, "keeping a sandbox container with its store unmounted");
-                super::progress::sandbox_deferred(id, refusal);
+                super::progress::sandbox_kept(id, &refusal);
                 return Ok(false);
             }
             runtime.remove(&name, false)?;
