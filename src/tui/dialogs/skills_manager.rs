@@ -274,12 +274,19 @@ impl SkillsManagerDialog {
         }) {
             self.selected = index;
         }
+        let silent = self.roots.iter().filter(|root| root.unanswered);
+        let silent: Vec<_> = silent.map(|root| root.label).collect();
         if let Some(outcomes) = resolved.outcomes {
             self.syncing = false;
-            self.info = Some(summarize_sync(&outcomes));
-        } else if let Some(note) = skills_model::unanswered_note(
-            (self.roots.iter().filter(|root| root.unanswered)).map(|root| root.label),
-        ) {
+            let mut info = summarize_sync(&outcomes);
+            if !silent.is_empty() {
+                info = format!(
+                    "{info} No answer from: {}. Check that the drive is connected, then press s again.",
+                    silent.join(", ")
+                );
+            }
+            self.info = Some(info);
+        } else if let Some(note) = skills_model::unanswered_note(silent.into_iter()) {
             self.info = Some(note);
         } else if !self.loading {
             self.info = Some("Refreshed.".to_string());
@@ -1057,6 +1064,32 @@ mod tests {
         dialog.handle_key(key(KeyCode::Char('y')));
         assert!(dialog.rows.is_empty());
         assert!(!dialog.app_dir.join("skills/managed1").exists());
+    }
+
+    #[test]
+    fn a_folder_that_hangs_after_listing_does_not_block_the_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        write_host_skill(&home, "host1");
+        let mut dialog = dialog_in(tmp.path());
+        dialog.show(host_rows(&dialog.roots, &dialog.app_dir));
+
+        skills_model::hang_for_test(&home.join(".claude/skills"));
+        for code in [KeyCode::Enter, KeyCode::Char('a')] {
+            dialog.handle_key(key(code));
+            settle(&mut dialog);
+            let info = dialog.info.take().unwrap();
+            assert!(info.contains("did not answer"), "{info}");
+        }
+
+        let roots = skills_model::skill_roots(&home, |_| None, |_| None);
+        dialog.show_roots(ResolvedRoots {
+            host_rows: Vec::new(),
+            roots,
+            outcomes: Some(Vec::new()),
+        });
+        let info = dialog.info.unwrap();
+        assert!(info.contains("No answer from: Claude"), "{info}");
     }
 
     #[test]

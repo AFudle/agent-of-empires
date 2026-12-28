@@ -76,8 +76,9 @@ impl SkillRoot {
         }
     }
 
+    /// Asks again, since the folder can stop answering after the roots were resolved.
     fn answered(&self) -> Result<&Self, SkillError> {
-        if self.unanswered {
+        if self.unanswered || !unanswered(HashSet::from([self.dir.clone()])).is_empty() {
             return Err(SkillError::Unanswered(format!(
                 "The {} skills folder {} did not answer, so nothing was changed there. Check \
                  that the drive it is on is connected, then try again.",
@@ -99,6 +100,7 @@ static ANSWERED: Condvar = Condvar::new();
 /// The ones of `dirs` that do not answer within [`ANSWER_WAIT`]. A thread blocked on a hung mount
 /// cannot be stopped, so each folder has at most one, which later calls find still waiting.
 fn unanswered(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
+    let mut unasked = HashSet::new();
     let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
     for dir in &dirs {
         if asked.contains_key(dir) {
@@ -119,6 +121,7 @@ fn unanswered(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
             }
             Err(error) => {
                 warn!(target: "session.skills", dir = %dir.display(), %error, "could not check a skills folder");
+                unasked.insert(dir.clone());
             }
         }
     }
@@ -130,7 +133,7 @@ fn unanswered(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
         let Some(left) = left else {
             return dirs
                 .into_iter()
-                .filter(|dir| asked.contains_key(dir))
+                .filter(|dir| asked.contains_key(dir) || unasked.contains(dir))
                 .collect();
         };
         asked = ANSWERED
