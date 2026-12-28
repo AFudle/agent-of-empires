@@ -5076,7 +5076,11 @@ async fn create_holds_a_structured_fork_to_the_parents_agent_and_profile() {
     parent.view = crate::session::View::Structured;
     parent.acp_session_id = Some(acp_id.into());
     let parent_id = parent.id.clone();
-    let state = crate::server::test_support::build_test_app_state(vec![parent]);
+    let mut builtin = parent.clone();
+    builtin.id = "builtin".into();
+    builtin.agent_name = None;
+    builtin.acp_session_id = Some("21111111-1111-4111-8111-111111111111".into());
+    let state = crate::server::test_support::build_test_app_state(vec![parent, builtin]);
 
     // `fork_from`, from the served "test" profile.
     for (agent_name, refusal) in [
@@ -5128,6 +5132,21 @@ async fn create_holds_a_structured_fork_to_the_parents_agent_and_profile() {
             source_store: None,
         }
     );
+
+    // A built-in parent forks into another profile, without its children.
+    let request = create_body_from_json(serde_json::json!({
+        "path": project.path(), "profile": "test", "tool": "claude", "view": "structured",
+    }));
+    let seed = create::resolve_canonical_fork_seed(&state, &request, "builtin")
+        .await
+        .unwrap();
+    assert!(matches!(
+        seed,
+        crate::session::ForkSeed::Structured {
+            parent_session_id: None,
+            ..
+        }
+    ));
 }
 
 /// The create path through to the launch: a broken hop leaves the fork without children.
@@ -5146,44 +5165,72 @@ async fn a_structured_fork_create_hands_the_parents_subagents_to_the_launch() {
         CREATING_DOCKER,
     );
     let project = tempfile::tempdir().unwrap();
-    // (sandboxed, parent row, its conversation, its subagent)
-    let [host, boxed] = ["1", "2"].map(|n| format!("{n}1111111-1111-4111-8111-111111111111"));
-    let cases = [
-        (false, "host", &host, "host-child"),
-        (true, "boxed", &boxed, "boxed-child"),
+    // (row, its conversation, sandboxed, its profile); each has its own transcript and child.
+    let [host, local, foreign, mixed] =
+        ["1", "2", "3", "4"].map(|n| format!("{n}1111111-1111-4111-8111-111111111111"));
+    let sources = [
+        ("host", &host, false, "test"),
+        ("a-local", &local, true, "test"),
+        ("z-foreign", &local, true, "other"),
+        ("a-foreign", &foreign, true, "other"),
+        ("z-local", &foreign, true, "test"),
+        ("mixed-boxed", &mixed, true, "test"),
+        ("mixed-host", &mixed, false, "other"),
     ];
-    let parents = cases.map(|(sandboxed, id, acp, _)| fork_source(id, acp, sandboxed));
-    support::seed_instances_on_disk_for_test("test", parents.to_vec());
+    let store_of = |id: &str| {
+        let home = dirs::home_dir().unwrap();
+        crate::session::config::container_config::sandbox_store_dir("claude", &home, None, id)
+            .unwrap()
+            .unwrap()
+    };
+    let transcript = |row: &str, acp: &str| {
+        store_of(row)
+            .join("projects/p")
+            .join(format!("{acp}.jsonl"))
+    };
+    let rows = sources.map(|(id, acp, sandboxed, profile)| {
+        let mut row = fork_source(id, acp, sandboxed);
+        row.source_profile = profile.into();
+        if sandboxed {
+            std::fs::write(transcript(id, acp), format!("{id}\n")).unwrap();
+        }
+        row
+    });
+    let own = rows.iter().filter(|row| row.source_profile == "test");
+    support::seed_instances_on_disk_for_test("test", own.cloned().collect());
     let (launcher, launched) = support::capturing_launcher(|config| {
         let ids = config.fork_children.iter().map(|c| c.session_id.clone());
         ids.collect::<Vec<_>>()
     });
-    // Another profile's row has the lowest id, so its store is picked; the children still
-    // come from this profile's one row.
-    let mut foreign = fork_source("a-foreign", &boxed, true);
-    foreign.source_profile = "other".into();
-    let mut loaded = parents.to_vec();
-    loaded.push(foreign);
-    let state = support::build_test_app_state_with_launcher(loaded, launcher);
+    let state = support::build_test_app_state_with_launcher(rows.to_vec(), launcher);
     support::refresh_canonical_metadata_for_test(&state).await;
-    for (sandboxed, parent_id, acp_id, child) in cases {
+    for (id, acp, ..) in sources {
         let subagent = serde_json::from_value(serde_json::json!({
-            "session_id": child, "parent_session_id": acp_id,
+            "session_id": format!("{id}-child"), "parent_session_id": acp,
         }))
         .unwrap();
         let assigned = Event::AcpSessionAssigned {
-            acp_session_id: acp_id.clone(),
+            acp_session_id: acp.clone(),
         };
         let updated = Event::SubagentUpdated {
             subagent,
             at: crate::time::Timestamp::now(),
         };
-        let store = &state.acp_event_store;
-        store.record(parent_id, 1, &assigned).unwrap();
-        store.record(parent_id, 2, &updated).unwrap();
+        state.acp_event_store.record(id, 1, &assigned).unwrap();
+        state.acp_event_store.record(id, 2, &updated).unwrap();
+    }
 
+    // (conversation, the row whose store is copied, the row whose children are)
+    for (acp, store, parent) in [
+        (&host, None, Some("host")),
+        (&local, Some("a-local"), Some("a-local")),
+        // The picked store is another profile's: neither its children nor `z-local`'s.
+        (&foreign, Some("a-foreign"), None),
+        // A host source, so not the sandboxed row's children.
+        (&mixed, None, None),
+    ] {
         let request = serde_json::json!({
-            "path": project.path(), "tool": "claude", "view": "structured", "fork_from": acp_id,
+            "path": project.path(), "tool": "claude", "view": "structured", "fork_from": acp,
         });
         let (status, _, body) = post_create_raw(&state, request).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -5192,16 +5239,21 @@ async fn a_structured_fork_create_hands_the_parents_subagents_to_the_launch() {
             !state.session_service.has_profile_creation("test")
         })
         .await;
-        assert_eq!(launched.lock().unwrap().last().unwrap(), &[child]);
-        // A restart that re-attaches the pending fork reads the roster from its row.
+        let children: Vec<_> = parent.iter().map(|id| format!("{id}-child")).collect();
+        assert_eq!(launched.lock().unwrap().last().unwrap(), &children, "{acp}");
         let rows = support::load_instances_from_disk_for_test("test");
         let fork = rows.iter().find(|row| body["id"] == row.id.as_str());
-        let saved = fork.and_then(|row| row.fork_children.as_ref()).unwrap();
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].session_id, child);
-        assert_eq!(fork.unwrap().fork_source_store.is_some(), sandboxed);
+        let fork = fork.unwrap();
+        assert_eq!(fork.fork_source_store, store.map(store_of), "{acp}");
+        assert_eq!(fork.fork_parent_session_id.as_deref(), parent, "{acp}");
+        let copied = std::fs::read_to_string(transcript(&fork.id, acp)).ok();
+        assert_eq!(copied, store.map(|id| format!("{id}\n")), "{acp}");
+        // A restart that re-attaches the pending fork reads the roster from its row.
+        let saved = fork.fork_children.iter().flatten();
+        let saved: Vec<_> = saved.map(|child| child.session_id.clone()).collect();
+        assert_eq!(saved, children, "{acp}");
     }
-    assert_eq!(launched.lock().unwrap().len(), 2);
+    assert_eq!(launched.lock().unwrap().len(), 4);
 }
 
 /// Installs a plugin that takes over `claude` and declares no store of its own.
