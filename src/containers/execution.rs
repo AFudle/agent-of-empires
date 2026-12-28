@@ -152,6 +152,13 @@ impl RuntimeExecutionSnapshot {
         }
     }
 
+    pub(crate) fn container_runs(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.container_exists(id)?
+            && self
+                .runtime()
+                .is_container_running_with_command(id, &mut self.command(&[]))?)
+    }
+
     pub(crate) fn container_exists(&self, id: &str) -> anyhow::Result<bool> {
         Ok(self
             .runtime()

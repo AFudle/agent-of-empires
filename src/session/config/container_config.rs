@@ -4565,6 +4565,7 @@ mod tests {
         row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
         let sessions = crate::session::get_app_dir().unwrap().join("sessions.json");
         fs::write(sessions, serde_json::to_vec(&[&row]).unwrap()).unwrap();
+        let staged = crate::hooks::declared_sandbox_dir(&row.id).unwrap();
         let store = home
             .join(".codex")
             .join(SANDBOX_PRIVATE_SUBDIR)

@@ -6828,7 +6828,7 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
             state.acp_supervisor.test_insert_worker(case.id).await;
 
             crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
-            let _ = rename_session(
+            let response = rename_session(
                 State(state.clone()),
                 Path(case.id.to_string()),
                 Default::default(),
@@ -6842,6 +6842,13 @@ async fn worktree_edits_quiesce_structured_worker_only_when_its_cwd_moves() {
             )
             .await
             .into_response();
+            if case.linked {
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+                assert_eq!(
+                    response.headers()[crate::daemon::ERROR_CODE_HEADER],
+                    "sandbox_store_linked"
+                );
+            }
 
             assert_eq!(
                 state.acp_supervisor.is_running(case.id).await,

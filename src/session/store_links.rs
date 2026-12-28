@@ -7,8 +7,10 @@ use anyhow::{Context, Result};
 
 use super::config::container_config::{planned_workspace_mounts, sandbox_store_dirs};
 use super::{Instance, MAX_SYMLINK_HOPS};
-use crate::containers::{DockerContainer, VolumeMount};
-use crate::migrations::v033_isolate_sandbox_content::{sandbox_mounts, trashed_container_runs};
+use crate::containers::VolumeMount;
+use crate::migrations::v033_isolate_sandbox_content::{
+    sandbox_mounts, trashed_container_runs, MountOwner,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{} {}", .0.problem(), .0.fix())]
@@ -191,8 +193,8 @@ pub(crate) fn ensure_safe_links(
             .find(|link| is_within(&link.target, &folder) || holds(link))
         {
             // Asked only here: a runtime call for each trashed session would slow every launch.
-            let trashed = owner.as_ref().and_then(|owner| owner.trashed.as_deref());
-            if trashed.is_some_and(|id| !trashed_container_runs(id)) {
+            let trashed = owner.as_ref().and_then(|owner| owner.trashed.as_ref());
+            if trashed.is_some_and(|row| !trashed_container_runs(row)) {
                 continue;
             }
             return Err(SandboxStoreLinked(LinkedStore {
@@ -200,7 +202,7 @@ pub(crate) fn ensure_safe_links(
                 target: link.target.clone(),
                 link_in_folder: holds(link),
                 folder,
-                trashed_container: trashed.map(DockerContainer::generate_name),
+                trashed_container: owner.as_ref().and_then(MountOwner::trashed_container),
                 session: owner.map(|owner| owner.name),
             })
             .into());

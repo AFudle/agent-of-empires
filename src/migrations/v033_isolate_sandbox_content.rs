@@ -914,7 +914,7 @@ fn live_exposure(id: &str) -> Result<Vec<PathBuf>> {
 thread_local! {
     pub(crate) static EXPOSED_SOURCES: std::cell::RefCell<Option<Vec<PathBuf>>> =
         const { std::cell::RefCell::new(None) };
-    /// What [`trashed_container_runs`] answers in test mode.
+    /// What the current runtime answers [`trashed_container_runs`] in test mode.
     pub(crate) static TRASHED_CONTAINER_RUNS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }
@@ -1284,17 +1284,30 @@ fn is_trashed(row: &Value) -> bool {
     row.get("trashed_at").is_some_and(|at| !at.is_null())
 }
 
-/// Whether the container of trashed session `id` may still run, because the stop on the way to
-/// the trash failed. A runtime that cannot answer counts as running.
-pub(crate) fn trashed_container_runs(id: &str) -> bool {
+/// Whether the container of the trashed session `row` may still run, because the stop on the way
+/// to the trash failed. Asks the runtime it was created on and the current one, which can differ.
+/// A runtime that cannot answer counts as running.
+pub(crate) fn trashed_container_runs(row: &Value) -> bool {
     use crate::containers::{DockerContainer, Probe};
+    if let Some(pin) = row.get("sandbox_pin").filter(|pin| !pin.is_null()) {
+        let runs = serde_json::from_value::<crate::session::SandboxPin>(pin.clone())
+            .map_err(anyhow::Error::from)
+            .and_then(|pin| pin.runtime.container_runs(&pin.container_id));
+        if runs.unwrap_or(true) {
+            return true;
+        }
+    }
     if crate::test_mode::on() {
         return TRASHED_CONTAINER_RUNS.with(std::cell::Cell::get);
     }
     !matches!(
-        DockerContainer::from_session_id(id).probe_running(),
+        DockerContainer::from_session_id(row_id(row)).probe_running(),
         Probe::NotRunning
     )
+}
+
+fn row_id(row: &Value) -> &str {
+    row.get("id").and_then(Value::as_str).unwrap_or_default()
 }
 
 /// The stored session a mount belongs to.
@@ -1302,8 +1315,17 @@ pub(crate) fn trashed_container_runs(id: &str) -> bool {
 pub(crate) struct MountOwner {
     /// Quoted, with its place when the session is not in the list.
     pub name: String,
-    /// The id of a trashed session, whose mounts count only while its container runs.
-    pub trashed: Option<String>,
+    /// The row of a trashed session, whose mounts count only while its container runs.
+    pub trashed: Option<Value>,
+}
+
+impl MountOwner {
+    pub fn trashed_container(&self) -> Option<String> {
+        let row = self.trashed.as_ref()?;
+        Some(crate::containers::DockerContainer::generate_name(row_id(
+            row,
+        )))
+    }
 }
 
 /// The folders of its own that AoE mounts writable in the sandbox of `row`: hook status, staged
@@ -1385,7 +1407,7 @@ pub(crate) fn sandbox_mounts(
             } else {
                 ""
             };
-            let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+            let id = row_id(row);
             planned.extend(
                 private_folders(row, id, &home, &config)
                     .into_iter()
@@ -1397,7 +1419,7 @@ pub(crate) fn sandbox_mounts(
             );
             let owner = MountOwner {
                 name: format!("\"{title}\"{place}"),
-                trashed: is_trashed(row).then(|| id.to_owned()),
+                trashed: is_trashed(row).then(|| row.clone()),
             };
             mounts.extend(
                 planned
@@ -1501,7 +1523,7 @@ fn recovery_exposure(
                 }
             }
             match exposed {
-                Some(message) if is_trashed(row) && !trashed_container_runs(id) => {
+                Some(message) if is_trashed(row) && !trashed_container_runs(row) => {
                     found.retirement_only.push((id.to_owned(), message));
                 }
                 Some(message) if is_trashed(row) => found.exposed.push(format!(
@@ -3845,6 +3867,20 @@ mod tests {
             assert!(found.refusal(Some(other)).is_some(), "trashed={trashed}");
         }
         TRASHED_CONTAINER_RUNS.with(|hook| hook.set(false));
+    }
+
+    /// The runtime setting can change after a container was created.
+    #[test]
+    #[serial_test::serial]
+    fn a_trashed_container_is_asked_for_on_the_runtime_it_was_created_on() {
+        for (answer, runs) in [("No such container: c1", false), ("cannot connect", true)] {
+            let runtime = tempfile::tempdir().unwrap();
+            let (pin, calls) =
+                crate::session::test_support::fake_sandbox_pin(runtime.path(), "c1", 1, answer);
+            let row = serde_json::json!({ "id": "2222222222222222", "sandbox_pin": pin });
+            assert_eq!(trashed_container_runs(&row), runs, "{answer}");
+            assert!(calls.exists());
+        }
     }
 
     /// A live sandbox whose mounts cannot be proven still holds any transaction
