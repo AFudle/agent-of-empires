@@ -46,7 +46,7 @@ export type Action =
       kind: "frames";
       frames: AcpFrame[];
       rows?: ActivityRow[];
-      /** Seq the log ended at when `rows`, or without them the rows held, were read. */
+      /** Seq the log ended at when `rows` were read. */
       head?: number;
       oldestSeq?: number;
     }
@@ -353,7 +353,7 @@ function noteWithdrawals(state: AcpState, withdrawn: readonly (readonly [string,
 const withdrawalsIn = (frames: readonly AcpFrame[]) =>
   frames.flatMap(({ seq, event }) =>
     typeof event === "object" && "SessionNotice" in event && !event.SessionNotice.title
-      ? [[`notice-${event.SessionNotice.key}`, seq] as const]
+      ? [[`notice-${event.SessionNotice.key ?? seq}`, seq] as const]
       : [],
   );
 
@@ -376,7 +376,7 @@ export function reducer(state: AcpState, action: Action): AcpState {
       // Frames feed control state; the transcript comes from the server-folded rows.
       let next = action.frames.reduce(applyEvent, state);
       // Frames without rows catch control state up below rows that already reflect them.
-      if (!action.rows) next = { ...next, activity: notWithdrawn(state, state.activity, action.head) };
+      if (!action.rows) next = { ...next, activity: state.activity };
       if (action.rows && action.rows.length > 0)
         next = withServerRows(next, mergeServerRows(next.activity, notWithdrawn(state, action.rows, action.head)));
       next = labelFailedHandoffs(next, failedHandoffsIn(action.frames));

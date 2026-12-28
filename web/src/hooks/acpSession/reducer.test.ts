@@ -741,8 +741,7 @@ describe("integration lost", () => {
     const tail = run(empty(), { kind: "frames", frames: [], rows, oldestSeq: 1 });
     const { frame: old } = frame(4, withdrawal) as Extract<Action, { kind: "frame" }>;
     expect(texts(run(tail, { kind: "frames", frames: [old] }))).toEqual(["p3", "new"]);
-    // The withdrawal at 4 outranks rows read at 3, whichever of the two arrives first.
-    expect(texts(run(tail, { kind: "frames", frames: [old], head: 3 }))).toEqual(["p3"]);
+    // The withdrawal at 4 outranks rows read at 3.
     const late = { rows, head: 3 };
     expect(texts(run(empty(), frame(4, withdrawal), { kind: "transcript_snapshot", ...late }))).toEqual(["p3"]);
     expect(texts(run(empty(), frame(4, withdrawal), { kind: "frames", frames: [], ...late }))).toEqual(["p3"]);

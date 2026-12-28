@@ -174,10 +174,13 @@ async function fetchTail(
     return false;
   }
   signal.throwIfAborted();
+  // Withdrawals the catch-up brings must be known before the tail's rows, which may predate them.
+  const isRows = (a: Action) => a.kind === "frames" && a.rows !== undefined;
+  caughtUp.filter((a) => !isRows(a)).forEach(dispatch);
   if (dropHeldRows) dispatch({ kind: "drop_rows" });
   const head = tailRows.highest_seq;
   dispatch({ kind: "frames", frames: applyFrames ? (tail.frames ?? []) : [], rows, head, oldestSeq: cursor });
-  caughtUp.forEach((a) => dispatch(a.kind === "frames" && !a.rows ? { ...a, head } : a));
+  caughtUp.filter(isRows).forEach(dispatch);
   // The dial reads this ref before React commits the dispatches above, so hand the cursor over explicitly.
   if (reached !== null && reached > lastSeq.current) lastSeq.current = reached;
   setHasMoreOlder(hasMore);
