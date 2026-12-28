@@ -1277,7 +1277,7 @@ pub async fn list_acp_agents(
                 .acp_supervisor
                 .pinned(&id)
                 .await
-                .and_then(|pin| Some((pin.execution.launched?, pin.agent)));
+                .map(|pin| (pin.execution.launched, pin.agent));
             blocking_on_instance_session(&instance, |session| session).await
         }
         None => {
@@ -1304,7 +1304,7 @@ fn acp_agent_entries(
     registry: &crate::acp::AgentRegistry,
     policy: &crate::acp::agent_policy::AgentPolicy,
     session: &crate::session::config::SessionConfig,
-    running: Option<&(Launched, String)>,
+    running: Option<&(Option<Launched>, String)>,
 ) -> Vec<AcpAgentInfo> {
     let mut entries: Vec<AcpAgentInfo> = registry
         .list()
@@ -1316,7 +1316,7 @@ fn acp_agent_entries(
             aliases: session_aliases(registry, session, name),
             current: running.map(|(launched, agent)| {
                 let launches = Launched::of(registry, session, name);
-                already_runs(launched, agent, name, &launches)
+                already_runs(launched.as_ref(), agent, name, &launches)
             }),
             description: spec.description.clone(),
             command: spec.command.clone(),
@@ -1360,11 +1360,13 @@ pub async fn get_option_catalog() -> impl IntoResponse {
     Json(catalog).into_response()
 }
 
-/// Whether a worker launched as `running` for the Session's `agent` already runs what a
-/// switch to `name` launches.
-fn already_runs(running: &Launched, agent: &str, name: &str, launches: &Launched) -> bool {
-    running == launches
-        && (name == agent || matches!(running, Launched::Row { id, .. } if id == name))
+/// Whether the Session's `agent`, launched as `running`, already runs what a switch to `name`
+/// launches. A worker that recorded no launch is known by its id alone.
+fn already_runs(running: Option<&Launched>, agent: &str, name: &str, launches: &Launched) -> bool {
+    running.map_or(name == agent, |running| {
+        running == launches
+            && (name == agent || matches!(running, Launched::Row { id, .. } if id == name))
+    })
 }
 
 /// Why a switch target is certain not to start.
@@ -1523,9 +1525,7 @@ async fn check_switch_target(
                 )
                     .into_response()
             })?;
-    let already = running.map_or(from_agent == target, |running| {
-        already_runs(&running, &from_agent, target, &launches)
-    });
+    let already = already_runs(running.as_ref(), &from_agent, target, &launches);
     if already {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -2125,11 +2125,12 @@ mod tests {
         };
         let plain = crate::session::config::SessionConfig::default();
         for (session, launched, agent, current) in [
-            (&plain, row.clone(), "zeta", true),
-            (&plain, builtin, "zeta-acp", false),
-            (&session, row, "zeta-acp", false),
-            (&session, Launched::OwnCommand, "zeta-acp", true),
-            (&session, Launched::OwnCommand, "claude", false),
+            (&plain, Some(row.clone()), "zeta", true),
+            (&plain, Some(builtin), "zeta-acp", false),
+            (&session, Some(row), "zeta-acp", false),
+            (&session, Some(Launched::OwnCommand), "zeta-acp", true),
+            (&session, Some(Launched::OwnCommand), "claude", false),
+            (&plain, None, "zeta-acp", true),
         ] {
             let running = (launched, agent.to_string());
             let entries = acp_agent_entries(&registry, &policy, session, Some(&running));
