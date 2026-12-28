@@ -260,8 +260,14 @@ async fn view(profile: &str, local: bool, args: SkillViewArgs) -> Result<()> {
     } else {
         print!("{}", skill.content);
         if let Some(location) = &skill.location {
+            let needs = if local {
+                format!(" (needs a daemon that serves profile {profile})")
+            } else {
+                String::new()
+            };
             eprintln!(
-                "note: to copy this skill into AoE, run: aoe skill adopt {} {} --location {}",
+                "note: to copy this skill into AoE, run: {} adopt {} {} --location {}{needs}",
+                skill_command(local.then_some(profile)),
                 shell_words::quote(&args.source),
                 shell_words::quote(&args.directory),
                 shell_words::quote(location)
@@ -394,10 +400,16 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
         .iter()
         .find(|root| !args.replace.is_empty() && !locations.contains_key(*root))
     {
+        let only: String = args
+            .replace
+            .iter()
+            .map(|skill| format!(" --only {}", shell_words::quote(skill)))
+            .collect();
         bail!(
             "Nothing was replaced: --replace needs the folder you checked for {root}. Run \
-             `aoe skill sync --root {root}`, look at the skill it reports, then run the \
-             command it prints."
+             `{} sync --root {root}{only}`, look at the skill it reports, then run the \
+             command it prints.",
+            skill_command(named)
         );
     }
     let body = serde_json::json!({
@@ -431,13 +443,7 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
         }
         for outcome in &outcomes {
             if outcome.replaceable {
-                println!(
-                    "To replace {0}, look at {0} in {1} first, then run: aoe skill sync --root {2} --replace {3}",
-                    outcome.directory,
-                    outcome.location,
-                    shell_words::quote(&format!("{}={}", outcome.root, outcome.location)),
-                    shell_words::quote(&outcome.directory)
-                );
+                println!("{}", replace_hint(named, outcome));
             }
         }
     }
@@ -450,6 +456,26 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
         bail!("the sync had {failed} error(s), listed above");
     }
     Ok(())
+}
+
+/// `aoe skill` with the `-p` this command was given.
+fn skill_command(named: Option<&str>) -> String {
+    match named {
+        Some(profile) => format!("aoe -p {} skill", shell_words::quote(profile)),
+        None => "aoe skill".to_string(),
+    }
+}
+
+fn replace_hint(named: Option<&str>, outcome: &skills_model::SyncOutcome) -> String {
+    let skill = shell_words::quote(&outcome.directory);
+    format!(
+        "To replace {0}, look at {0} in {1} first, then run: {2} sync --root {3} --only {skill} \
+         --replace {skill}",
+        outcome.directory,
+        outcome.location,
+        skill_command(named),
+        shell_words::quote(&format!("{}={}", outcome.root, outcome.location)),
+    )
 }
 
 /// Splits each `ID[=LOCATION]` into the ids and the locations by id.
@@ -496,6 +522,22 @@ fn skill_error(error: SkillError) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replace_hint_keeps_the_profile_and_touches_one_skill() {
+        let outcome = skills_model::SyncOutcome {
+            root: "claude-user".into(),
+            location: "/my store/skills".into(),
+            directory: "review".into(),
+            status: skills_model::SyncStatus::Conflict,
+            replaceable: true,
+            message: None,
+        };
+        assert!(replace_hint(Some("work"), &outcome).ends_with(
+            "run: aoe -p work skill sync --root 'claude-user=/my store/skills' --only review \
+             --replace review"
+        ));
+    }
 
     #[test]
     fn only_cityhall_or_an_unreached_daemon_reads_local_files() {

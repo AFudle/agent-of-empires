@@ -264,6 +264,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
       () =>
         syncSkills({
           roots: [outcome.root],
+          directories: [outcome.directory],
           replace: [outcome.directory],
           locations: { [outcome.root]: outcome.location },
         }),

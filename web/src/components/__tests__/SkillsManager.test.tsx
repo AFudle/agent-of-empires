@@ -245,6 +245,7 @@ describe("SkillsManager", () => {
     await waitFor(() =>
       expect(syncSkills).toHaveBeenLastCalledWith({
         roots: ["claude-user"],
+        directories: ["mine"],
         replace: ["mine"],
         locations: { "claude-user": "/seen/skills" },
       }),
