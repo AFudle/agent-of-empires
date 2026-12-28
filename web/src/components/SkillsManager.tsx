@@ -214,14 +214,14 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
     call: () => Promise<T>,
     fallback: string,
     onOk: (result: T) => Promise<void> | void,
-    onError?: (result: T) => void,
+    onError?: (result: T) => string | void,
   ) => {
     setBusy(true);
     const result = await call();
     setBusy(false);
     if (!result.ok) {
-      onError?.(result);
-      setNotice(result.error ?? fallback);
+      const next = onError?.(result);
+      setNotice([result.error ?? fallback, next].filter(Boolean).join(" "));
       return;
     }
     await onOk(result);
@@ -279,6 +279,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
         if (status !== 409) return;
         setSyncOutcomes(null);
         void reload();
+        return `To see this conflict again, select ${outcome.directory} under Managed and press Share this skill.`;
       },
     );
 

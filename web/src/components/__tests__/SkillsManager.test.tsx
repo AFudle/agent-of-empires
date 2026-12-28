@@ -3,7 +3,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import type { SkillDetail, SkillMutationResult, SkillSummary, SkillSyncResult, SkillsResponse } from "../../lib/api";
+import type {
+  SkillDetail,
+  SkillMutationResult,
+  SkillSummary,
+  SkillSyncOutcome,
+  SkillSyncResult,
+  SkillsResponse,
+} from "../../lib/api";
 
 const fetchSkills = vi.fn<[], Promise<SkillsResponse | null>>();
 const fetchSkill = vi.fn<[string, string], Promise<SkillDetail | null>>();
@@ -254,6 +261,25 @@ describe("SkillsManager", () => {
     // button and the conflict/error list disappear; the summary reflects it.
     expect(await screen.findByText("1 shared, 1 conflict")).toBeTruthy();
     expect(screen.queryByLabelText("Replace mine in claude-user")).toBeNull();
+  });
+
+  it("says how to bring a conflict back when the folder moved before Replace", async () => {
+    const conflict: SkillSyncOutcome = {
+      root: "claude-user",
+      location: "/seen/skills",
+      directory: "mine",
+      status: "conflict",
+      replaceable: true,
+      message: null,
+    };
+    syncSkills
+      .mockResolvedValueOnce({ ok: true, outcomes: [conflict] })
+      .mockResolvedValueOnce({ ok: false, status: 409, error: "The folder moved.", outcomes: [] });
+    render(<SkillsManager />);
+
+    fireEvent.click(await screen.findByText("Share with all agents"));
+    fireEvent.click(await screen.findByLabelText("Replace mine in claude-user"));
+    expect(await screen.findByText(/The folder moved\. .*select mine under Managed and press Share/)).toBeTruthy();
   });
 
   it("shares only the selected skill, scoping the sync request to its directory", async () => {
