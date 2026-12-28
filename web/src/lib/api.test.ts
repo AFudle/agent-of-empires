@@ -2303,3 +2303,8 @@ it("counts a delete without an answer as done while a word the Daemon keeps apar
   fetchSpy.mockResolvedValueOnce(json({ words: [speechWord("ΟΔΟΣ")], hinted: 1 }));
   expect((await api.deleteSpeechWord("οδος")).ok).toBe(true);
 });
+
+it("returns the folder an adopted skill was copied from", async () => {
+  fetchSpy.mockResolvedValueOnce(json({ ok: true, directory: "review", location: "/read/skills" }));
+  expect(await api.adoptSkill("claude-user", "review")).toMatchObject({ location: "/read/skills" });
+});

@@ -301,7 +301,8 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
       () => adoptSkill(root, selected.directory, detail?.location),
       "Could not adopt skill.",
       async (result) => {
-        setNotice(`Skill adopted from ${result.location} into AoE's managed store.`);
+        const from = result.location ? ` from ${result.location}` : "";
+        setNotice(`Skill adopted${from} into AoE's managed store.`);
         await load(`aoe-managed:${result.directory ?? selected.directory}`);
       },
       () => void reload(),

@@ -4590,6 +4590,7 @@ async function skillMutation(url: string, method: string, body?: unknown): Promi
       body === undefined ? { method } : jsonInit(method, body),
       (p) => ({
         directory: (p.directory as string | null | undefined) ?? undefined,
+        location: (p.location as string | null | undefined) ?? undefined,
       }),
     );
   } catch (error) {
