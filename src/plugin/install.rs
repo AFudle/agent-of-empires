@@ -5183,7 +5183,7 @@ mod tests {
                 default_dir: ".example".into(),
                 export_default: false,
                 pin_per_conversation: true,
-                conversation_files: None,
+                transcript: None,
             }),
             ..Default::default()
         };
@@ -5265,6 +5265,7 @@ mod tests {
                 }),
                 profile: AcpProfile::default(),
                 failure_policy: AcpFailurePolicy::Refuse,
+                transcript_shared_with_cli: None,
             }),
             ..Default::default()
         }

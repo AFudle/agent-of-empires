@@ -74,6 +74,9 @@ pub struct ResolvedAcpAgent {
     /// The `store` of the same entry, which the launch environment was routed by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_store: Option<aoe_plugin_api::agent_integration::AgentStoreDeclaration>,
+    /// The adapter's session id is the id `paired_tool`'s CLI resumes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transcript_shared_with_cli: bool,
 }
 
 impl ResolvedAcpAgent {
@@ -119,6 +122,7 @@ impl ResolvedAcpAgent {
             unavailable: None,
             declared_profile: None,
             declared_store: None,
+            transcript_shared_with_cli: paired_tool == Some("claude"),
         }
     }
 
@@ -229,6 +233,7 @@ impl ResolvedAcpAgent {
             unavailable: None,
             declared_profile: None,
             declared_store: None,
+            transcript_shared_with_cli: acp.transcript_shared_with_cli.unwrap_or(false),
         })
     }
 
