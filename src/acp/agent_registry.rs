@@ -370,6 +370,9 @@ impl AgentRegistry {
             let mut entries = plugin.manifest.agent_integrations.iter();
             agent.declared_store = entries
                 .find(|entry| entry.tool == *tool)
+                .filter(|entry| {
+                    crate::plugin::agent_integration::applies_store(&plugin.manifest, entry)
+                })
                 .and_then(|entry| entry.store.clone());
             if profile.is_some_and(|declared| {
                 SessionProfile::trusted(agent.provenance)

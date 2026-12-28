@@ -1,5 +1,6 @@
 //! Bringing a worker up: admission, spawn, attach, and the launch environment.
 
+use aoe_plugin_api::agent_integration::AgentStoreDeclaration;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -725,15 +726,13 @@ impl<S: BroadcastSink> Supervisor<S> {
             admitted.as_deref(),
             wrapper_substitution.as_ref(),
         );
+        let store = crate::acp::acp_client::launch_store(store_agent, admitted.as_deref());
         let mut claude_store_pin = req.claude_store_pin.clone().filter(|pin| {
             req.sandbox_info.is_none()
                 && store_agent.map(crate::session::capture::store::native_name)
                     == Some(pin.agent.as_str())
         });
-        if let Some(pin) = claude_store_pin
-            .as_ref()
-            .filter(|pin| crate::session::capture::store::declared_store(&pin.agent).is_none())
-        {
+        if let Some(pin) = claude_store_pin.as_ref().filter(|_| store.is_none()) {
             return Err(SupervisorError::InvalidAgentCommand(format!(
                 "The {} plugin no longer says how to open the folder this conversation is saved in, {}. The files are still there. Use a plugin version that declares its store, then start the session again, or switch this session to another agent.",
                 pin.agent,
@@ -741,33 +740,35 @@ impl<S: BroadcastSink> Supervisor<S> {
             )));
         }
         let (target, native) = launch_keys(&req.agent, &wrapper_substitution);
-        let claude_config_dir =
-            apply_claude_store_pin(&mut host_environment, claude_store_pin.as_ref()).or_else(
-                || {
-                    if req.sandbox_info.is_some() {
-                        return None;
-                    }
-                    apply_declared_config_dir(
-                        &mut host_environment,
-                        &mut claude_store_pin,
-                        req.stored_acp_session_id.is_some(),
-                        &resolved_cfg,
-                        store_agent,
-                        &req.tool,
-                        (target, native),
-                    )
-                },
-            );
+        let claude_config_dir = apply_claude_store_pin(
+            &mut host_environment,
+            claude_store_pin.as_ref(),
+            store.as_ref(),
+        )
+        .or_else(|| {
+            if req.sandbox_info.is_some() {
+                return None;
+            }
+            apply_declared_config_dir(
+                &mut host_environment,
+                &mut claude_store_pin,
+                req.stored_acp_session_id.is_some(),
+                &resolved_cfg,
+                (store_agent, store.as_ref()),
+                &req.tool,
+                (target, native),
+            )
+        });
 
         // The request may not choose the store its conversation is recorded in. One loaded without
         // a pin has no recorded store, so it keeps the variable that found it before.
         let unpinned_load = req.sandbox_info.is_none()
             && req.stored_acp_session_id.is_some()
             && claude_store_pin.is_none();
-        let store_variable = store_agent
+        let store_variable = store
+            .as_ref()
             .filter(|_| !unpinned_load)
-            .and_then(crate::session::capture::store::declared_store)
-            .map(|store| store.config_dir_env);
+            .map(|store| store.config_dir_env.clone());
         let mut provider_env = req.provider_env.clone();
         provider_env.retain(|(key, _)| {
             let denied = Some(key) == store_variable.as_ref();
@@ -2200,7 +2201,7 @@ pub(super) fn apply_declared_config_dir(
     pin: &mut Option<crate::session::capture::ClaudeStorePin>,
     loads_conversation: bool,
     cfg: &crate::session::Config,
-    store_agent: Option<&str>,
+    (store_agent, launch_store): (Option<&str>, Option<&AgentStoreDeclaration>),
     tool: &str,
     (target, native): (&str, &str),
 ) -> Option<std::path::PathBuf> {
@@ -2209,7 +2210,7 @@ pub(super) fn apply_declared_config_dir(
     let declared_store = crate::session::capture::store::declared_store;
     let own = store_agent
         .filter(|agent| native_of(agent).is_none())
-        .and_then(|agent| Some((agent, declared_store(agent)?)));
+        .and_then(|agent| Some((agent, launch_store?.clone())));
     if own.is_some() && loads_conversation {
         return None;
     }
@@ -2280,7 +2281,7 @@ pub(super) fn apply_declared_config_dir(
                 store: route.dir,
                 exported_default_store: Some(false),
             });
-            return apply_claude_store_pin(environment, pin.as_ref());
+            return apply_claude_store_pin(environment, pin.as_ref(), Some(&store));
         }
         route.dir
     } else {
@@ -2338,6 +2339,7 @@ pub fn declared_config_key<'a>(
 pub(super) fn apply_claude_store_pin(
     environment: &mut Vec<(String, String)>,
     pin: Option<&crate::session::capture::ClaudeStorePin>,
+    store: Option<&AgentStoreDeclaration>,
 ) -> Option<std::path::PathBuf> {
     let pin = pin?;
     let value = |key: &str| {
@@ -2350,8 +2352,8 @@ pub(super) fn apply_claude_store_pin(
             .filter(|value| !value.is_empty())
     };
     let home = value("HOME").map(std::path::PathBuf::from);
-    let store = crate::session::capture::store::declared_store(&pin.agent)?;
-    let export = pin.exports(&store, home.as_deref());
+    let store = store?;
+    let export = pin.exports(store, home.as_deref());
     environment.retain(|(key, _)| *key != store.config_dir_env);
     if export {
         environment.push((
@@ -3732,6 +3734,7 @@ time.sleep(60)
                     store: store.to_path_buf(),
                     exported_default_store: provenance,
                 }),
+                crate::session::capture::store::declared_store("claude").as_ref(),
             );
             let exported = environment
                 .iter()

@@ -152,7 +152,26 @@ pub(crate) fn store_agent<'a>(
     }
 }
 
+/// The store a host launch routes and records by. A plugin agent's is the admitted row's, so a
+/// plugin update during the launch cannot split the environment from the record.
+pub(crate) fn launch_store(
+    store_agent: Option<&str>,
+    admitted: Option<&crate::acp::resolved_agent::ResolvedAcpAgent>,
+) -> Option<aoe_plugin_api::agent_integration::AgentStoreDeclaration> {
+    let native = crate::session::capture::store::native_name(store_agent?);
+    match crate::agents::native_definition(native) {
+        Some(definition) => definition.native_store.cloned(),
+        None => admitted?.declared_store.clone(),
+    }
+}
+
 impl SpawnConfig {
+    pub(crate) fn launch_store(
+        &self,
+    ) -> Option<aoe_plugin_api::agent_integration::AgentStoreDeclaration> {
+        launch_store(self.store_agent(), self.admitted.as_deref())
+    }
+
     pub(crate) fn store_agent(&self) -> Option<&str> {
         store_agent(
             &self.agent_key,
@@ -352,9 +371,7 @@ pub(super) fn apply_env_filter(
 
 /// Applies the pin after ambient, inherited, allowlist, and provider layers.
 pub(super) fn apply_claude_store_route(cmd: &mut std::process::Command, config: &SpawnConfig) {
-    let Some((pin, store)) = config.claude_store_pin.as_ref().and_then(|pin| {
-        crate::session::capture::store::declared_store(&pin.agent).map(|store| (pin, store))
-    }) else {
+    let Some((pin, store)) = config.claude_store_pin.as_ref().zip(config.launch_store()) else {
         return;
     };
     let home = config
@@ -448,7 +465,7 @@ pub(super) fn native_store_snapshot(
         return None;
     }
     let agent = config.store_agent()?;
-    let store = crate::session::capture::store::declared_store(agent)?;
+    let store = config.launch_store()?;
     let value = |name: &str| {
         overrides
             .iter()
@@ -1059,6 +1076,30 @@ mod tests {
             applied.get("ANTHROPIC_API_KEY").map(String::as_str),
             Some("request-auth")
         );
+    }
+
+    /// The installed plugins no longer name this agent's store: the launch still records under
+    /// the declaration it was admitted with, which its environment was routed by.
+    #[test]
+    fn native_snapshot_records_by_the_admitted_store() {
+        use crate::acp::resolved_agent::ResolvedAcpAgent;
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let mut config = env_test_spawn_config(home.clone());
+        let mut row = ResolvedAcpAgent::builtin("zeta-acp", "zeta", &[], "Zeta");
+        row.paired_tool = Some("zeta".into());
+        row.declared_store = serde_json::from_value(
+            serde_json::json!({"config_dir_env": "ZETA_HOME", "default_dir": ".zeta"}),
+        )
+        .unwrap();
+        config.admitted = Some(Box::new(row));
+        let environment = [(
+            "ZETA_HOME".to_string(),
+            home.join("work").display().to_string(),
+        )];
+        let command = std::process::Command::new("/bin/true");
+        let snapshot = native_store_snapshot(&config, &command, &environment).unwrap();
+        assert_eq!(snapshot.stores, [home.join("work")]);
     }
 
     #[test]
