@@ -149,6 +149,14 @@ macro_rules! container_prefix {
     };
 }
 
+/// A relative PATH entry gives a relative `p`, which a link's target and a later `cd` would read
+/// from another directory. Call it once PATH has been compared with `p`.
+macro_rules! absolute_prefix {
+    () => {
+        r#"case $p in /*) ;; *) p=$PWD/$p;; esac; "#
+    };
+}
+
 /// `sh -c <this> sh <binary> <package>`. `--force` lets npm replace a link it did not make, and
 /// `--globalconfig` keeps the image's registry and proxy settings, which npm looks up under the
 /// prefix. It fails when PATH does not find the new copy. With the prefix off PATH, a version
@@ -172,6 +180,7 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
 const CONTAINER_STAGE_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"case ":$PATH:" in *":$p/bin:"*) ;; *) echo "$p/bin is not on PATH" >&2; exit 1;; esac; "#,
+    absolute_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; n="$t/$6"; mkdir -p "$t"; mkdir "$n"; cd "$n"; "#,
     r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
     r#"[ "$(cat package.json package-lock.json | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)" = "$5" ] "#,
@@ -182,15 +191,19 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 );
 
 /// Switches PATH to the staged version, with the same arguments. A rename moves the link, so an
-/// interruption leaves the old version or the new one. It runs on its own once the approval is
+/// interruption leaves the old version or the new one, and fails unless PATH then runs the new one.
+/// It runs on its own once the approval is
 /// checked again, so an npm run that outlives the request or the Daemon never gets here.
 /// It removes the version its link had and any an hour old, such as one of an earlier lock, never
 /// one another install just staged or one a connector still runs from (`CONTAINER_LAUNCH_SCRIPT`).
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
+    absolute_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$6"; [ -x "$t/$6/$3" ]; "#,
     r#"mkdir -p "$p/bin"; : > "$t/$6/.aoe-root"; o=$(readlink "$p/bin/$1" || :); "#,
-    r#"ln -s "$t/$6/$3" "$l"; mv -f "$l" "$p/bin/$1"; "#,
+    r#"ln -s "$t/$6/$3" "$l"; mv -f "$l" "$p/bin/$1"; hash -r; "#,
+    r#"[ "$(command -v "$1")" -ef "$t/$6/$3" ] || "#,
+    r#"{ echo "PATH does not run the new $1 in $p/bin." >&2; exit 1; }; "#,
     r#"drop() { for r in "$1"/.run.*; do "#,
     r#"if [ -e "$r" ] && kill -0 "${r##*.}" 2>/dev/null; then return; fi; done; rm -rf "$1" || :; }; "#,
     r#"case $o in "$t"/*) o=${o#"$t"/}; drop "$t/${o%%/*}";; esac; "#,
@@ -200,6 +213,7 @@ const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
 /// Removes a staged version unless PATH was switched to it, with the same arguments.
 const CONTAINER_DISCARD_SCRIPT: &str = concat!(
     container_prefix!(),
+    absolute_prefix!(),
     r#"n="$p/lib/aoe-plugin-adapters/$2/$6"; "#,
     r#"[ "$(readlink "$p/bin/$1")" = "$n/$3" ] || rm -rf "$n""#,
 );
@@ -295,15 +309,15 @@ impl NpmInstall {
     }
 
     /// The same install as a shell command to run by hand where the Daemon runs.
-    fn by_hand(&self, session_id: &str, path: Option<&str>) -> String {
+    fn by_hand(&self, session_id: &str, options: &[String]) -> String {
         let Some(lock) = &self.plugin else {
-            return shell_words::join(exec_argv(session_id, path, false, &self.steps("")[0]));
+            return shell_words::join(exec_argv(session_id, options, false, &self.steps("")[0]));
         };
         let file = |name| shell_words::quote(&lock.dir.join(name).to_string_lossy()).into_owned();
         // Each run needs a version dir of its own, so the shell names it.
         let steps = self.steps("");
         let exec = |step: &[String], stdin| {
-            let argv = exec_argv(session_id, path, stdin, &step[..step.len() - 1]);
+            let argv = exec_argv(session_id, options, stdin, &step[..step.len() - 1]);
             format!(r#"{} "$v""#, shell_words::join(argv))
         };
         format!(
@@ -316,27 +330,33 @@ impl NpmInstall {
     }
 }
 
-/// The PATH the Session's launch sets in its container, when the sandbox environment has one.
-fn launch_path(instance: &crate::session::Instance) -> Option<String> {
+/// The `exec` options that give a command the launch's directory, from which a relative PATH entry
+/// resolves, and the PATH the sandbox environment sets, when it sets one.
+fn launch_options(instance: &crate::session::Instance) -> Vec<String> {
     use crate::session::environment::{collect_environment, resolved_sandbox_config};
-    let sandbox = instance.sandbox_info.as_ref()?;
+    let Some(sandbox) = instance.sandbox_info.as_ref() else {
+        return Vec::new();
+    };
     let config = resolved_sandbox_config(&instance.source_profile, instance.repo_config_path());
-    collect_environment(&config, sandbox)
+    let path = collect_environment(&config, sandbox)
         .iter()
         .find(|entry| entry.key() == "PATH")
-        .map(|entry| entry.value().to_string())
+        .map(|entry| format!("PATH={}", entry.value()));
+    // Without a pinned workdir, `exec` starts in the container's own, which the launch reads too.
+    let workdir = sandbox.container_workdir.clone().into_iter();
+    workdir
+        .flat_map(|dir| ["-w".to_string(), dir])
+        .chain(path.into_iter().flat_map(|path| ["-e".to_string(), path]))
+        .collect()
 }
 
-/// `<runtime> exec` of `command` in the session's container, on the launch's `path`.
-fn exec_argv(session_id: &str, path: Option<&str>, stdin: bool, command: &[String]) -> Vec<String> {
+/// `<runtime> exec` of `command` in the session's container, with the launch's `options`.
+fn exec_argv(session_id: &str, options: &[String], stdin: bool, command: &[String]) -> Vec<String> {
     [crate::containers::runtime_binary(), "exec"]
         .into_iter()
         .chain(stdin.then_some("-i"))
         .map(str::to_string)
-        .chain(
-            path.into_iter()
-                .flat_map(|path| ["-e".to_string(), format!("PATH={path}")]),
-        )
+        .chain(options.iter().cloned())
         .chain([crate::containers::DockerContainer::generate_name(
             session_id,
         )])
@@ -347,7 +367,7 @@ fn exec_argv(session_id: &str, path: Option<&str>, stdin: bool, command: &[Strin
 /// Install inside the session's running sandbox container via `<runtime> exec`.
 async fn install_in_container(
     session_id: &str,
-    path: Option<&str>,
+    options: &[String],
     install: &NpmInstall,
     owner: Option<&AdapterRef>,
 ) -> Result<std::process::Output, Response> {
@@ -355,7 +375,7 @@ async fn install_in_container(
         return Err(refusal(InstallBlock::ContainerNotRunning, None));
     }
     let exec = |step: &[String], stdin: Option<&[u8]>, limit, late: &'static str| {
-        let argv = exec_argv(session_id, path, stdin.is_some(), step);
+        let argv = exec_argv(session_id, options, stdin.is_some(), step);
         let mut command = tokio::process::Command::new(&argv[0]);
         command.args(&argv[1..]);
         let failed = format!("`{} exec` failed to start", argv[0]);
@@ -575,7 +595,7 @@ pub async fn agent_install_info(
         sandboxed: instance.is_sandboxed(),
         container_install_command: install
             .filter(|_| instance.is_sandboxed())
-            .map(|install| install.by_hand(&id, launch_path(&instance).as_deref())),
+            .map(|install| install.by_hand(&id, &launch_options(&instance))),
         doctor_command: pinned
             .filter(|_| managed_by == Some(InstallBlock::AutoInstallOff))
             .map(|adapter| adapter.install_command()),
@@ -740,8 +760,8 @@ pub async fn install_agent(
     };
 
     let installed = if instance.is_sandboxed() {
-        let path = launch_path(&instance);
-        install_in_container(&id, path.as_deref(), &install, owner.as_ref()).await
+        let options = launch_options(&instance);
+        install_in_container(&id, &options, &install, owner.as_ref()).await
     } else {
         install_on_host(&install.package).await
     };
@@ -958,13 +978,14 @@ package_dir = "adapter"
             command.contains(" sh aoe-connector-") && !command.contains(" sh claude-agent-acp "),
             "the image's copy keeps its name: {command}"
         );
-        // The install searches the PATH the launch sets, not the container's own.
+        // The install runs where the launch does, on the PATH it sets, not the container's own.
         let mut on_path = session("plugin", "zeta", Some("zeta"), true);
         on_path.sandbox_info.as_mut().unwrap().extra_env = Some(vec!["PATH=/opt/bin:/bin".into()]);
-        let path = launch_path(&on_path);
+        on_path.sandbox_info.as_mut().unwrap().container_workdir = Some("/work".into());
+        let options = launch_options(&on_path);
         assert_eq!(
-            exec_argv("plugin", path.as_deref(), true, &["sh".to_string()])[1..5],
-            ["exec", "-i", "-e", "PATH=/opt/bin:/bin"]
+            exec_argv("plugin", &options, true, &["sh".to_string()])[1..7],
+            ["exec", "-i", "-w", "/work", "-e", "PATH=/opt/bin:/bin"]
         );
 
         // An approval withdrawn during npm keeps the install from going live.
@@ -1302,9 +1323,20 @@ allowlist = ["ZZ_KEY"]
                 &["shims", "usr/bin"],
                 "asdf/node",
             ),
+            (
+                "relative bin",
+                "usr",
+                "usr/bin/npm",
+                "bin/zeta",
+                &["./bin", "usr/bin"],
+                ".",
+            ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let at = |rel: &str| root.path().join(rel);
+            // A relative PATH entry is found, and named, relative to where the command runs.
+            let relative = |rel: &str| rel.starts_with('.').then(|| std::path::PathBuf::from(rel));
+            let shown = relative(want).unwrap_or_else(|| at(want));
             let copy_script = match layout {
                 "npm shim, adapter shim" => "#!/bin/sh\nexec asdf exec \"zeta\" \"$@\"\n",
                 _ => "#!/bin/sh\n",
@@ -1326,7 +1358,7 @@ allowlist = ["ZZ_KEY"]
             }
             let path = std::env::join_paths(
                 path.iter()
-                    .map(|dir| at(dir))
+                    .map(|dir| relative(dir).unwrap_or_else(|| at(dir)))
                     .chain(["/usr/bin".into(), "/bin".into()]),
             )
             .unwrap();
@@ -1345,6 +1377,7 @@ allowlist = ["ZZ_KEY"]
                 let output = std::process::Command::new("/bin/sh")
                     .args(args)
                     .env("PATH", &path)
+                    .current_dir(root.path())
                     .stdin(input)
                     .output()
                     .unwrap();
@@ -1355,7 +1388,7 @@ allowlist = ["ZZ_KEY"]
                 run(&core.steps("")[0][1..], b"", core_ok),
                 format!(
                     "install -g --force --globalconfig npmrc --prefix {} pkg@1.0.0\n",
-                    at(want).display()
+                    shown.display()
                 ),
                 "{layout}"
             );
@@ -1390,7 +1423,7 @@ allowlist = ["ZZ_KEY"]
             let find = ["-c", "command -v own-zeta; own-zeta"].map(str::to_string);
             assert_eq!(
                 run(&find, b"", true),
-                format!("{}\nran\n", at(want).join("bin/own-zeta").display()),
+                format!("{}\nran\n", shown.join("bin/own-zeta").display()),
                 "{layout}"
             );
             let versions = at(want).join("lib/aoe-plugin-adapters/acme.zeta/zeta");
