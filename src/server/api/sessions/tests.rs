@@ -5200,6 +5200,57 @@ fn a_fork_is_refused_while_only_the_source_container_has_the_conversation() {
     }
 }
 
+/// The Daemon restarted with Docker configured: only the stored pin still names Apple Container.
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn a_pinned_only_copy_is_guarded_after_the_runtime_setting_changed() {
+    use crate::session::{test_support, ContainerRuntimeName};
+    let home = test_support::isolate_app_dir();
+    let _adapter = test_support::stub_claude_adapter_on_agent_path();
+    let apple = test_support::FakeAppleContainer::new(home.path());
+    let _docker = test_support::install_login_shell_path_command(
+        home.path(),
+        "docker",
+        "#!/bin/sh\necho 'Error: No such container' >&2\nexit 1\n",
+    );
+    crate::session::config::update_config(|config| {
+        config.sandbox.container_runtime = ContainerRuntimeName::Docker;
+    })
+    .unwrap();
+    let mut row = fork_source("boxed", "11111111-1111-4111-8111-111111111111", true);
+    row.project_path = test_support::project_dir(home.path());
+    let (mut pin, _) = test_support::fake_sandbox_pin(home.path(), "old-container", 0, "");
+    pin.runtime.kind = ContainerRuntimeName::AppleContainer;
+    row.sandbox_pin = Some(pin);
+    row.sandbox_info.as_mut().unwrap().container_id = Some("old-container".into());
+    let mut row: Instance = serde_json::from_value(serde_json::to_value(&row).unwrap()).unwrap();
+    row.source_profile = "test".into();
+
+    for running in [true, false] {
+        apple.create_old(&row.id, running, false, &[]);
+        let fork = crate::session::conversation_carry::fork_source_store(&row);
+        let reason = fork.expect_err("the host copy is stale");
+        assert!(
+            reason.contains("only inside its sandbox container"),
+            "{running}: {reason}"
+        );
+        let error = row
+            .get_container_for_instance()
+            .err()
+            .expect("the start is refused");
+        assert!(
+            error.to_string().contains("container cp"),
+            "{running}: {error:#}"
+        );
+        assert!(crate::session::worktree_edit::ensure_sandbox_container_released(&row).is_err());
+        assert!(apple.calls("delete").is_empty(), "{running}");
+    }
+    // What Recreate container removes, so the refused start has a way out.
+    row.remove_sandbox_containers(|container| container.discard());
+    assert_eq!(apple.calls("delete").len(), 1);
+}
+
 fn with_pending_reset(row: Instance) -> Instance {
     let pending = serde_json::json!({"pending": true, "generation": null});
     let mut value = serde_json::to_value(&row).unwrap();

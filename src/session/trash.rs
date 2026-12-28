@@ -175,10 +175,6 @@ fn is_stranded_checkout(worktree: &Path) -> bool {
     }
 }
 
-fn is_sandboxed(inst: &Instance) -> bool {
-    inst.sandbox_info.as_ref().is_some_and(|s| s.enabled)
-}
-
 /// Move a freshly-trashed session's managed worktree into the holding area and
 /// repoint `project_path`, capturing the original location in
 /// `pre_trash_project_path`. The caller MUST have stopped the live agent first
@@ -227,7 +223,7 @@ pub fn relocate_worktree_to_trash(inst: &mut Instance) -> RelocateOutcome {
             reason: format!("trash holding path {} already exists", target.display()),
         };
     }
-    if let Err(hold) = ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
+    if let Err(hold) = ensure_sandbox_container_released(inst) {
         return RelocateOutcome::Failed {
             reason: match hold {
                 WorktreeHold::Mounted => hold.to_string(),
@@ -266,7 +262,7 @@ pub fn relocate_worktree_to_trash(inst: &mut Instance) -> RelocateOutcome {
         }
     };
 
-    discard_sandbox_container_after_move(&inst.id, is_sandboxed(inst));
+    discard_sandbox_container_after_move(inst);
     inst.pre_trash_project_path = Some(inst.project_path.clone());
     inst.project_path = target.to_string_lossy().into_owned();
     tracing::info!(
@@ -390,9 +386,7 @@ pub fn recover_trashed_worktree_move(inst: &mut Instance) -> Option<RelocateOutc
 /// and supplies the source profile. Ownership is rechecked after container stop.
 /// Blocking: container stop and git movement must run off the UI/async thread.
 pub fn prepare_trashed_worktree(inst: &mut Instance) -> RelocateOutcome {
-    if let Err(error) =
-        crate::session::worktree_edit::stop_sandbox_container(&inst.id, is_sandboxed(inst))
-    {
+    if let Err(error) = crate::session::worktree_edit::stop_sandbox_container(inst) {
         tracing::warn!(
             target: "session.trash",
             session = %inst.id,
@@ -407,7 +401,7 @@ fn prepare_trashed_worktree_with(
     inst: &mut Instance,
     stop_container: impl FnOnce(&str, bool),
 ) -> RelocateOutcome {
-    stop_container(&inst.id, is_sandboxed(inst));
+    stop_container(&inst.id, inst.is_sandboxed());
     relocate_worktree_to_trash(inst)
 }
 
@@ -452,7 +446,7 @@ pub fn restore_worktree_location(inst: &mut Instance) -> RestoreOutcome {
         inst.pre_trash_project_path = None;
         return RestoreOutcome::NoChange;
     }
-    match ensure_sandbox_container_released(&inst.id, is_sandboxed(inst)) {
+    match ensure_sandbox_container_released(inst) {
         // It is stopped and was made for the original path, and only a restored session can
         // get the conversation out.
         Ok(()) | Err(WorktreeHold::OnlyCopy(_)) => {}
@@ -491,7 +485,7 @@ pub fn restore_worktree_location(inst: &mut Instance) -> RestoreOutcome {
             }
         }
     };
-    discard_sandbox_container_after_move(&inst.id, is_sandboxed(inst));
+    discard_sandbox_container_after_move(inst);
     inst.project_path = original.to_string_lossy().into_owned();
     inst.pre_trash_project_path = None;
     tracing::info!(

@@ -261,11 +261,14 @@ fn ensure_container_blocking(
         .as_ref()
         .is_some_and(|sandbox| sandbox.provider != instance.agent_provider);
     instance.ensure_workspace_mount_is_project(&**store, provider_swap)?;
-    let replaced = crate::containers::DockerContainer::from_session_id(&instance.id);
     if provider_swap {
-        crate::session::unmounted_store::ensure_replaceable(&replaced, &instance.id)?;
+        for replaced in instance.sandbox_containers() {
+            crate::session::unmounted_store::ensure_replaceable(&replaced, &instance.id)?;
+        }
     }
-    reconcile_provider_container_with(instance, &**store, |_| replaced.discard())?;
+    reconcile_provider_container_with(instance, &**store, |instance| {
+        instance.discard_sandbox_containers_for(crate::containers::get_container_runtime().kind)
+    })?;
     let (container, created) = instance
         .ensure_container_with_hook_in(
             &**store,
@@ -359,7 +362,7 @@ fn record_built_sandbox(store: &NativeSessionStore, instance: &Instance) -> Resu
 fn reconcile_provider_container_with(
     instance: &mut Instance,
     store: &dyn SessionStore,
-    discard: impl FnOnce(&str) -> crate::containers::Teardown,
+    discard: impl FnOnce(&Instance) -> crate::containers::Teardown,
 ) -> Result<bool> {
     let _lifecycle = store
         .storage()
@@ -371,7 +374,7 @@ fn reconcile_provider_container_with(
     if sandbox.provider == instance.agent_provider {
         return Ok(false);
     }
-    if let crate::containers::Teardown::Failed(error) = discard(&instance.id) {
+    if let crate::containers::Teardown::Failed(error) = discard(instance) {
         anyhow::bail!(
             "failed to remove sandbox container {} built for a different provider: {error}",
             instance.id

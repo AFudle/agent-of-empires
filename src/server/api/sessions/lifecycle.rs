@@ -3698,10 +3698,7 @@ async fn admit_restart_sandbox_login(
         check_restart_batch_admission(&row, batch_generation)?;
         // A tool switch replaces the container.
         if !recreate && tool.as_deref().is_some_and(|tool| tool != row.tool) {
-            let container = crate::containers::DockerContainer::from_session_id(&row.id);
-            if let Err(refusal) =
-                crate::session::unmounted_store::ensure_removable(&container, &row.id)
-            {
+            if let Err(refusal) = row.ensure_sandbox_removable() {
                 let refusal = refusal.to_string();
                 // Lets a preferred-account move fall back to the current account.
                 return Err(if require_carry {

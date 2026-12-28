@@ -1300,8 +1300,9 @@ pub fn cleanup_instance(
     if let Some(sandbox) = &instance.sandbox_info {
         if sandbox.enabled {
             // Release the bind mount before filesystem cleanup.
-            let container = containers::DockerContainer::from_session_id(&instance.id);
-            if let containers::Teardown::Failed(e) = container.teardown(&instance.id) {
+            let torn_down =
+                instance.remove_sandbox_containers(|container| container.teardown(&instance.id));
+            if let containers::Teardown::Failed(e) = torn_down {
                 tracing::warn!(target: "session.create", "Failed to clean up container: {}", e);
                 return;
             }

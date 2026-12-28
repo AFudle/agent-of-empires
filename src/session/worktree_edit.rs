@@ -147,8 +147,7 @@ pub enum WorktreeHold {
 /// worktree in place until a later daemon reconcile happened to remove the
 /// container first. See #1927 follow-up, #2596, and #3171.
 ///
-/// `is_sandboxed` is taken so non-sandbox sessions skip the `docker inspect`
-/// subprocess entirely.
+/// Non-sandbox sessions skip the `docker inspect` subprocess entirely.
 ///
 /// Fails closed on a transient `docker inspect` failure: a [`Probe::Unknown`]
 /// answer is treated as "possibly running" and blocks the rename, rather
@@ -156,18 +155,24 @@ pub enum WorktreeHold {
 /// that would let the rename proceed against a live container. This function
 /// is *the* barrier that stops the failed rename, not a best-effort post-move
 /// cleanup.
-pub fn ensure_sandbox_container_released(
-    session_id: &str,
-    is_sandboxed: bool,
-) -> Result<(), WorktreeHold> {
-    if !is_sandboxed {
+pub fn ensure_sandbox_container_released(instance: &super::Instance) -> Result<(), WorktreeHold> {
+    if !instance.is_sandboxed() {
         return Ok(());
     }
-    let container = DockerContainer::from_session_id(session_id);
+    instance
+        .sandbox_containers()
+        .iter()
+        .try_for_each(|container| release_stopped_container(container, &instance.id))
+}
+
+fn release_stopped_container(
+    container: &DockerContainer,
+    session_id: &str,
+) -> Result<(), WorktreeHold> {
     match container.probe_running() {
         Probe::Running => Err(WorktreeHold::Mounted),
         Probe::NotRunning => {
-            super::unmounted_store::ensure_removable(&container, session_id)?;
+            super::unmounted_store::ensure_removable(container, session_id)?;
             // Stopped, but a surviving container still pins the bind mount.
             // Dropping it now is what makes the rename succeed. Non-force, so a
             // container that came back up between the probe above and here is
@@ -230,17 +235,17 @@ pub fn ensure_sandbox_container_released(
 /// rename without passing the gate. Best-effort: a failure is logged, not
 /// surfaced, since the
 /// rename itself has already succeeded. See #1927 follow-up and #2596.
-pub fn discard_sandbox_container_after_move(session_id: &str, is_sandboxed: bool) {
-    if !is_sandboxed {
+pub fn discard_sandbox_container_after_move(instance: &super::Instance) {
+    if !instance.is_sandboxed() {
         return;
     }
-    let container = DockerContainer::from_session_id(session_id);
-    if let Err(refusal) = super::unmounted_store::ensure_removable(&container, session_id) {
+    let session_id = &instance.id;
+    if let Err(refusal) = instance.ensure_sandbox_removable() {
         tracing::warn!(target: "containers.runtime", session = %session_id, %refusal,
             "kept a stale sandbox container after the worktree move");
         return;
     }
-    match container.discard() {
+    match instance.remove_sandbox_containers(|container| container.discard()) {
         Teardown::Removed => tracing::info!(
             target: "containers.runtime",
             session = %session_id,
@@ -256,11 +261,12 @@ pub fn discard_sandbox_container_after_move(session_id: &str, is_sandboxed: bool
 }
 
 /// Stop, but retain, the container. Run outside UI threads and publication locks.
-pub fn stop_sandbox_container(session_id: &str, is_sandboxed: bool) -> anyhow::Result<()> {
-    if !is_sandboxed {
+pub fn stop_sandbox_container(instance: &super::Instance) -> anyhow::Result<()> {
+    if !instance.is_sandboxed() {
         return Ok(());
     }
-    let container = DockerContainer::from_session_id(session_id);
+    let session_id = &instance.id;
+    let container = instance.sandbox_container();
     match container.probe_running() {
         Probe::NotRunning => return Ok(()),
         Probe::Running => {}

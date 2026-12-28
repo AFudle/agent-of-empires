@@ -896,10 +896,7 @@ async fn terminal_plan(
                 if instance.is_sandboxed() {
                     // A stopped container's store is unreadable until it starts, so the switch
                     // attests it after the pre-flight.
-                    if !crate::containers::DockerContainer::from_session_id(&instance.id)
-                        .is_running()
-                        .unwrap_or(false)
-                    {
+                    if !instance.sandbox_container().is_running().unwrap_or(false) {
                         return true;
                     }
                     instance.adopt_live_container_workdir();

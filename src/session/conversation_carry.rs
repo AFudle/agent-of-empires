@@ -874,9 +874,7 @@ pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
     {
         return Err("This fork wasn't created, because the source session's conversation is waiting to be reset. Start the source session once, then fork it again.");
     }
-    let sandbox = source.sandbox_info.as_ref().ok_or(UNCHECKED)?;
-    let container = crate::containers::DockerContainer::new(&source.id, "", sandbox.runtime());
-    match crate::session::unmounted_store::find(&container) {
+    match crate::session::unmounted_store::find(&source.sandbox_container()) {
         Ok(None) => {}
         Ok(Some(_)) => return Err(ONLY_COPY),
         Err(error) => {

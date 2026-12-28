@@ -113,10 +113,6 @@ impl NativeSessionStore {
             return;
         };
         if notice.is_none() {
-            let affected = instance
-                .sandbox_info
-                .as_ref()
-                .is_some_and(|sandbox| sandbox.runtime().file_mount_drops_directory());
             let shown = notice_id(Some(SANDBOX_STORE_NOTICE_KEY), 0);
             let may_show = || {
                 tokio::runtime::Handle::current()
@@ -127,7 +123,7 @@ impl NativeSessionStore {
                     )
                     .is_none_or(|state| state.session_notices.iter().any(|n| n.id == shown))
             };
-            if !affected || !may_show() {
+            if !may_show() {
                 return;
             }
         }

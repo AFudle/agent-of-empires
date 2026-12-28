@@ -918,8 +918,8 @@ async fn edit_session(
         // Before the worker stops: the edit removes the container. `release_recovered_sandbox`
         // asks the runtime a recovered session pinned.
         if recovered.is_none() && moves_workspace && before.is_sandboxed() {
-            let container = crate::containers::DockerContainer::from_session_id(&before.id);
-            crate::session::unmounted_store::ensure_removable(&container, &before.id)
+            before
+                .ensure_sandbox_removable()
                 .map_err(RenameRefusal::from)?;
         }
         if recovered.is_some() && moves_workspace && (before.is_structured() || cli_rename) {
@@ -1074,14 +1074,13 @@ async fn edit_session(
                 worktree_edit::edit_worktree_workdir_in(request, Some(&found.git))
             } else {
                 ensure_container_released(
-                    &before.id,
-                    before.is_sandboxed(),
+                    before,
                     WorktreeChange {
                         moves_dir: moves_directory,
                         renames_branch: false,
                     },
                 )?;
-                apply_worktree_edit(request, &before.id, before.is_sandboxed())
+                apply_worktree_edit(request, before)
             };
             match result {
                 Ok(result) => {

@@ -450,6 +450,106 @@ impl Instance {
                 .unwrap_or(false)
     }
 
+    /// The container this session last built or adopted, on the runtime its pin names, then the
+    /// same name on the runtime of this process's last launch and on the configured one. The
+    /// setting may have changed since, and a restart of AoE forgets the launch's.
+    pub fn sandbox_containers(&self) -> Vec<DockerContainer> {
+        let recorded = self
+            .sandbox_info
+            .as_ref()
+            .and_then(|sandbox| sandbox.container_id.as_ref());
+        let pinned = self
+            .sandbox_pin
+            .as_ref()
+            .filter(|pin| recorded == Some(&pin.container_id) && pin.runtime.is_installed())
+            .map(|pin| pin.runtime.runtime());
+        let launched = self.sandbox_info.as_ref().map(|sandbox| sandbox.runtime());
+        let mut found: Vec<DockerContainer> = Vec::new();
+        for runtime in pinned
+            .into_iter()
+            .chain(launched)
+            .chain([containers::get_container_runtime()])
+        {
+            if found
+                .iter()
+                .all(|other| other.runtime().kind != runtime.kind)
+            {
+                found.push(DockerContainer::new(&self.id, "", runtime));
+            }
+        }
+        found
+    }
+
+    /// The container this session last ran in; see [`Self::sandbox_containers`].
+    pub fn sandbox_container(&self) -> DockerContainer {
+        self.sandbox_containers().swap_remove(0)
+    }
+
+    /// Refuses when removing the session's containers would delete the only copy of its
+    /// conversation. Asks the containers [`Self::remove_sandbox_containers`] removes.
+    pub fn ensure_sandbox_removable(&self) -> Result<(), SandboxRefusal> {
+        self.sandbox_containers()
+            .iter()
+            .try_for_each(|container| unmounted_store::ensure_removable(container, &self.id))
+    }
+
+    pub fn remove_sandbox_containers(
+        &self,
+        remove: impl Fn(&DockerContainer) -> containers::Teardown,
+    ) -> containers::Teardown {
+        use containers::Teardown;
+        let mut outcome = Teardown::AlreadyGone;
+        for container in self.sandbox_containers() {
+            match remove(&container) {
+                Teardown::AlreadyGone => {}
+                Teardown::Removed => outcome = Teardown::Removed,
+                failed @ Teardown::Failed(_) => return failed,
+            }
+        }
+        outcome
+    }
+
+    /// Discards the session's containers for a launch on `runtime`. The launch cannot reuse one
+    /// on another runtime, so a failure there does not stop it.
+    pub fn discard_sandbox_containers_for(
+        &self,
+        runtime: containers::RuntimeKind,
+    ) -> containers::Teardown {
+        use containers::Teardown;
+        self.remove_sandbox_containers(|container| match container.discard() {
+            Teardown::Failed(error) if container.runtime().kind != runtime => {
+                tracing::warn!(target: "containers.runtime", session = %self.id, name = %container.name, %error,
+                    "left the old sandbox container on another runtime");
+                Teardown::AlreadyGone
+            }
+            outcome => outcome,
+        })
+    }
+
+    /// Refuses a launch on another runtime than the one whose container holds the only copy.
+    fn ensure_no_only_copy_elsewhere(
+        &self,
+        previous: &DockerContainer,
+        launch: &DockerContainer,
+    ) -> Result<(), SandboxRefusal> {
+        if previous.runtime().kind == launch.runtime().kind {
+            return Ok(());
+        }
+        match unmounted_store::find(previous) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) if self.terminal_destination_preflight => {
+                unmounted_store::ensure_removable(previous, &self.id)
+            }
+            Ok(Some(_)) => unmounted_store::ensure_replaceable(previous, &self.id),
+            // Nothing is removed, and that runtime may be off for good.
+            Err(error) => {
+                tracing::warn!(target: "containers.runtime", session = %self.id, name = %previous.name,
+                    error = %format_args!("{error:#}"), "could not check the old sandbox container on another runtime");
+                Ok(())
+            }
+        }
+    }
+
     fn move_sandbox_store_in(
         &self,
         store: &dyn SessionStore,
@@ -604,6 +704,7 @@ impl Instance {
             }
             Ok(())
         };
+        let previous = self.sandbox_container();
         let sandbox = self
             .sandbox_info
             .as_mut()
@@ -617,6 +718,7 @@ impl Instance {
             &image,
             global_config.sandbox.container_runtime.into(),
         );
+        self.ensure_no_only_copy_elsewhere(&previous, &container)?;
         // A come-up resolves its `before_start` environment, and gates on it again if it has
         // to mint, before any destructive step below (store move, container removal, image
         // pull): a refusal then leaves everything as it was. A running container comes up
@@ -1681,7 +1783,7 @@ impl Instance {
 
     /// Adopts the workdir of this session's live container without persisting it.
     pub fn adopt_live_container_workdir(&mut self) {
-        self.reconcile_container_workdir(&containers::DockerContainer::from_session_id(&self.id));
+        self.reconcile_container_workdir(&self.sandbox_container());
     }
 
     /// Get the container working directory for this instance.
@@ -3263,8 +3365,7 @@ mod tests {
                 continue;
             }
             // Moving the worktree needs the container gone too.
-            let released =
-                crate::session::worktree_edit::ensure_sandbox_container_released(&inst.id, true);
+            let released = crate::session::worktree_edit::ensure_sandbox_container_released(&inst);
             assert!(released.is_err(), "{case}");
             assert!(runtime.calls("delete").is_empty(), "{case}");
             let told = match result {

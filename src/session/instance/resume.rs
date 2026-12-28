@@ -909,8 +909,7 @@ impl Instance {
             };
             sandbox.container_runtime = Some(runtime);
             if !user_asked {
-                let container = DockerContainer::new(&self.id, "", runtime.into());
-                crate::session::unmounted_store::ensure_removable(&container, &self.id)?;
+                self.ensure_sandbox_removable()?;
             }
             Ok(())
         })();
@@ -1673,8 +1672,7 @@ impl Instance {
         let Some(sandbox) = self.sandbox_info.as_ref().filter(|sandbox| sandbox.enabled) else {
             return Ok(());
         };
-        let container = DockerContainer::new(&self.id, "", sandbox.runtime());
-        match container.discard() {
+        match self.discard_sandbox_containers_for(sandbox.runtime().kind) {
             crate::containers::Teardown::Removed => {
                 tracing::info!(
                     target: "containers.runtime",
@@ -1687,7 +1685,7 @@ impl Instance {
             crate::containers::Teardown::Failed(e) => anyhow::bail!(
                 "failed to remove sandbox container {}; remove it before restarting, or the \
                  restart reuses it: {e}",
-                container.name
+                DockerContainer::generate_name(&self.id)
             ),
         }
     }

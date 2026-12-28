@@ -121,8 +121,7 @@ pub(crate) async fn attach_project(
             let restarts =
                 crate::session::attach_project::needs_restart(&plan, instance.is_sandboxed());
             if restarts && instance.is_sandboxed() {
-                let container = crate::containers::DockerContainer::from_session_id(&instance.id);
-                crate::session::unmounted_store::ensure_removable(&container, &instance.id)?;
+                instance.ensure_sandbox_removable()?;
             }
             let original_identity = if restarts {
                 Some(

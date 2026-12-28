@@ -82,14 +82,13 @@ pub fn ensure_idle(
 /// A sandbox container pins the worktree bind mount, so a directory move needs
 /// it released. Fails closed when its state cannot be read.
 pub fn ensure_container_released(
-    session_id: &str,
-    sandboxed: bool,
+    instance: &Instance,
     change: WorktreeChange,
 ) -> Result<(), RenameRefusal> {
     if !change.moves_dir {
         return Ok(());
     }
-    ensure_sandbox_container_released(session_id, sandboxed).map_err(|hold| match hold {
+    ensure_sandbox_container_released(instance).map_err(|hold| match hold {
         WorktreeHold::Mounted => RenameRefusal::ContainerHoldsWorktree,
         WorktreeHold::OnlyCopy(refusal) => refusal.into(),
     })
@@ -99,13 +98,12 @@ pub fn ensure_container_released(
 /// directory moved. The gate must already have passed.
 pub fn apply_worktree_edit(
     request: WorktreeEditRequest<'_>,
-    session_id: &str,
-    sandboxed: bool,
+    instance: &Instance,
 ) -> Result<WorktreeEditOutcome, WorktreeEditError> {
     let current_path = request.current_path;
     let outcome = edit_worktree_workdir(request)?;
     if outcome.new_path != current_path {
-        discard_sandbox_container_after_move(session_id, sandboxed);
+        discard_sandbox_container_after_move(instance);
     }
     Ok(outcome)
 }
