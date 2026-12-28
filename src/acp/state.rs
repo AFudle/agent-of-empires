@@ -1015,6 +1015,10 @@ pub struct AcpState {
     /// What `turn_seq` resolves to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_identity: Option<TurnIdentity>,
+    /// Seq of the latest `AcpSessionAssigned`. It moves when a replacement worker is ready,
+    /// so a client rereads what runs before any Turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_assigned_seq: Option<u64>,
     /// A `/compact` is running; the adapter goes silent for minutes.
     #[serde(default)]
     pub compacting: bool,
@@ -1031,7 +1035,7 @@ pub struct AcpState {
 /// semantics or `AcpState`'s fields change: a checkpoint from another version
 /// is discarded and the log replayed from the start. Bump it too when
 /// `AcpState::sidebar_status` changes, since boot trusts the stored status.
-pub const FOLD_VERSION: u32 = 5;
+pub const FOLD_VERSION: u32 = 6;
 
 /// A fold as persisted: `AcpState`'s wire form omits fields the fold needs.
 #[derive(Serialize)]
@@ -1091,6 +1095,7 @@ impl AcpState {
             cancelling: _,
             turn_seq: _,
             turn_identity: _,
+            session_assigned_seq: _,
             compacting: _,
             compaction_tool_id: _,
             last_seq: _,
@@ -1886,6 +1891,7 @@ impl AcpState {
             Event::UserPromptSent { .. } | Event::UserDiffCommentsPrompt { .. } => self.open_turn(),
             Event::PromptCapabilities { steering, .. } => self.steering = steering,
             Event::AcpSessionAssigned { .. } => {
+                self.session_assigned_seq = Some(seq);
                 self.startup_error = None;
                 self.integration_lost = None;
                 self.rate_limit = None;

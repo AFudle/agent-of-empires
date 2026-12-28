@@ -541,11 +541,6 @@ pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInf
     }
 }
 
-fn proxy_degraded(transcript: &reducer::AcpTranscript) -> bool {
-    let id = crate::acp::state::notice_id(Some(crate::acp::state::PROXY_DEGRADED_NOTICE_KEY), 0);
-    transcript.session_notices.iter().any(|n| n.id == id)
-}
-
 /// Apply one WebSocket message to the view state: reduce a frame (with turn-edge
 /// queue draining), rehydrate from /replay on Lagged, or start the reconnect.
 /// Shared with the embedded variant; callers redraw afterwards.
@@ -569,19 +564,14 @@ async fn apply_ws_message(
             let was_active = state.transcript.turn_active;
             let prior_failure = state.transcript.config_option_switch_failed.clone();
             let prior_switch = state.transcript.agent_switched_at;
-            let prior_degraded = proxy_degraded(&state.transcript);
-            // Each launch has its own generation, seen with its first Turn.
-            let generation = reduced.turn_identity.map(|turn| turn.generation);
-            let relaunched = generation.is_some() && generation != state.worker_generation;
-            state.worker_generation = generation.or(state.worker_generation);
+            let prior_assigned = state.transcript.session_assigned_seq;
             state
                 .transcript
                 .apply_reduced_state(seq, *reduced, &unchanged);
-            // A relaunch can change what runs under the same agent id; a neutral boot says so
-            // at once by its notice.
-            if relaunched
+            // A replacement worker can run something else under the same agent id. A switch
+            // moves the row before its worker is ready.
+            if state.transcript.session_assigned_seq != prior_assigned
                 || state.transcript.agent_switched_at != prior_switch
-                || proxy_degraded(&state.transcript) != prior_degraded
             {
                 refresh_session_info(state);
             }
@@ -3390,38 +3380,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_neutral_boot_under_the_same_agent_id_rereads_the_session_row() {
+    async fn a_replacement_worker_rereads_the_agent_name_before_any_prompt() {
         use crate::acp::state::{AcpSessionId, AcpState, AgentName, Event};
-        let mut state = offline_state();
-        state.session_info_tx = Some(tokio::sync::mpsc::channel(2).0);
-        let mut acp = AcpState::new(AcpSessionId("s-1".into()), AgentName("zeta".into()), None);
-        // A proxy that fails to start posts the notice; a later healthy start clears it.
-        let events = [
-            Event::SessionNotice {
-                severity: "warning".into(),
-                title: "Zeta features unavailable".into(),
-                description: None,
-                key: Some(crate::acp::state::PROXY_DEGRADED_NOTICE_KEY.into()),
-            },
-            Event::AcpSessionAssigned {
-                acp_session_id: "s-1".into(),
-            },
-            // A restart without the notice shows as the next Turn's worker generation.
-            Event::TurnStarted {
-                generation: 2,
-                ordinal: 1,
-            },
-        ];
-        for (seq, event) in (1..).zip(events) {
-            acp.apply_event(seq, event).unwrap();
-            let frame = WsMessage::ReducedState {
-                seq,
-                state: Box::new(acp.clone()),
-                unchanged: Vec::new(),
-            };
-            apply_ws_message(&mut state, &mut None, Ok(frame)).await;
-            assert_eq!(state.session_info_requested, seq);
-        }
+        let instance = crate::session::Instance::new("zeta", "/tmp/aoe-zeta");
+        let mut row = crate::server::api::sessions::session_response_from_instance(&instance);
+        row.id = "s-1".into();
+        row.acp_agent = Some("zeta-acp".into());
+        row.acp_agent_display_name = Some("New Agent".into());
+        let rows = serde_json::json!({ "sessions": [row] });
+        let app = axum::Router::new().route(
+            "/api/sessions",
+            axum::routing::get(move || async move { axum::Json(rows) }),
+        );
+        let (mut state, server) = served_state(app).await;
+        let (tx, mut reads) = tokio::sync::mpsc::channel(1);
+        state.session_info_tx = Some(tx);
+
+        let agent = AgentName("zeta-acp".into());
+        let mut acp = AcpState::new(AcpSessionId("s-1".into()), agent, None);
+        let assigned = || Event::AcpSessionAssigned {
+            acp_session_id: "native".into(),
+        };
+        acp.apply_event(1, assigned()).unwrap();
+        state.transcript.apply_reduced_state(1, acp.clone(), &[]);
+        acp.apply_event(2, assigned()).unwrap();
+        let frame = WsMessage::ReducedState {
+            seq: 2,
+            state: Box::new(acp),
+            unchanged: Vec::new(),
+        };
+        apply_ws_message(&mut state, &mut None, Ok(frame)).await;
+
+        let read = tokio::time::timeout(Duration::from_secs(10), reads.recv()).await;
+        apply_side_info(&mut state, read.expect("no reread").unwrap());
+        assert_eq!(state.agent_display_name(), Some("New Agent"));
+        server.abort();
     }
 
     fn reduced_state_frame() -> Result<WsMessage, WsError> {
