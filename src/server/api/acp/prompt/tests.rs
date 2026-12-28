@@ -126,7 +126,8 @@ async fn shutdown_finishes_a_send_now_after_its_http_client_disconnects() {
 }
 
 async fn rename(state: &Arc<AppState>, id: &str) -> Response {
-    crate::server::api::rename_session(
+    // Boxed: the handler's future is too large for a test thread's stack.
+    Box::pin(crate::server::api::rename_session(
         State(state.clone()),
         Path(id.to_string()),
         Default::default(),
@@ -137,7 +138,7 @@ async fn rename(state: &Arc<AppState>, id: &str) -> Response {
             rename_branch: false,
             cli: None,
         })),
-    )
+    ))
     .await
     .into_response()
 }
