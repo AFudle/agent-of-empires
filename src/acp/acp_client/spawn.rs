@@ -172,6 +172,19 @@ impl SpawnConfig {
         launch_store(self.store_agent(), self.admitted.as_deref())
     }
 
+    /// [`Self::launch_store`], or for a wrapper, which names no store agent, the store of the
+    /// built-in its pin was made for.
+    pub(crate) fn pin_store(
+        &self,
+    ) -> Option<aoe_plugin_api::agent_integration::AgentStoreDeclaration> {
+        self.launch_store().or_else(|| {
+            let pin = self.claude_store_pin.as_ref()?;
+            crate::agents::native_definition(&pin.agent)?
+                .native_store
+                .cloned()
+        })
+    }
+
     pub(crate) fn store_agent(&self) -> Option<&str> {
         store_agent(
             &self.agent_key,
@@ -371,7 +384,7 @@ pub(super) fn apply_env_filter(
 
 /// Applies the pin after ambient, inherited, allowlist, and provider layers.
 pub(super) fn apply_claude_store_route(cmd: &mut std::process::Command, config: &SpawnConfig) {
-    let Some((pin, store)) = config.claude_store_pin.as_ref().zip(config.launch_store()) else {
+    let Some((pin, store)) = config.claude_store_pin.as_ref().zip(config.pin_store()) else {
         return;
     };
     let home = config
@@ -1076,6 +1089,25 @@ mod tests {
             applied.get("ANTHROPIC_API_KEY").map(String::as_str),
             Some("request-auth")
         );
+    }
+
+    #[test]
+    fn wrapper_default_store_pin_still_unsets_the_variable() {
+        let home = tempfile::tempdir().unwrap();
+        let mut config = env_test_spawn_config(home.path().to_path_buf());
+        config.agent_key = "mywrap".into();
+        config.wrapper_substitution = Some(("mywrap".into(), "claude".into()));
+        config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
+            agent: "claude".into(),
+            store: home.path().join(".claude"),
+            exported_default_store: Some(false),
+        });
+        let mut cmd = std::process::Command::new("true");
+        cmd.env("CLAUDE_CONFIG_DIR", "/other");
+        apply_claude_store_route(&mut cmd, &config);
+        assert!(cmd
+            .get_envs()
+            .any(|(name, value)| name == "CLAUDE_CONFIG_DIR" && value.is_none()));
     }
 
     /// The installed plugins no longer name this agent's store: the launch still records under

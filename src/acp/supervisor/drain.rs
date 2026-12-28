@@ -1630,8 +1630,8 @@ impl<S: BroadcastSink> Drain<S> {
                     )
                 }
             }
+            let store = config.pin_store();
             let mut pin = config.claude_store_pin.take();
-            let store = config.launch_store();
             claude_config_dir =
                 apply_claude_store_pin(&mut host_environment, pin.as_ref(), store.as_ref())
                     .or_else(|| {
