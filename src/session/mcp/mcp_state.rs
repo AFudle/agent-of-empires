@@ -103,9 +103,10 @@ pub struct McpReconcile {
     /// the server.
     pub removed: Vec<ProjectMcpServer>,
     /// True when drift detection was PAUSED for this agent because the native
-    /// read failed at the owning plugin or skipped a malformed entry: a server that failed to parse must not be
-    /// reported as "removed" (it is still in the file, just unreadable), so the
-    /// snapshot is left untouched and no conflicts/removals are reported.
+    /// read failed at the owning plugin or skipped a malformed entry: a server
+    /// that failed to parse must not be reported as "removed" (it is still in the
+    /// file, just unreadable), so the snapshot is left untouched and no
+    /// conflicts/removals are reported.
     pub paused: bool,
 }
 
