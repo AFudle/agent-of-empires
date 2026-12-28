@@ -1037,11 +1037,17 @@ done
         let moved = importable_sessions(&state, "claude", "", None).await;
         assert!(moved.unwrap_err().to_string().contains("settings"));
 
-        provider.answer(None);
-        assert!(matches!(
-            importable_sessions(&state, "claude", "", None).await,
-            Err(crate::acp::acp_client::ListSessionsError::Failed(_))
-        ));
+        // Neither a failed call nor a reply with no usable entry reads as an empty store.
+        for reply in [
+            None,
+            Some(serde_json::json!({ "sessions": [{ "cwd": "/work" }] })),
+        ] {
+            provider.answer(reply);
+            assert!(matches!(
+                importable_sessions(&state, "claude", "", None).await,
+                Err(crate::acp::acp_client::ListSessionsError::Failed(_))
+            ));
+        }
     }
 
     /// A rows page that opens on a new agent message marks it, from the

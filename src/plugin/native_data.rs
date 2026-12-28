@@ -393,6 +393,11 @@ impl NativeCall {
                 }
             })
             .collect();
+        anyhow::ensure!(
+            listed == 0 || !sessions.is_empty(),
+            "plugin {}: none of the {listed} sessions it listed can be read; update the plugin",
+            self.plugin_id
+        );
         if sessions.len() < listed {
             tracing::warn!(
                 target: "plugin.host",
