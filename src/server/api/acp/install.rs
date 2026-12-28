@@ -138,22 +138,18 @@ pub(super) async fn container_running(session_id: &str) -> bool {
 /// Sets `p` to the prefix whose `bin` PATH finds first for `$1`, or for `$4`, the image's copy,
 /// before a plugin's first install. npm's own prefix stands unless that copy shadows it (the sandbox image links its adapters in /usr/local/bin) or it is
 /// off PATH (the dev image's nvm): then the `bin` dir of that copy, else of `npm`, takes the install.
+/// Relative PATH entries are made absolute first: shells disagree on how `command -v` spells them,
+/// and a link's target or a later `cd` would read them from another directory.
 macro_rules! container_prefix {
     () => {
         concat!(
+            r#"IFS=:; set -f; q=; for e in $PATH; do case $e in /*) ;; ""|.) e=$PWD;; "#,
+            r#"*) e=$PWD/${e#./};; esac; q=$q${q:+:}$e; done; unset IFS; set +f; PATH=$q; "#,
             r#"b=$(command -v "$1" || command -v "$4"); d=${b%/*}; p=$(npm prefix -g); s=":$PATH:"; "#,
             r#"case "${s%%":$d:"*}:$d:" in *":$p/bin:"*) ;; "#,
             r#"*) [ "$b" ] || { b=$(command -v npm); d=${b%/*}; }; "#,
             r#"case $d in ?*/bin) p=${d%/bin};; esac;; esac; "#,
         )
-    };
-}
-
-/// A relative PATH entry gives a relative `p`, which a link's target and a later `cd` would read
-/// from another directory. Call it once PATH has been compared with `p`.
-macro_rules! absolute_prefix {
-    () => {
-        r#"case $p in /*) ;; *) p=$PWD/$p;; esac; "#
     };
 }
 
@@ -180,7 +176,6 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
 const CONTAINER_STAGE_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"case ":$PATH:" in *":$p/bin:"*) ;; *) echo "$p/bin is not on PATH" >&2; exit 1;; esac; "#,
-    absolute_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; n="$t/$6"; mkdir -p "$t"; mkdir "$n"; cd "$n"; "#,
     r#"IFS= read -r m; printf '%s\n' "$m" > package.json; cat > package-lock.json; "#,
     r#"[ "$(cat package.json package-lock.json | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)" = "$5" ] "#,
@@ -198,7 +193,6 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
 /// one another install just staged or one a connector still runs from (`CONTAINER_LAUNCH_SCRIPT`).
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
-    absolute_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$6"; [ -x "$t/$6/$3" ]; "#,
     r#"mkdir -p "$p/bin"; : > "$t/$6/.aoe-root"; o=$(readlink "$p/bin/$1" || :); "#,
     r#"ln -s "$t/$6/$3" "$l"; mv -f "$l" "$p/bin/$1"; hash -r; "#,
@@ -213,7 +207,6 @@ const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
 /// Removes a staged version unless PATH was switched to it, with the same arguments.
 const CONTAINER_DISCARD_SCRIPT: &str = concat!(
     container_prefix!(),
-    absolute_prefix!(),
     r#"n="$p/lib/aoe-plugin-adapters/$2/$6"; "#,
     r#"[ "$(readlink "$p/bin/$1")" = "$n/$3" ] || rm -rf "$n""#,
 );
@@ -1334,9 +1327,10 @@ allowlist = ["ZZ_KEY"]
         ] {
             let root = tempfile::tempdir().unwrap();
             let at = |rel: &str| root.path().join(rel);
-            // A relative PATH entry is found, and named, relative to where the command runs.
-            let relative = |rel: &str| rel.starts_with('.').then(|| std::path::PathBuf::from(rel));
-            let shown = relative(want).unwrap_or_else(|| at(want));
+            let shown = match want {
+                "." => root.path().to_path_buf(),
+                _ => at(want),
+            };
             let copy_script = match layout {
                 "npm shim, adapter shim" => "#!/bin/sh\nexec asdf exec \"zeta\" \"$@\"\n",
                 _ => "#!/bin/sh\n",
@@ -1358,7 +1352,11 @@ allowlist = ["ZZ_KEY"]
             }
             let path = std::env::join_paths(
                 path.iter()
-                    .map(|dir| relative(dir).unwrap_or_else(|| at(dir)))
+                    // A relative entry stays as a sandbox environment would spell it.
+                    .map(|dir| match dir.starts_with('.') {
+                        true => std::path::PathBuf::from(dir),
+                        false => at(dir),
+                    })
                     .chain(["/usr/bin".into(), "/bin".into()]),
             )
             .unwrap();
@@ -1378,6 +1376,8 @@ allowlist = ["ZZ_KEY"]
                     .args(args)
                     .env("PATH", &path)
                     .current_dir(root.path())
+                    // bash as `sh` names a symlinked directory the way `PWD` does.
+                    .env("PWD", root.path())
                     .stdin(input)
                     .output()
                     .unwrap();
@@ -1402,7 +1402,7 @@ allowlist = ["ZZ_KEY"]
                 // Files other than the approved ones leave nothing behind.
                 run(&steps[0][1..], b"{}\nanother lock\n", false);
                 run(&steps[0][1..], stdin, found);
-                let link = || std::fs::read_link(at(want).join("bin/own-zeta")).ok();
+                let link = || std::fs::read_link(shown.join("bin/own-zeta")).ok();
                 assert_eq!(link(), before, "{layout}: staging replaces nothing");
                 if found {
                     run(&steps[1][1..], b"", true);
@@ -1421,12 +1421,17 @@ allowlist = ["ZZ_KEY"]
             }
             assert_eq!(image_copy(), untouched, "{layout}: the image's copy stays");
             let find = ["-c", "command -v own-zeta; own-zeta"].map(str::to_string);
-            assert_eq!(
-                run(&find, b"", true),
-                format!("{}\nran\n", shown.join("bin/own-zeta").display()),
-                "{layout}"
-            );
-            let versions = at(want).join("lib/aoe-plugin-adapters/acme.zeta/zeta");
+            // Shells spell a hit under a relative entry differently.
+            let ran = run(&find, b"", true);
+            match want {
+                "." => assert!(ran.ends_with("bin/own-zeta\nran\n"), "{layout}: {ran}"),
+                _ => assert_eq!(
+                    ran,
+                    format!("{}\nran\n", shown.join("bin/own-zeta").display()),
+                    "{layout}"
+                ),
+            }
+            let versions = shown.join("lib/aoe-plugin-adapters/acme.zeta/zeta");
             assert_eq!(std::fs::read_dir(&versions).unwrap().count(), 1, "{layout}");
             let dir = versions.join("v2");
             let file = |name| std::fs::read_to_string(dir.join(name)).unwrap();
