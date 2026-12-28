@@ -419,11 +419,13 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
         "locations": locations,
         "profile": named,
     });
-    let reply = super::daemon_client()
-        .await?
+    let client = super::daemon_client().await?;
+    let reply = match client
         .mutate_coded(Method::POST, "/api/skills/sync", Some(body))
         .await
-        .map_err(|error| {
+    {
+        Ok(reply) => reply,
+        Err(error) => {
             let moved = matches!(
                 error,
                 CodedError::Api {
@@ -432,14 +434,19 @@ async fn sync(named: Option<&str>, args: SkillSyncArgs) -> Result<()> {
                 }
             );
             let error = error.into_http();
-            if !moved || args.replace.is_empty() {
-                return anyhow::Error::from(error);
+            if moved && !args.replace.is_empty() {
+                let listed = client.mutate(Method::GET, "/api/skills", None).await;
+                let left = still_listed(&roots, &listed.unwrap_or_default());
+                if !left.is_empty() {
+                    bail!(
+                        "{error} To see the conflict again, run: {}",
+                        conflict_command(named, &left, &args.replace)
+                    );
+                }
             }
-            anyhow::anyhow!(
-                "{error} To see the conflict again, run: {}",
-                conflict_command(named, &roots, &args.replace)
-            )
-        })?;
+            return Err(error.into());
+        }
+    };
     let outcomes: Vec<skills_model::SyncOutcome> =
         serde_json::from_value(reply["outcomes"].clone())?;
 
@@ -481,6 +488,16 @@ fn skill_command(named: Option<&str>) -> String {
         Some(profile) => format!("aoe -p {} skill", shell_words::quote(profile)),
         None => "aoe skill".to_string(),
     }
+}
+
+/// The ones of `ids` that are a root in `listed`, a `GET /api/skills` answer.
+fn still_listed<'a>(ids: &[&'a str], listed: &Value) -> Vec<&'a str> {
+    let known: Vec<_> = (listed["roots"].as_array().into_iter().flatten())
+        .filter_map(|root| root["id"].as_str())
+        .collect();
+    (ids.iter().copied())
+        .filter(|id| known.contains(id))
+        .collect()
 }
 
 /// The sync that reports a conflict on `skills` in `roots` again, and replaces nothing.
@@ -569,8 +586,11 @@ mod tests {
     }
 
     #[test]
-    fn the_command_that_shows_a_conflict_again_does_not_replace() {
-        let shown = conflict_command(Some("work"), &["claude-user"], &["my skill".into()]);
+    fn the_command_that_shows_a_conflict_again_names_only_roots_that_exist() {
+        let listed = serde_json::json!({ "roots": [{ "id": "claude-user" }] });
+        assert!(still_listed(&["opencode-claude"], &listed).is_empty());
+        let left = still_listed(&["opencode-claude", "claude-user"], &listed);
+        let shown = conflict_command(Some("work"), &left, &["my skill".into()]);
         assert_eq!(
             shown,
             "aoe -p work skill sync --root claude-user --only 'my skill'"
