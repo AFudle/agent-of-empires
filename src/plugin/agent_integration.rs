@@ -6585,7 +6585,7 @@ switches = ["--verbose", "--session"]
                 "CLAUDE_CONFIG_DIR",
                 ".claude",
                 None,
-                "skills",
+                None,
                 true,
             ),
             (
@@ -6594,7 +6594,16 @@ switches = ["--verbose", "--session"]
                 "CLAUDE_CONFIG_DIR",
                 ".claude",
                 None,
-                "other",
+                Some("skills"),
+                true,
+            ),
+            (
+                "claude",
+                "aoe.x",
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+                None,
+                Some("other"),
                 false,
             ),
             (
@@ -6603,7 +6612,7 @@ switches = ["--verbose", "--session"]
                 "CLAUDE_CONFIG_DIR",
                 ".claude",
                 Some(bundled),
-                "skills",
+                Some("skills"),
                 true,
             ),
             (
@@ -6612,7 +6621,7 @@ switches = ["--verbose", "--session"]
                 "CLAUDE_CONFIG_DIR",
                 ".claude",
                 Some(other),
-                "skills",
+                Some("skills"),
                 false,
             ),
             (
@@ -6621,7 +6630,7 @@ switches = ["--verbose", "--session"]
                 "CODEX_HOME",
                 ".ssh",
                 None,
-                "skills",
+                Some("skills"),
                 false,
             ),
             (
@@ -6630,7 +6639,7 @@ switches = ["--verbose", "--session"]
                 "CLAUDE_CONFIG_DIR",
                 ".claude",
                 None,
-                "skills",
+                Some("skills"),
                 false,
             ),
             (
@@ -6639,16 +6648,18 @@ switches = ["--verbose", "--session"]
                 "EXAMPLE_HOME",
                 ".example",
                 None,
-                "skills",
+                Some("skills"),
                 false,
             ),
         ] {
             let files = files.map_or(String::new(), |files| {
                 format!("conversation_files = \"{files}\"\n")
             });
+            let skills = skills.map_or(String::new(), |skills| {
+                format!("[agent_integrations.skills]\nlabel = \"Claude\"\ndir = \"{skills}\"\n")
+            });
             let manifest = format!(
-                "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n{files}\
-                 [agent_integrations.skills]\nlabel = \"Claude\"\ndir = \"{skills}\"\n",
+                "{}[agent_integrations.store]\nconfig_dir_env = \"{var}\"\ndefault_dir = \"{dir}\"\npin_per_conversation = true\n{files}{skills}",
                 bundled_manifest(id, 75, tool, "launch command")
             );
             let registry = test_registry(&[(manifest, true)]);
