@@ -455,7 +455,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
                       </span>
                       {outcome.message ? `: ${outcome.message}` : ""}
                     </span>
-                    {outcome.status === "conflict" && (
+                    {outcome.replaceable && (
                       <button
                         type="button"
                         disabled={busy || readOnly}

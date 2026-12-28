@@ -479,13 +479,14 @@ conflict.
 {
   "ok": true,
   "outcomes": [
-    { "root": "claude-user", "location": "/home/me/.claude/skills", "directory": "review", "status": "created", "message": null }
+    { "root": "claude-user", "location": "/home/me/.claude/skills", "directory": "review", "status": "created", "replaceable": false, "message": null }
   ]
 }
 ```
 
 `status` is `created`, `updated`, `unchanged`, `removed`, `conflict`, or
-`error`.
+`error`. `replaceable` is true for a conflict that `replace` settles, and false
+when the managed source is gone, since there is nothing to copy.
 
 A propagated copy carries an `.aoe-managed.json` marker naming its root, its
 skill, and the package digest at the time it was written. That marker is the

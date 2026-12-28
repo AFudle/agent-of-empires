@@ -4583,6 +4583,8 @@ export interface SkillSyncOutcome {
   location: string;
   directory: string;
   status: SkillSyncStatus;
+  /** A conflict that naming the skill in `replace` settles. */
+  replaceable: boolean;
   message: string | null;
 }
 

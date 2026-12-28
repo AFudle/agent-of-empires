@@ -207,7 +207,16 @@ describe("SkillsManager", () => {
             location: "/seen/skills",
             directory: "mine",
             status: "conflict",
+            replaceable: true,
             message: "user edited the propagated copy",
+          },
+          {
+            root: "claude-user",
+            location: "/seen/skills",
+            directory: "gone",
+            status: "conflict",
+            replaceable: false,
+            message: "its managed source is gone",
           },
         ],
       })
@@ -219,6 +228,7 @@ describe("SkillsManager", () => {
             location: "/seen/skills",
             directory: "mine",
             status: "updated",
+            replaceable: false,
             message: "replaced on request",
           },
         ],
@@ -229,6 +239,7 @@ describe("SkillsManager", () => {
 
     fireEvent.click(await screen.findByText("Share with all agents"));
     const replaceButton = await screen.findByLabelText("Replace mine in claude-user");
+    expect(screen.queryByLabelText("Replace gone in claude-user")).toBeNull();
     fireEvent.click(replaceButton);
 
     await waitFor(() =>
@@ -240,7 +251,7 @@ describe("SkillsManager", () => {
     );
     // The row that was replaced no longer reports a conflict, so its Replace
     // button and the conflict/error list disappear; the summary reflects it.
-    expect(await screen.findByText("1 shared")).toBeTruthy();
+    expect(await screen.findByText("1 shared, 1 conflict")).toBeTruthy();
     expect(screen.queryByLabelText("Replace mine in claude-user")).toBeNull();
   });
 
@@ -248,7 +259,14 @@ describe("SkillsManager", () => {
     syncSkills.mockResolvedValue({
       ok: true,
       outcomes: [
-        { root: "claude-user", location: "/seen/skills", directory: "mine", status: "updated", message: null },
+        {
+          root: "claude-user",
+          location: "/seen/skills",
+          directory: "mine",
+          status: "updated",
+          replaceable: false,
+          message: null,
+        },
       ],
     });
     render(<SkillsManager />);

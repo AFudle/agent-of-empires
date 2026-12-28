@@ -747,6 +747,9 @@ pub struct SyncOutcome {
     pub location: String,
     pub directory: String,
     pub status: SyncStatus,
+    /// A conflict that naming this skill in [`SyncOptions::replace`] settles.
+    #[serde(default)]
+    pub replaceable: bool,
     /// Why, for the statuses that need a reason. `None` otherwise.
     pub message: Option<String>,
 }
@@ -1067,6 +1070,7 @@ fn sync_into(
                 location: physical_location(target_dir),
                 directory: skill.clone(),
                 status: SyncStatus::Error,
+                replaceable: false,
                 message: Some(message.clone()),
             };
             return managed.iter().filter(in_scope).map(failed).collect();
@@ -1138,6 +1142,7 @@ fn sync_one(
         location: target.path().to_string_lossy().into_owned(),
         directory: directory.to_string(),
         status,
+        replaceable: status == SyncStatus::Conflict,
         message,
     };
     let src = match open_skill(managed_root, directory) {
@@ -1274,9 +1279,6 @@ fn rename_in(dir: &AnchoredDir, from: &Path, to: &Path) -> std::io::Result<()> {
     )?)
 }
 
-/// The conflict that replacing cannot settle: AoE has no source left to copy.
-pub const ORPHAN_EDITED: &str = "its managed source is gone but the copy was edited; preserving it";
-
 /// Drop copies AoE deployed whose managed source is gone. A drifted copy is kept
 /// and reported: the user edited it, so deleting it would destroy their work.
 fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Vec<SyncOutcome> {
@@ -1294,6 +1296,8 @@ fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Ve
             location: target.path().to_string_lossy().into_owned(),
             directory: name.clone(),
             status,
+            // AoE has no source left to copy.
+            replaceable: false,
             message,
         };
         match ownership(target, Path::new(&entry), root_id, &name) {
@@ -1303,7 +1307,9 @@ fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Ve
             },
             Ownership::Drifted => out.push(outcome(
                 SyncStatus::Conflict,
-                Some(ORPHAN_EDITED.to_string()),
+                Some(
+                    "its managed source is gone but the copy was edited; preserving it".to_string(),
+                ),
             )),
             // Not ours, so not an orphan. Silent: every hand-written skill in
             // the root would otherwise be reported on every sync.
@@ -2043,17 +2049,17 @@ mod tests {
         )
         .unwrap();
         let sync_edited = || {
-            status_of(
-                &sync_skills_into(&target, &app, "claude-user", &SyncOptions::default()),
-                "edited",
-            )
+            let options = SyncOptions::default();
+            let outcomes = sync_skills_into(&target, &app, "claude-user", &options);
+            let edited = outcomes.iter().find(|o| o.directory == "edited").unwrap();
+            (edited.status, edited.replaceable)
         };
-        assert_eq!(sync_edited(), SyncStatus::Conflict);
+        assert_eq!(sync_edited(), (SyncStatus::Conflict, true));
         assert!(std::fs::read_to_string(target.join("edited/SKILL.md"))
             .unwrap()
             .contains("my edits"));
         delete_skill(&roots_in(&home), &app, "edited").unwrap();
-        assert_eq!(sync_edited(), SyncStatus::Conflict);
+        assert_eq!(sync_edited(), (SyncStatus::Conflict, false));
         assert!(target.join("edited/SKILL.md").is_file());
     }
 
