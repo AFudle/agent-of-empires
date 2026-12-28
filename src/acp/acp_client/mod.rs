@@ -835,6 +835,19 @@ impl AcpClient {
             let mut client =
                 Self::connect_via_socket(socket_path, launch, None, Some(runner_exit)).await?;
             client.runner_pid = Some(runner_pid);
+            if let Some(store) = &native_store {
+                if let Err(error) = crate::process::worker_registry::update_native_store(
+                    &client.session_id.0,
+                    runner_pid,
+                    store,
+                ) {
+                    tracing::warn!(
+                        target: "acp.registry",
+                        session = %client.session_id.0,
+                        "failed to record the agent's store: {error:#}"
+                    );
+                }
+            }
             client.native_store = native_store;
             client.reattach = Some(Box::new(reattach));
             return Ok(client);

@@ -312,6 +312,8 @@ pub enum ResumeReservationOutcome {
     AlreadyPresent,
 }
 
+type AssignedStores = std::sync::Mutex<HashMap<String, (String, crate::session::ExecutionBinding)>>;
+
 pub struct Supervisor<S: BroadcastSink> {
     sink: Arc<S>,
     workers: Workers,
@@ -319,6 +321,9 @@ pub struct Supervisor<S: BroadcastSink> {
     /// Per session, the epoch last installed and the seq its install published through for the
     /// worker it replaced, before the new worker's own events.
     retired_through: std::sync::Mutex<HashMap<String, (u64, u64)>>,
+    /// Per session, the ACP id last published and the store its worker opened it in. It outlives
+    /// the worker, so the row can record both after the worker exits.
+    assigned_stores: Arc<AssignedStores>,
     /// Owner of every runner epoch. Lock order: `workers` before `lifecycle`.
     lifecycle: Arc<std::sync::Mutex<LifecycleTable>>,
     /// Explicit restart requests currently operating on each session.
@@ -666,6 +671,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             workers: Arc::default(),
             next_seqs: Arc::default(),
             retired_through: std::sync::Mutex::default(),
+            assigned_stores: Default::default(),
             lifecycle: Arc::new(std::sync::Mutex::new(LifecycleTable::new(
                 crate::time::Timestamp::now().as_millis().max(1) as u64,
             ))),
@@ -873,6 +879,7 @@ impl<S: BroadcastSink> Supervisor<S> {
         lock_recover(&self.explicit_retries).remove(session_id);
         lock_recover(&self.respawned_in_place).remove(session_id);
         lock_recover(&self.retired_through).remove(session_id);
+        lock_recover(&self.assigned_stores).remove(session_id);
         lock_recover(&self.orphan_stops).remove(session_id);
         Ok(())
     }
@@ -1009,6 +1016,29 @@ impl<S: BroadcastSink> Supervisor<S> {
             .await
             .get(session_id)
             .is_some_and(|worker| worker.launch_epoch == launch_epoch)
+    }
+
+    /// The store published with `acp_session_id`, whether or not its worker still runs.
+    pub fn assigned_store(
+        &self,
+        session_id: &str,
+        acp_session_id: &str,
+    ) -> Option<crate::session::ExecutionBinding> {
+        lock_recover(&self.assigned_stores)
+            .get(session_id)
+            .filter(|(assigned, _)| assigned == acp_session_id)
+            .map(|(_, store)| store.clone())
+    }
+
+    #[cfg(any(test, debug_assertions))]
+    pub fn set_assigned_store(
+        &self,
+        session_id: &str,
+        acp_session_id: &str,
+        store: crate::session::ExecutionBinding,
+    ) {
+        lock_recover(&self.assigned_stores)
+            .insert(session_id.into(), (acp_session_id.into(), store));
     }
 
     /// Return the native store owned by the current worker only when it still

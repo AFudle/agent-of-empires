@@ -66,6 +66,9 @@ pub struct WorkerRecord {
     /// records and a daemon that died before writing it leave it unset.
     #[serde(default)]
     pub execution: Option<crate::acp::agent_profiles::Execution>,
+    /// The store the adapter was launched on, which a reattach records its conversations under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_store: Option<Box<crate::session::ExecutionBinding>>,
     pub scope: ScopeOwnership,
     pub started_at: u64,
     pub last_attached_at: Option<u64>,
@@ -108,6 +111,7 @@ impl WorkerRecord {
             degraded: None,
             adapter_compat: None,
             execution: None,
+            native_store: None,
             scope: ScopeOwnership::Unscoped,
             started_at: now_secs(),
             last_attached_at: None,
@@ -711,6 +715,18 @@ pub fn mark_detached(session_id: &str, owner_pid: u32) {
             "failed to update detached_at: {error}"
         );
     }
+}
+
+pub fn update_native_store(
+    session_id: &str,
+    owner_pid: u32,
+    store: &crate::session::ExecutionBinding,
+) -> Result<()> {
+    let updated = update_if_owned(session_id, owner_pid, |record| {
+        record.native_store = Some(Box::new(store.clone()));
+    })?;
+    anyhow::ensure!(updated, "runner no longer owns its registry record");
+    Ok(())
 }
 
 pub fn update_stored_acp_session_id(session_id: &str, owner_pid: u32, acp_id: &str) -> Result<()> {

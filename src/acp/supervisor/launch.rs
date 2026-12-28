@@ -1363,6 +1363,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             Err(()) => return Err(self.cancelled_spawn(reservation.lease()).await),
         };
 
+        client.native_store = record.native_store.as_deref().cloned();
         let inbound = client
             .take_inbound()
             .expect("freshly attached AcpClient always has inbound receiver");
@@ -6191,6 +6192,15 @@ time.sleep(60)
             Some("acp-sid".into()),
             None,
         );
+        record.native_store = Some(Box::new(crate::session::ExecutionBinding {
+            agent: "claude".into(),
+            stores: vec![tmp.path().join("captured-claude")],
+            configuration: Vec::new(),
+            cwd: tmp.path().to_path_buf(),
+            cwd_filesystem: "host".into(),
+            filesystem: "host".into(),
+            exported_default_store: Some(false),
+        }));
         if open_task.is_some() {
             record.source_profile = Some("default".into());
         }
@@ -6287,6 +6297,21 @@ time.sleep(60)
             None,
         )
         .await;
+        // The restarted daemon knows the store again, from the runner's record.
+        let store = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let supervisor = &fixture.supervisor;
+                let store = supervisor.native_handoff_store("s-attach-survivor", "acp-sid");
+                if let Some(store) = store.await {
+                    break store;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the reattached worker reports its store");
+        assert_eq!(store.agent, "claude");
+
         let state = await_background_agent_resolved(
             &mut fixture,
             "s-attach-survivor",

@@ -1089,10 +1089,18 @@ async fn persist_assigned_observation(
     if from_replay && cached_status != Status::Starting {
         return;
     }
-    let observed = state
+    let published = state
         .acp_supervisor
-        .native_handoff_store(&frame.session_id, &assigned_id)
-        .await;
+        .assigned_store(&frame.session_id, &assigned_id);
+    let observed = match published {
+        Some(store) => Some(store),
+        None => {
+            state
+                .acp_supervisor
+                .native_handoff_store(&frame.session_id, &assigned_id)
+                .await
+        }
+    };
     let projected = if matches!(cached_status, Status::Error | Status::Starting) {
         match frame.sidebar_status {
             Some(projected) => Some(projected),
@@ -1203,7 +1211,12 @@ async fn persist_assigned_observation(
                 apply_acp_session_change(row, &id, Some(&change), correlated, true);
                 if correlated {
                     row.attest_launch_default_store(observed.as_ref());
-                    if let AcpSessionChange::Assigned(assigned) = &change {
+                }
+                if let AcpSessionChange::Assigned(assigned) = &change {
+                    // A plugin agent's id is never saved without the store that holds it.
+                    let plugin_store = observed.as_ref().is_some_and(|o| o.agent != "claude");
+                    if correlated || (plugin_store && row.acp_session_id.as_ref() == Some(assigned))
+                    {
                         let agents = crate::acp::AgentRegistry::with_defaults();
                         row.record_observed_acp_store(&agents, assigned, observed.as_ref());
                     }
@@ -3931,6 +3944,51 @@ mod tests {
             .as_ref()
             .and_then(|binding| binding.execution.as_ref())
             .is_some_and(|execution| execution.exported_default_store == Some(true))
+    }
+
+    /// The worker is gone and no launch admits the assignment, yet the id is saved.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_assigned_id_is_saved_with_its_store_after_the_worker_exits() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        let mut row = Instance::new("own-store", "/tmp/x");
+        row.tool = "zeta".into();
+        row.view = crate::session::View::Structured;
+        row.source_profile = "default".into();
+        crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+        let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
+        crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+        state.acp_supervisor.set_assigned_store(
+            &row.id,
+            "sid",
+            crate::session::ExecutionBinding {
+                agent: "zeta".into(),
+                stores: vec!["/opened".into()],
+                configuration: Vec::new(),
+                cwd: "/tmp/x".into(),
+                cwd_filesystem: "host".into(),
+                filesystem: "host".into(),
+                exported_default_store: Some(false),
+            },
+        );
+        let frame = crate::acp::protocol::AcpBroadcastFrame {
+            session_id: row.id.clone(),
+            seq: 1,
+            event: Arc::new(crate::acp::Event::AcpSessionAssigned {
+                acp_session_id: "sid".into(),
+            }),
+            worker_generation: None,
+            sidebar_status: None,
+            recorded_at: None,
+        };
+
+        persist_assigned_observation(&state, &frame, "sid".into(), false).await;
+
+        let stored = crate::session::Storage::open_unwatched("default").unwrap();
+        let saved = stored.load().unwrap().remove(0);
+        assert_eq!(saved.acp_session_id.as_deref(), Some("sid"));
+        let binding = saved.acp_store_binding.expect("the store is saved too");
+        assert_eq!(binding.session_id, "sid");
     }
 
     /// #4127: a first `session/load` reattaching a legacy session re-assigns the

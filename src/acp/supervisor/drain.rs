@@ -63,6 +63,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             pending_context_resets: Arc::clone(&self.pending_context_resets),
             context_reset,
             respawned_in_place: Arc::clone(&self.respawned_in_place),
+            assigned_stores: Arc::clone(&self.assigned_stores),
             recovery: None,
             #[cfg(test)]
             respawn_published_gate: None,
@@ -96,6 +97,7 @@ pub(super) struct Drain<S> {
     pending_context_resets: SharedSet,
     context_reset: Option<PendingContextReset>,
     respawned_in_place: SharedSet,
+    assigned_stores: Arc<super::AssignedStores>,
     recovery: Option<Recovery>,
     #[cfg(test)]
     respawn_published_gate: Option<Arc<tokio::sync::Barrier>>,
@@ -318,6 +320,12 @@ impl<S: BroadcastSink> Drain<S> {
                                 spawn_config.claude_store_pin =
                                     crate::session::capture::ClaudeStorePin::of(store);
                             }
+                        }
+                        if let Some(store) = &handle.client.native_store {
+                            lock_recover(&self.assigned_stores).insert(
+                                self.session_id.clone(),
+                                (acp_session_id.clone(), store.clone()),
+                            );
                         }
                         if self.clear_pending_context_reset() {
                             self.notify.notify_waiters();
@@ -4627,6 +4635,11 @@ exit 0
             .contains(&("HOOK_VALUE".into(), "kept".into())));
 
         sup.shutdown_idle("s-store", None).await.expect("shutdown");
+        assert_eq!(
+            sup.assigned_store("s-store", "acp-sid")
+                .map(|store| store.stores),
+            Some(vec![selected.clone()])
+        );
         held_senders.lock().unwrap().clear();
         tokio::time::timeout(Duration::from_secs(5), drain)
             .await
@@ -4869,6 +4882,7 @@ exit 0
             pending_context_resets: Arc::clone(&supervisor.pending_context_resets),
             context_reset: None,
             respawned_in_place: Arc::clone(&supervisor.respawned_in_place),
+            assigned_stores: Arc::clone(&supervisor.assigned_stores),
             recovery: None,
             #[cfg(test)]
             respawn_published_gate: None,
