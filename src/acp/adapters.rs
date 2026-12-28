@@ -1786,6 +1786,7 @@ mod tests {
     /// replaces the old version dir, and a lock no longer the current grant publishes nothing.
     #[cfg(unix)]
     #[test]
+    #[serial_test::serial]
     fn a_plugin_install_succeeds_and_upgrades_on_a_lock_change() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
@@ -1907,6 +1908,54 @@ mod tests {
             second,
             "the rollback kept its version"
         );
+
+        // The plugin is turned off while npm runs, with its approval unchanged.
+        let _app = crate::session::test_support::isolate_app_dir();
+        let digest = write_lock("sha512-d");
+        let entry = crate::session::PluginConfig {
+            grant: serde_json::from_value(serde_json::json!({
+                "manifest_hash": "sha256:0",
+                "adapter_digests": {"acme-agent": digest},
+                "granted_at": "2026-01-01T00:00:00Z",
+            }))
+            .unwrap(),
+            ..Default::default()
+        };
+        crate::session::config::update_config(|c| c.plugins.insert("acme".into(), entry)).unwrap();
+        assert_eq!(approved_digest("acme", "acme-agent"), Some(digest.clone()));
+        let gated = fake_npm.replacen(
+            '\n',
+            &format!(
+                "\ncd_to='{}'; : > \"$cd_to/staging\"; while [ ! -e \"$cd_to/go\" ]; do sleep 0.01; done\n",
+                tmp.path().display()
+            ),
+            1,
+        );
+        std::fs::write(&node.path, gated).unwrap();
+        std::thread::scope(|scope| {
+            let (app, node, adapter, digest) = (&app, &node, &adapter, &digest);
+            let install = scope.spawn(move || {
+                install_plugin(app, node, adapter, digest, None, || {
+                    approved_digest("acme", "acme-agent")
+                })
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !tmp.path().join("staging").exists() {
+                assert!(std::time::Instant::now() < deadline, "npm did not start");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            crate::session::config::update_config(|c| {
+                c.plugins.get_mut("acme").unwrap().enabled = false
+            })
+            .unwrap();
+            std::fs::write(tmp.path().join("go"), "").unwrap();
+            let result = install.join().unwrap();
+            assert!(
+                matches!(result, Err(AdapterError::LockMismatch(_))),
+                "{result:?}"
+            );
+        });
+        assert_eq!(adapter_dirs(&parent), second, "a disabled plugin published");
     }
 
     /// A bounded install kills npm's whole process group past its timeout, a lifecycle
