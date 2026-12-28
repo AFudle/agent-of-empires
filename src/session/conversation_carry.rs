@@ -835,6 +835,7 @@ enum ForkCopyRefusal {
 fn fork_store(instance: &Instance) -> Option<(&'static AgentDef<'static>, PathBuf)> {
     let profile = instance.effective_profile();
     let agent = crate::session::fork::structured_fork_native_agent(
+        &crate::acp::AgentRegistry::with_defaults(),
         &instance.tool,
         instance.agent_name.as_deref(),
         &resolve_config_or_warn(&profile).session,
@@ -1752,6 +1753,31 @@ esac
             wrong.extend(stuck_helper_problem(bin, argv.as_deref().unwrap_or("")));
         }
         wrong
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_fork_under_a_takeovers_own_name_copies_into_its_sandbox() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _app = crate::session::test_support::isolate_app_dir();
+        crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
+        let manifest = crate::plugin::plugins_dir()
+            .unwrap()
+            .join("aoe.takeover/aoe-plugin.toml");
+        let aliased = std::fs::read_to_string(manifest)
+            .unwrap()
+            .replace("display_name", "aliases = [\"claude-alias\"]\ndisplay_name");
+        crate::session::test_support::install_agent_plugin("aoe.takeover", &aliased);
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().canonicalize().unwrap();
+        seed_transcript(&source, "real", FORK_SID, "a\n");
+        let (mut child, store) = fork_child();
+        child.agent_name = Some("claude-alias".into());
+
+        copy_fork_conversation(&source, &child, FORK_SID).unwrap();
+
+        let copied = store.join(format!("projects/real/{FORK_SID}.jsonl"));
+        assert_eq!(std::fs::read_to_string(copied).unwrap(), "a\n");
     }
 
     #[test]

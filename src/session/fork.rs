@@ -37,8 +37,6 @@ pub const STRUCTURED_FORK_NEEDS_FORKING_AGENT: &str =
 
 const SWITCHED_AGENT_SANDBOXED_FORK: &str = "This session was switched to another agent, and its sandbox has no folder for that agent's conversations, so it can't be forked. Nothing was created. Start a new session instead.";
 
-const UNNAMED_AGENT_SANDBOXED_FORK: &str = "A sandboxed session that runs under this agent name can't be forked yet. Nothing was created. Start a new session instead.";
-
 /// Why `store`'s agent can't fork from a sandbox, if it can't.
 pub fn sandbox_fork_refusal(store: Option<&AgentStoreDeclaration>) -> Option<&'static str> {
     store
@@ -50,20 +48,18 @@ pub fn sandbox_fork_refusal(store: Option<&AgentStoreDeclaration>) -> Option<&'s
 /// [`sandbox_fork_refusal`] for the store of the agent a structured fork of
 /// `tool`/`agent_name` runs, which the sandbox only has when `tool` is that agent.
 pub fn sandbox_fork_refusal_for(
+    registry: &crate::acp::AgentRegistry,
     tool: &str,
     agent_name: Option<&str>,
     session: &crate::session::config::SessionConfig,
 ) -> Option<&'static str> {
-    // Only a takeover's own name runs an agent no setting names.
-    let Some(agent) = structured_fork_native_agent(tool, agent_name, session) else {
-        return Some(UNNAMED_AGENT_SANDBOXED_FORK);
-    };
+    let agent = structured_fork_native_agent(registry, tool, agent_name, session);
     let mounted =
         crate::session::config::container_config::resolve_active_agent(tool, None, session);
-    if Some(agent.name) != mounted.map(|agent| agent.name) {
+    if agent.map(|agent| agent.name) != mounted.map(|agent| agent.name) {
         return Some(SWITCHED_AGENT_SANDBOXED_FORK);
     }
-    sandbox_fork_refusal(agent.native_store)
+    sandbox_fork_refusal(agent.and_then(|agent| agent.native_store))
 }
 
 /// [`sandbox_fork_refusal_for`] for `profile` and the project at `project_path`.
@@ -74,6 +70,7 @@ pub fn sandbox_fork_refusal_in(
     agent_name: Option<&str>,
 ) -> Option<&'static str> {
     sandbox_fork_refusal_for(
+        &crate::acp::AgentRegistry::with_defaults(),
         tool,
         agent_name,
         &crate::session::config::repo_config::resolve_config_with_repo_or_warn(
@@ -264,8 +261,10 @@ pub fn structured_fork_capable(tool: &str, agent_name: Option<&str>) -> bool {
 }
 
 /// The native agent whose store a structured fork of `tool`/`agent_name` uses: the built-in
-/// behind the adapter, or the one a custom agent declares it executes as.
+/// behind the adapter, the one a custom agent declares it executes as, or the one a
+/// takeover's own name took over.
 pub fn structured_fork_native_agent(
+    registry: &crate::acp::AgentRegistry,
     tool: &str,
     agent_name: Option<&str>,
     session: &crate::session::config::SessionConfig,
@@ -273,8 +272,12 @@ pub fn structured_fork_native_agent(
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
     let base = if builtin_acp_registry().get(resolved).is_some() {
         resolved
+    } else if let Some(base) = session.agent_execution_as.get(resolved) {
+        base
+    } else if session.agent_acp_cmd.contains_key(resolved) {
+        return None;
     } else {
-        session.agent_execution_as.get(resolved)?
+        bundled_name(registry, resolved)
     };
     crate::agents::terminal_tool_for_acp_agent(base).and_then(native_definition)
 }
@@ -455,7 +458,7 @@ pub fn offers_structured_fork(
     instance.is_structured()
         && structured_fork_capable_with(registry, tool, agent_name, session)
         && (!instance.is_sandboxed()
-            || sandbox_fork_refusal_for(tool, agent_name, session).is_none())
+            || sandbox_fork_refusal_for(registry, tool, agent_name, session).is_none())
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
@@ -899,6 +902,10 @@ mod tests {
         // A session that stored the alias itself is the same takeover.
         let alias = Some("claude-alias");
         assert!(structured_fork_capable_in("default", path, "claude", alias));
+        assert_eq!(
+            sandbox_fork_refusal_in("default", path, "claude", alias),
+            None
+        );
         assert!(structured_fork_profile_compatible(
             "claude",
             alias,
