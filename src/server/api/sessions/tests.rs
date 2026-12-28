@@ -6237,6 +6237,7 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
         target: "/home/u/dotfiles/claude".into(),
         link_in_folder: false,
         session: None,
+        trashed_container: None,
         folder: "/home/u/dotfiles".into(),
     });
     let rows: Vec<(&str, anyhow::Error, (&str, String))> = vec![
@@ -6558,6 +6559,7 @@ async fn a_linked_store_refusal_is_not_replayed() {
         target: "/home/u/dotfiles/claude".into(),
         link_in_folder: false,
         session: None,
+        trashed_container: None,
         folder: "/home/u/dotfiles".into(),
     });
     let registry = crate::server::create_progress::CreateProgressRegistry::default();

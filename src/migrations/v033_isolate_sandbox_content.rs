@@ -914,6 +914,9 @@ fn live_exposure(id: &str) -> Result<Vec<PathBuf>> {
 thread_local! {
     pub(crate) static EXPOSED_SOURCES: std::cell::RefCell<Option<Vec<PathBuf>>> =
         const { std::cell::RefCell::new(None) };
+    /// What [`trashed_container_runs`] answers in test mode.
+    pub(crate) static TRASHED_CONTAINER_RUNS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 fn retain_legacy_original_with(
@@ -1251,8 +1254,9 @@ type ExposureProbe<'a> = dyn Fn(&str) -> Result<Vec<PathBuf>> + 'a;
 struct Exposure {
     /// Declared or live mounts that reach the namespace or cannot be resolved.
     exposed: Vec<String>,
-    /// Live sandboxes whose actual mounts cannot be proven, and trashed ones that reach the
-    /// namespace, by id. These hold back moving an original, but not another fresh launch.
+    /// Live sandboxes whose actual mounts cannot be proven, and trashed ones without a running
+    /// container that reach the namespace, by id. These hold back moving an original, but not
+    /// another fresh launch.
     retirement_only: Vec<(String, String)>,
 }
 
@@ -1280,11 +1284,32 @@ fn is_trashed(row: &Value) -> bool {
     row.get("trashed_at").is_some_and(|at| !at.is_null())
 }
 
-/// What the sandbox of every stored session can mount, with the quoted name of the session. A
-/// trashed session has none until it is restored.
+/// Whether the container of trashed session `id` may still run, because the stop on the way to
+/// the trash failed. A runtime that cannot answer counts as running.
+pub(crate) fn trashed_container_runs(id: &str) -> bool {
+    use crate::containers::{DockerContainer, Probe};
+    if crate::test_mode::on() {
+        return TRASHED_CONTAINER_RUNS.with(std::cell::Cell::get);
+    }
+    !matches!(
+        DockerContainer::from_session_id(id).probe_running(),
+        Probe::NotRunning
+    )
+}
+
+/// The stored session a mount belongs to.
+#[derive(Clone)]
+pub(crate) struct MountOwner {
+    /// Quoted, with its place when the session is not in the list.
+    pub name: String,
+    /// The id of a trashed session, whose mounts count only while its container runs.
+    pub trashed: Option<String>,
+}
+
+/// What the sandbox of every stored session can mount.
 pub(crate) fn sandbox_mounts(
     app: &Path,
-) -> Result<Vec<(Option<String>, crate::containers::VolumeMount)>> {
+) -> Result<Vec<(Option<MountOwner>, crate::containers::VolumeMount)>> {
     use crate::session::store_links::{host_mount, planned_mounts};
     let mut mounts = Vec::new();
     for (path, registry) in read_registries(app)? {
@@ -1297,7 +1322,6 @@ pub(crate) fn sandbox_mounts(
                 row.pointer("/sandbox_info/enabled")
                     .and_then(Value::as_bool)
                     == Some(true)
-                    && !is_trashed(row)
             })
             .peekable();
         if sandboxed.peek().is_none() {
@@ -1332,9 +1356,23 @@ pub(crate) fn sandbox_mounts(
                     .collect()
             });
             let title = row.get("title").and_then(Value::as_str).unwrap_or(project);
-            let archived = row.get("archived_at").is_some_and(|at| !at.is_null());
-            let name = format!("\"{title}\"{}", if archived { " (archived)" } else { "" });
-            mounts.extend(planned.into_iter().map(|mount| (Some(name.clone()), mount)));
+            let place = if is_trashed(row) {
+                " (in the trash)"
+            } else if row.get("archived_at").is_some_and(|at| !at.is_null()) {
+                " (archived)"
+            } else {
+                ""
+            };
+            let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+            let owner = MountOwner {
+                name: format!("\"{title}\"{place}"),
+                trashed: is_trashed(row).then(|| id.to_owned()),
+            };
+            mounts.extend(
+                planned
+                    .into_iter()
+                    .map(|mount| (Some(owner.clone()), mount)),
+            );
         }
     }
     Ok(mounts)
@@ -1432,9 +1470,12 @@ fn recovery_exposure(
                 }
             }
             match exposed {
-                Some(message) if is_trashed(row) => {
+                Some(message) if is_trashed(row) && !trashed_container_runs(id) => {
                     found.retirement_only.push((id.to_owned(), message));
                 }
+                Some(message) if is_trashed(row) => found.exposed.push(format!(
+                    "{message} (it is in the trash, but its container may still run; stop the container)"
+                )),
                 Some(message) => found.exposed.push(message),
                 None => {}
             }
@@ -3734,8 +3775,9 @@ mod tests {
         );
     }
 
-    /// A trashed sandbox does not hold back another fresh launch, which moves nothing into the
-    /// recovery namespace. It still holds back moving an original there.
+    /// A trashed sandbox whose container does not run does not hold back another fresh launch,
+    /// which moves nothing into the recovery namespace. It still holds back moving an original
+    /// there.
     #[test]
     #[serial_test::serial]
     fn a_trashed_exposed_sandbox_holds_only_retirement() {
@@ -3752,7 +3794,8 @@ mod tests {
             })
         };
         let targets = migration_targets(&app, &roots).unwrap();
-        for trashed in [false, true] {
+        for (trashed, runs) in [(false, false), (true, false), (true, true)] {
+            TRASHED_CONTAINER_RUNS.with(|hook| hook.set(runs));
             let mut rows: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
             for row in rows.as_array_mut().unwrap() {
                 if trashed && row["id"] == other {
@@ -3762,9 +3805,14 @@ mod tests {
             fs::write(&registry, serde_json::to_vec(&rows).unwrap()).unwrap();
             let found = recovery_exposure(&app, &targets, &probe).unwrap();
             assert!(found.refusal(None).is_some(), "trashed={trashed}");
-            assert_eq!(found.refusal(Some(&instance.id)).is_none(), trashed);
+            assert_eq!(
+                found.refusal(Some(&instance.id)).is_none(),
+                trashed && !runs,
+                "trashed={trashed} runs={runs}"
+            );
             assert!(found.refusal(Some(other)).is_some(), "trashed={trashed}");
         }
+        TRASHED_CONTAINER_RUNS.with(|hook| hook.set(false));
     }
 
     /// A live sandbox whose mounts cannot be proven still holds any transaction

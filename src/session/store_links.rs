@@ -7,7 +7,8 @@ use anyhow::{Context, Result};
 
 use super::config::container_config::{planned_workspace_mounts, sandbox_store_dirs};
 use super::{Instance, MAX_SYMLINK_HOPS};
-use crate::containers::VolumeMount;
+use crate::containers::{DockerContainer, VolumeMount};
+use crate::migrations::v033_isolate_sandbox_content::{sandbox_mounts, trashed_container_runs};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{} {}", .0.problem(), .0.fix())]
@@ -23,6 +24,8 @@ pub struct LinkedStore {
     pub link_in_folder: bool,
     /// The session that can write to `folder`, quoted; `None` is the one being started.
     pub session: Option<String>,
+    /// The container that still runs when that session is in the trash.
+    pub trashed_container: Option<String>,
 }
 
 impl LinkedStore {
@@ -44,6 +47,9 @@ impl LinkedStore {
     }
 
     pub fn fix(&self) -> String {
+        if let Some(container) = &self.trashed_container {
+            return format!("Stop the container {container}, then try again.");
+        }
         let (link, folder) = (self.link.display(), self.folder.display());
         // A real folder does not help where the sandbox can write around it.
         if self.link_in_folder {
@@ -164,11 +170,9 @@ pub(crate) fn ensure_safe_links(
         return Ok(());
     }
     let mut mounts: Vec<_> = own()?.into_iter().map(|mount| (None, mount)).collect();
-    mounts.extend(
-        crate::migrations::v033_isolate_sandbox_content::sandbox_mounts(&super::get_app_dir()?)?,
-    );
+    mounts.extend(sandbox_mounts(&super::get_app_dir()?)?);
     let read_only_holds = crate::containers::get_container_runtime().supports_read_only_volumes();
-    for (session, mount) in mounts {
+    for (owner, mount) in mounts {
         if mount.read_only && read_only_holds {
             continue;
         }
@@ -183,12 +187,18 @@ pub(crate) fn ensure_safe_links(
             .iter()
             .find(|link| is_within(&link.target, &folder) || holds(link))
         {
+            // Asked only here: a runtime call for each trashed session would slow every launch.
+            let trashed = owner.as_ref().and_then(|owner| owner.trashed.as_deref());
+            if trashed.is_some_and(|id| !trashed_container_runs(id)) {
+                continue;
+            }
             return Err(SandboxStoreLinked(LinkedStore {
                 link: link.path.clone(),
                 target: link.target.clone(),
                 link_in_folder: holds(link),
                 folder,
-                session,
+                trashed_container: trashed.map(DockerContainer::generate_name),
+                session: owner.map(|owner| owner.name),
             })
             .into());
         }

@@ -4431,16 +4431,18 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn a_store_symlink_is_refused_only_where_a_sandbox_can_write() {
+        use crate::migrations::v033_isolate_sandbox_content::TRASHED_CONTAINER_RUNS;
         use crate::session::SandboxStoreLinked;
         // (link below home, its target, the other sandboxed session's project, whether that
-        // session is trashed, refused)
+        // session is trashed and its container still runs, refused)
         for (link, target, other, trashed, refused) in [
-            (".claude", "outside", "other", false, false),
-            (".claude", "project/claude", "other", false, true),
-            (".claude", "other/claude", "other", false, true),
-            (".claude", "OTHER/claude", "other", false, true),
-            (".claude", "other/claude", "other", true, false),
-            (".claude/sandbox-v2", "outside", "home/.claude", false, true),
+            (".claude", "outside", "other", None, false),
+            (".claude", "project/claude", "other", None, true),
+            (".claude", "other/claude", "other", None, true),
+            (".claude", "OTHER/claude", "other", None, true),
+            (".claude", "other/claude", "other", Some(false), false),
+            (".claude", "other/claude", "other", Some(true), true),
+            (".claude/sandbox-v2", "outside", "home/.claude", None, true),
         ] {
             let isolated = IsolatedHome::new();
             let root = TempDir::new().unwrap();
@@ -4459,9 +4461,11 @@ mod tests {
             let mut row =
                 crate::session::Instance::new("other", root.join(other).to_str().unwrap());
             row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
-            if trashed {
+            if trashed.is_some() {
                 row.trash();
             }
+            let runs = trashed == Some(true);
+            TRASHED_CONTAINER_RUNS.with(|hook| hook.set(runs));
             fs::write(
                 crate::session::get_app_dir().unwrap().join("sessions.json"),
                 serde_json::to_vec(&[row]).unwrap(),
@@ -4478,8 +4482,13 @@ mod tests {
             if refused {
                 let error = built.err().expect(&case);
                 let linked = error.downcast_ref::<SandboxStoreLinked>().expect(&case);
-                let named = (!target.starts_with(&project)).then_some("\"other\"");
+                let named = (!target.starts_with(&project)).then_some(if runs {
+                    "\"other\" (in the trash)"
+                } else {
+                    "\"other\""
+                });
                 assert_eq!(linked.0.session.as_deref(), named, "{case}");
+                assert_eq!(linked.0.trashed_container.is_some(), runs, "{case}");
                 assert_eq!(linked.0.link_in_folder, other == "home/.claude", "{case}");
                 assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{case}");
                 // A restart is refused before it stops the agent or discards its container.
@@ -4494,6 +4503,7 @@ mod tests {
                 );
             }
         }
+        TRASHED_CONTAINER_RUNS.with(|hook| hook.set(false));
     }
 
     #[test]
