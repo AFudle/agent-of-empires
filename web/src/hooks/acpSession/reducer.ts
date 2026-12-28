@@ -50,7 +50,7 @@ export type Action =
     }
   | { kind: "prepend"; rows: ActivityRow[]; oldestSeq: number }
   | { kind: "handshake"; frames: AcpFrame[] }
-  | { kind: "transcript_snapshot"; rows: ActivityRow[]; keepExisting?: boolean }
+  | { kind: "transcript_snapshot"; rows: ActivityRow[]; keepExisting?: boolean; withdrawn?: string[] }
   | { kind: "transcript_append"; row: ActivityRow }
   | { kind: "transcript_patch"; row: ActivityRow }
   | { kind: "transcript_remove"; id: string }
@@ -377,9 +377,16 @@ export function reducer(state: AcpState, action: Action): AcpState {
       };
     case "drop_rows":
       return { ...state, activity: [], oldestSeq: 0 };
-    case "transcript_snapshot":
-      if (action.rows.length === 0) return state;
-      return withServerRows(state, mergeSnapshotRows(state.activity, action.rows, action.keepExisting));
+    case "transcript_snapshot": {
+      const { rows, keepExisting, withdrawn = [] } = action;
+      // A held row the snapshot also has at the same time is the live one, and stays.
+      const stale = (r: ActivityRow) =>
+        withdrawn.includes(r.id) && !rows.some((live) => live.id === r.id && live.at === r.at);
+      const held =
+        withdrawn.length > 0 && !keepExisting ? { ...state, activity: state.activity.filter((r) => !stale(r)) } : state;
+      if (rows.length === 0) return held;
+      return withServerRows(held, mergeSnapshotRows(held.activity, rows, keepExisting));
+    }
     case "transcript_append":
       return withServerRows(state, mergeServerRows(state.activity, [action.row]));
     case "transcript_patch":

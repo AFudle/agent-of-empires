@@ -291,6 +291,14 @@ impl AcpTranscript {
         self.projection_revision += 1;
     }
 
+    /// Drop the held rows a snapshot reports withdrawn.
+    pub fn drop_withdrawn(&mut self, ids: &[String]) {
+        if !ids.is_empty() {
+            self.server_rows.retain(|r| !ids.contains(&r.id));
+            self.projection_revision += 1;
+        }
+    }
+
     /// Insert older rows in front of the ones held; see [`prepend_transcript_rows`].
     pub fn prepend_older_rows(&mut self, rows: Vec<TranscriptRow>) {
         prepend_transcript_rows(&mut self.server_rows, rows);

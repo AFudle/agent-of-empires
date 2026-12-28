@@ -331,21 +331,23 @@ impl EventStore {
         )
     }
 
-    /// The failed handoffs and repeated sends after `seq` of the prompts in `row_ids`, in order,
-    /// each with the time it was stored.
+    /// The failed handoffs and repeated sends of a prompt, and the withdrawals of a notice, after
+    /// `seq` for the rows in `row_ids`, in order, each with the time it was stored.
     /// `None` when the read failed.
-    pub fn handoffs_after(
+    pub fn row_changes_after(
         &self,
         session_id: &str,
         seq: u64,
         row_ids: &[&str],
     ) -> Option<Vec<(u64, Event, Option<Timestamp>)>> {
-        let what = "handoffs_after";
+        let what = "row_changes_after";
         let sql = "SELECT seq, event_json, created_at FROM acp_events
              WHERE session_id = ?1 AND seq > ?2
-               AND discriminant IN ('PromptHandoffFailed', 'UserPromptSent')
+               AND discriminant IN ('PromptHandoffFailed', 'UserPromptSent', 'SessionNotice')
                AND coalesce(json_extract(event_json, '$.PromptHandoffFailed.row_id'),
-                            json_extract(event_json, '$.UserPromptSent.prompt_id'))
+                            json_extract(event_json, '$.UserPromptSent.prompt_id'),
+                            CASE json_extract(event_json, '$.SessionNotice.title') WHEN ''
+                              THEN 'notice-' || json_extract(event_json, '$.SessionNotice.key') END)
                    IN (SELECT value FROM json_each(?3))
              ORDER BY seq";
         #[cfg(any(test, debug_assertions))]

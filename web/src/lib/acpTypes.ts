@@ -1605,8 +1605,9 @@ function reduceRawEvent(state: AcpState, frame: AcpFrame): AcpState {
     // the same notice already adopted from a `reduced_state` snapshot. A keyed
     // notice replaces its earlier version in place.
     const id = notice.key ? `notice-${notice.key}` : `notice-${frame.seq}`;
-    // An empty title withdraws the notice.
+    // An empty title withdraws the notice, from the history too.
     if (!notice.title) {
+      next.activity = next.activity.filter((r) => r.id !== id);
       next.sessionNotices = next.sessionNotices.filter((n) => n.id !== id);
       return next;
     }

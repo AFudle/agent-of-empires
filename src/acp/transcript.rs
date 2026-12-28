@@ -272,6 +272,8 @@ pub struct TranscriptModel {
     imported: Option<bool>,
     /// The client holds no rows below this model's, so an open tool's terminal needs a start.
     prior_rows_unseen: bool,
+    /// Ids of the notices withdrawn by a folded event, which a client may still hold a row for.
+    withdrawn: Vec<String>,
     /// When the event being folded was recorded, for rows rebuilt from the log.
     recorded_at: Option<Timestamp>,
 }
@@ -290,6 +292,11 @@ impl TranscriptModel {
 
     pub fn rows(&self) -> &[TranscriptRow] {
         &self.rows
+    }
+
+    /// Rows a client drops before it merges [`Self::rows`] into those it holds.
+    pub fn withdrawn(&self) -> &[String] {
+        &self.withdrawn
     }
 
     pub fn into_rows(self) -> Vec<TranscriptRow> {
@@ -348,6 +355,7 @@ impl TranscriptModel {
             unprompted_turn,
             imported,
             prior_rows_unseen: _,
+            withdrawn: _,
             recorded_at: _,
         } = self;
         TranscriptPrefixState {
@@ -394,6 +402,7 @@ impl TranscriptModel {
             unprompted_turn,
             imported,
             prior_rows_unseen: _,
+            withdrawn: _,
             recorded_at: _,
         } = self;
         TranscriptGrouping {
@@ -484,6 +493,7 @@ impl TranscriptModel {
             unprompted_turn,
             imported,
             prior_rows_unseen: false,
+            withdrawn: Vec::new(),
             recorded_at: None,
         }
     }
@@ -635,13 +645,13 @@ impl TranscriptModel {
                         None | Some(ToolLifecycle::Buffered(_))
                     )
             }
+            Event::SessionNotice { title, .. } => self.turn_has_output |= !title.is_empty(),
             // A reset assumes a prompt row precedes it, as one almost always does.
             Event::AgentMessageChunk { .. }
             | Event::AgentThoughtChunk { .. }
             | Event::ConversationCompacted
             | Event::SessionContextReset { .. }
-            | Event::PromptRuntimeError { .. }
-            | Event::SessionNotice { .. } => self.turn_has_output = true,
+            | Event::PromptRuntimeError { .. } => self.turn_has_output = true,
             _ => {}
         }
     }
@@ -963,7 +973,16 @@ impl TranscriptModel {
                 seq,
                 format!("mode switch to \"{mode_id}\" failed: {reason}"),
             )],
-            Event::SessionNotice { title, .. } if title.is_empty() => Vec::new(),
+            // Removed even when this fold holds no such row, since the client may.
+            Event::SessionNotice { title, key, .. } if title.is_empty() => {
+                let id = notice_id(key.as_deref(), seq);
+                self.rows.retain(|r| r.id != id);
+                self.row_ids.remove(&id);
+                if !self.withdrawn.contains(&id) {
+                    self.withdrawn.push(id.clone());
+                }
+                vec![TranscriptDelta::Remove(id)]
+            }
             Event::SessionNotice {
                 severity,
                 title,
