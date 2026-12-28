@@ -1121,6 +1121,11 @@ mod tests {
         let manifest = acp_manifest("acme.zeta", "zzzeta", "zeta-acp", &["zeta-cli"])
             .replace(", \"LD_PRELOAD\"", "");
         crate::session::test_support::install_agent_plugin("acme.zeta", &manifest);
+        // Only a plugin installed from a source can be reapproved.
+        crate::session::update_config(|config| {
+            config.plugins.get_mut("acme.zeta").unwrap().source = Some("gh:acme/zeta".into());
+        })
+        .unwrap();
         let row = || {
             crate::plugin::reload_registry();
             let registry = AgentRegistry::with_snapshot(&crate::plugin::registry());
