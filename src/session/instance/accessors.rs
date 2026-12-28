@@ -1371,6 +1371,17 @@ impl Instance {
             .then_some((sid, execution))
     }
 
+    /// A view switch adopts the Terminal conversation `sid`. Its recorded store replaces one an
+    /// earlier structured run left under the same id.
+    pub fn adopt_terminal_conversation(&mut self, sid: &str) {
+        if matches!(self.conversation_target(), Some((target, Some(binding), _))
+            if target == sid && binding.is_known())
+        {
+            self.acp_store_binding = None;
+        }
+        self.acp_session_id = Some(sid.to_owned());
+    }
+
     /// The host execution whose store the next launch keeps: the one a plugin agent's structured
     /// conversation opened, else the selected conversation's.
     pub(super) fn selected_store_execution(&self) -> Option<&ExecutionBinding> {

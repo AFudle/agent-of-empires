@@ -832,22 +832,16 @@ impl AcpClient {
                 adapter_compat: launch.adapter_compat.clone(),
                 state: launch.state.clone(),
             };
-            let mut client =
-                Self::connect_via_socket(socket_path, launch, None, Some(runner_exit)).await?;
+            let record_store = native_store.as_ref().map(|store| (runner_pid, store));
+            let mut client = Self::connect_via_socket(
+                socket_path,
+                launch,
+                None,
+                Some(runner_exit),
+                record_store,
+            )
+            .await?;
             client.runner_pid = Some(runner_pid);
-            if let Some(store) = &native_store {
-                if let Err(error) = crate::process::worker_registry::update_native_store(
-                    &client.session_id.0,
-                    runner_pid,
-                    store,
-                ) {
-                    tracing::warn!(
-                        target: "acp.registry",
-                        session = %client.session_id.0,
-                        "failed to record the agent's store: {error:#}"
-                    );
-                }
-            }
             client.native_store = native_store;
             client.reattach = Some(Box::new(reattach));
             return Ok(client);
@@ -892,6 +886,7 @@ impl AcpClient {
         launch: Launch,
         deadline: Option<tokio::time::Instant>,
         runner_exit: Option<tokio::sync::watch::Receiver<Option<String>>>,
+        record_store: Option<(u32, &crate::session::ExecutionBinding)>,
     ) -> Result<Self, AcpError> {
         let control_path = crate::process::worker::control_socket_sibling(&socket_path);
         // Debug-only #1890 hook: fail a fresh handshake after the runner is up.
@@ -937,6 +932,19 @@ impl AcpClient {
                 control_path.display()
             ))
         })?;
+        // Before the handshake, whose session id the runner records: a Daemon that dies
+        // in between reattaches with both.
+        if let Some((runner_pid, store)) = record_store {
+            if let Err(error) =
+                crate::process::worker_registry::update_native_store(&label, runner_pid, store)
+            {
+                tracing::warn!(
+                    target: "acp.registry",
+                    session = %label,
+                    "failed to record the agent's store: {error:#}"
+                );
+            }
+        }
         let (read_half, write_half) = tokio::io::split(crate_transport);
         let transport = ByteStreams::new(write_half.compat_write(), read_half.compat());
         // Shuts the runner channel down if the handshake fails or is dropped.
@@ -1061,7 +1069,8 @@ impl AcpClient {
                 .unwrap_or_default(),
         };
         let mut client =
-            Self::connect_via_socket(spec.socket_path.clone(), launch, deadline, None).await?;
+            Self::connect_via_socket(spec.socket_path.clone(), launch, deadline, None, None)
+                .await?;
         client.reattach = Some(Box::new(spec));
         Ok(client)
     }

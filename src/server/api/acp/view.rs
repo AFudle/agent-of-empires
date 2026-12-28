@@ -203,9 +203,9 @@ fn carried_conversation(
     let sid = sid?;
     // Look in the store recorded for the conversation this switch is about to adopt.
     let mut adopting = row.clone();
-    adopting
-        .acp_session_id
-        .get_or_insert_with(|| sid.to_owned());
+    if adopting.acp_session_id.is_none() {
+        adopting.adopt_terminal_conversation(sid);
+    }
     let on_disk = adopting.claude_transcript_on_disk(&identity, sid);
     let seed = resolve_structured_seed(
         crate::agents::acp_transcript_cli_resumable(&registry, &identity, acp_agent),
@@ -298,7 +298,7 @@ async fn commit_structured_view(
             if let Some((sid, seen)) = carried.filter(|(sid, _)| {
                 slot.acp_session_id.is_none() && slot.agent_session_id.as_ref() == Some(sid)
             }) {
-                slot.acp_session_id = Some(sid);
+                slot.adopt_terminal_conversation(&sid);
                 // A failed import fails every start. One that may have no transcript is a plain
                 // resume, which falls back to a new conversation.
                 slot.import_pending = seen.then_some(true);
@@ -5358,13 +5358,17 @@ mod tests {
             transcript_path: None,
         });
 
+        let mut stale = row.agent_session_binding.clone().unwrap();
+        stale.execution.as_mut().unwrap().stores = vec![home.path().join("earlier")];
+        row.acp_store_binding = Some(Box::new(stale));
+
         assert_eq!(
             carried_conversation(&row, "zeta", Some(SWITCHED_SID)),
             Some((SWITCHED_SID.to_string(), true))
         );
         assert_eq!(carried_conversation(&row, "zeta", Some("other")), None);
         assert_eq!(row.selected_claude_store_pin(), None, "not yet adopted");
-        row.acp_session_id = Some(SWITCHED_SID.into());
+        row.adopt_terminal_conversation(SWITCHED_SID);
         let pin = row
             .selected_claude_store_pin()
             .expect("the committed row keeps the store");
