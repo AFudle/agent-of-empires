@@ -541,6 +541,11 @@ pub(crate) fn apply_side_info(state: &mut StructuredViewState, side: ViewSideInf
     }
 }
 
+fn proxy_degraded(transcript: &reducer::AcpTranscript) -> bool {
+    let id = crate::acp::state::notice_id(Some(crate::acp::state::PROXY_DEGRADED_NOTICE_KEY), 0);
+    transcript.session_notices.iter().any(|n| n.id == id)
+}
+
 /// Apply one WebSocket message to the view state: reduce a frame (with turn-edge
 /// queue draining), rehydrate from /replay on Lagged, or start the reconnect.
 /// Shared with the embedded variant; callers redraw afterwards.
@@ -564,10 +569,14 @@ async fn apply_ws_message(
             let was_active = state.transcript.turn_active;
             let prior_failure = state.transcript.config_option_switch_failed.clone();
             let prior_switch = state.transcript.agent_switched_at;
+            let prior_degraded = proxy_degraded(&state.transcript);
             state
                 .transcript
                 .apply_reduced_state(seq, *reduced, &unchanged);
-            if state.transcript.agent_switched_at != prior_switch {
+            // A neutral boot changes what runs under the same agent id; only its notice says so.
+            if state.transcript.agent_switched_at != prior_switch
+                || proxy_degraded(&state.transcript) != prior_degraded
+            {
                 refresh_session_info(state);
             }
             toast_new_switch_failure(state, toast_deadline, prior_failure);
@@ -3372,6 +3381,36 @@ mod tests {
         let mut state = test_state();
         state.endpoint = DaemonEndpoint::new("http://127.0.0.1:1".into(), None, Source::Env);
         state
+    }
+
+    #[tokio::test]
+    async fn a_neutral_boot_under_the_same_agent_id_rereads_the_session_row() {
+        use crate::acp::state::{AcpSessionId, AcpState, AgentName, Event};
+        let mut state = offline_state();
+        state.session_info_tx = Some(tokio::sync::mpsc::channel(2).0);
+        let mut acp = AcpState::new(AcpSessionId("s-1".into()), AgentName("zeta".into()), None);
+        // A proxy that fails to start posts the notice; a later healthy start clears it.
+        let events = [
+            Event::SessionNotice {
+                severity: "warning".into(),
+                title: "Zeta features unavailable".into(),
+                description: None,
+                key: Some(crate::acp::state::PROXY_DEGRADED_NOTICE_KEY.into()),
+            },
+            Event::AcpSessionAssigned {
+                acp_session_id: "s-1".into(),
+            },
+        ];
+        for (seq, event) in (1..).zip(events) {
+            acp.apply_event(seq, event).unwrap();
+            let frame = WsMessage::ReducedState {
+                seq,
+                state: Box::new(acp.clone()),
+                unchanged: Vec::new(),
+            };
+            apply_ws_message(&mut state, &mut None, Ok(frame)).await;
+            assert_eq!(state.session_info_requested, seq);
+        }
     }
 
     fn reduced_state_frame() -> Result<WsMessage, WsError> {
