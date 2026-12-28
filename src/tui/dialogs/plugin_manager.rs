@@ -568,7 +568,12 @@ impl PluginManagerDialog {
             return false;
         }
         let selected = self.rows.get(self.selected).map(|row| row.id.clone());
+        let results = self.updates.len();
         self.show_registry();
+        if self.updates.len() < results {
+            // The footer summarized a result that is gone.
+            self.info = None;
+        }
         // The settings screen rebuilds its fields and puts its unsaved toggles back.
         self.mutated = true;
         if let Some(at) = self
@@ -1264,20 +1269,25 @@ impl PluginManagerDialog {
         match pending {
             Pending::Updates(rx) => match rx.try_recv() {
                 Ok(statuses) => {
-                    let outdated = statuses.iter().filter(|s| s.needs_update).count();
-                    let errors = statuses.iter().filter(|s| s.error.is_some()).count();
                     // outdated() skips builtins, so an empty result means no
                     // external plugins; "all up to date" would read as if the
                     // builtin rows had been checked.
                     let empty = statuses.is_empty();
-                    let stuck = statuses
-                        .iter()
-                        .any(|s| s.withdrawn.is_some() && !s.needs_update);
+                    let checked = statuses.len();
                     self.updates = statuses.into_iter().map(|s| (s.id.clone(), s)).collect();
                     // The featured list may have changed while the check ran.
                     self.drop_stale_updates();
+                    let dropped = self.updates.len() < checked;
+                    let shown = self.updates.values();
+                    let outdated = shown.clone().filter(|s| s.needs_update).count();
+                    let errors = shown.clone().filter(|s| s.error.is_some()).count();
+                    let stuck = shown
+                        .clone()
+                        .any(|s| s.withdrawn.is_some() && !s.needs_update);
                     self.info = Some(if empty {
                         "No external plugins installed.".to_string()
+                    } else if dropped && outdated == 0 && errors == 0 {
+                        "Plugins changed during the check. Press c to check again.".into()
                     } else if stuck && outdated == 0 && errors == 0 {
                         "No updates. Press space on a withdrawn plugin to see what to do.".into()
                     } else {
@@ -2568,12 +2578,14 @@ mod mouse_tests {
         assert!(dialog.updates.contains_key("acme.widget"));
 
         list("versions = {}\nrevoked = [\"1.1.0\"]");
+        dialog.info = Some("1 plugin(s) have updates available.".into());
         crate::plugin::reload_registry();
         assert!(dialog.tick());
         assert!(
             dialog.updates.is_empty(),
             "the offered release is withdrawn"
         );
+        assert_eq!(dialog.info, None);
 
         let (tx, rx) = oneshot::channel();
         tx.send(vec![status.clone()]).ok();
@@ -2582,6 +2594,10 @@ mod mouse_tests {
         assert!(
             dialog.updates.is_empty(),
             "a check that ran meanwhile is stale"
+        );
+        assert_eq!(
+            dialog.info.as_deref(),
+            Some("Plugins changed during the check. Press c to check again.")
         );
 
         let featured_revision = FeaturedIndex::load().unwrap().revision("acme.widget");
