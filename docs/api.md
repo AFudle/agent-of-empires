@@ -1539,6 +1539,30 @@ A target refused because its lifecycle is busy has a definite failure, not
 an unconfirmed result. A lost receipt is not evidence that no sessions
 restarted. Inspect the same Daemon and profile before issuing another restart.
 
+## POST /api/sessions/import/plan and /apply
+
+`aoe session import` uses both, on the Daemon's Unix socket only. The plan lists
+what can be imported and changes nothing:
+
+- `candidates`: one `{session_id, title, cwd}` per session. `title` can be `null`.
+- `already_imported` and `missing_cwd`: how many sessions were left out because
+  AoE has them, or because their directory is gone.
+- `limit`: the largest number of candidates, when there were more, else `null`.
+- `partial_from`: the display name of the plugin that listed the sessions, when
+  it returned only part of its list, else `null`.
+- `plan_id`: sent when `prepare_apply` was true and there are candidates, else
+  `null`. Post it as `{"plan_id": "..."}` to apply.
+
+Apply lists the sessions again and imports the candidates that are still offered:
+
+- `created_ids`: the new AoE sessions.
+- `skipped_paths`: directories that are gone or being deleted.
+- `unlisted`: how many candidates the new list no longer offers. They are not
+  imported.
+- `launch_selection`: what to start, when the plan asked for a launch, else `null`.
+- `reconciliation_required`: true when the import was saved but the Daemon could
+  not take it over yet.
+
 ## POST /api/sessions/{id}/restart
 
 Explicitly relaunch a session, including a running agent. Unlike `/start`, which
