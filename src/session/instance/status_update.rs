@@ -21,7 +21,7 @@ const ERROR_KEPT_ERROR: &str =
 pub const PANE_UNREADABLE_RULE: &str = "pane_unreadable";
 
 /// The pane text to detect on: the fresh capture, else the caller's. `None` when neither
-/// exists, so a failed capture decides nothing rather than reading as an empty screen.
+/// exists, so a failed capture never reads as an empty screen.
 fn detection_content<'a>(
     fresh: Option<&'a str>,
     reuse: Option<(&'a str, usize)>,
@@ -1114,8 +1114,8 @@ impl Instance {
     /// manifest. `reuse` is a capture the caller already took and how many lines it holds; it is
     /// used when it covers the manifest's scope. A fresh capture reads `pane` when given, else the
     /// session's live pane. Returns the detected status (`None` for an
-    /// agent-owned viewer, or for a failed capture with nothing to reuse) and the rule that
-    /// decided it.
+    /// agent-owned viewer, or for a failed capture that no hook or title rule decides) and the
+    /// rule that decided it.
     pub fn detect_pane_now(
         &self,
         profile: &str,
@@ -1213,7 +1213,7 @@ impl Instance {
         let pane = fresh.as_ref().map(|(id, _)| id.as_str()).or(pane);
         let fresh = fresh.as_ref().map(|(_, text)| text.as_str());
         let Some(content) = detection_content(fresh, reuse) else {
-            return Some((None, CAPTURE_FAILED_RULE));
+            return Some(self.detect_unread_pane(plan, session, pane, hook, dead));
         };
         let title = pane.and_then(tmux::utils::pane_title_at);
         let observation = tmux::Observation::with_title_read(title.as_deref(), hook);
@@ -1231,6 +1231,45 @@ impl Instance {
             }
             _ => status,
         }
+    }
+
+    /// What a pane whose capture failed reads as, by the rules of the status poll: a hook or title
+    /// rule can still decide. For display only, since nothing may be typed into such a pane.
+    fn detect_unread_pane(
+        &self,
+        plan: &tmux::DetectionPlan<'_>,
+        session: &tmux::Session,
+        pane: Option<&str>,
+        hook: Option<tmux::detect::HookObservation>,
+        dead: bool,
+    ) -> (Option<Status>, &'static str) {
+        if dead {
+            return (Some(Status::Error), "dead_pane");
+        }
+        let target = pane
+            .map(str::to_owned)
+            .or_else(|| status_pane(session, None));
+        let title = target.as_deref().and_then(tmux::utils::pane_title_at);
+        let observation =
+            tmux::Observation::with_title_read(title.as_deref(), hook).without_screen();
+        let detection = plan.detect("", &observation);
+        let shell_can_be_stale = match detection.status {
+            Some(Status::Idle) => true,
+            Some(Status::Waiting) => !detection.visible && !plan.declared_wait(detection.status),
+            _ => false,
+        };
+        // Only the screen says how an agent left its pane to a shell.
+        if shell_can_be_stale
+            && !self.has_command_override()
+            && if plan.capture_policy().observe_ownership {
+                !self.live_pane_owned(session, None, pane, dead)
+            } else {
+                self.pane_is_stale_shell(None, session)
+            }
+        {
+            return (None, CAPTURE_FAILED_RULE);
+        }
+        (detection.status, detection.rule)
     }
 
     /// [`Self::detect_pane_now`] for a check before typing into `pane`. For an owned Session,
@@ -2110,6 +2149,12 @@ contains = "task failed"
         assert_eq!(
             (inst.status, inst.detection.rule),
             (Status::Waiting, Some("owned_hook"))
+        );
+        // No pane exists, so this capture fails too.
+        let session = tmux::Session::from_name(&name);
+        assert_eq!(
+            inst.detect_pane_now(&inst.source_profile, &session, None, None),
+            Some((Some(Status::Waiting), "owned_hook"))
         );
 
         // One-shot readers use the same plan: a matching declared rule, else the hook.

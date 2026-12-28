@@ -1732,7 +1732,7 @@ async fn capture_session(profile: &str, args: CaptureArgs) -> Result<()> {
     Ok(())
 }
 
-/// The status shown beside a capture, the stored one when nothing could be read. A dead pane is an
+/// The status shown beside a capture, the stored one when nothing decides. A dead pane is an
 /// error whatever its last frame reads as, as in the status poll.
 fn captured_status(
     profile: &str,
@@ -2482,6 +2482,32 @@ mod dead_pane_tests {
     use crate::tmux::test_helpers::{
         only_pane_id, require_tmux, settle_server, wait_for_pane_dead, TmuxTestSession,
     };
+
+    /// A failed capture still reads the hook, as the status poll does, and otherwise keeps the
+    /// stored status.
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_capture_reads_the_hook_before_the_stored_status() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        let cache = crate::tmux::SessionCacheGuard::capture();
+        for (hook, want) in [(Some("idle"), Status::Idle), (None, Status::Waiting)] {
+            let mut inst = Instance::new("failed capture", "/tmp/failed-capture");
+            inst.tool = "claude".into();
+            inst.source_profile = "default".into();
+            inst.status = Status::Waiting;
+            // No pane exists, so every capture fails.
+            let session = inst.tmux_session().unwrap();
+            cache.force_present(&[session.name()]);
+            if let Some(hook) = hook {
+                let dir = crate::hooks::ensure_instance_dir_path(&inst.id).unwrap();
+                std::fs::write(dir.join("status"), hook).unwrap();
+            }
+            let captured = captured_status("default", &inst, &session, None, 50, "");
+            inst.update_status_with_metadata(None, Some(session.name()));
+            crate::hooks::cleanup_hook_status_dir(&inst.id);
+            assert_eq!((inst.status, captured), (want, want), "{hook:?}");
+        }
+    }
 
     /// A dead pane is an error to the status poll and to `session capture`, whatever its last
     /// frame shows; a live one keeps the status that frame gives it.
