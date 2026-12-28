@@ -635,6 +635,7 @@ impl ConversationCarry {
     }
 
     pub fn run_for(&self, instance: &mut Instance) -> Result<bool> {
+        ensure_safe_stores(instance)?;
         let destination = instance.attested_carry_destination()?;
         let fork_parent = instance.unwritten_fork_parent();
         let unwritten_fork = fork_parent.is_some();
@@ -695,6 +696,13 @@ impl ConversationCarry {
             );
         });
     }
+}
+
+fn ensure_safe_stores(instance: &Instance) -> Result<()> {
+    crate::session::store_links::ensure_safe_instance_stores(
+        instance,
+        &resolve_config_or_warn(&instance.effective_profile()),
+    )
 }
 
 /// Copy each known binding's transcript into `destination`'s store and repoint
@@ -787,6 +795,7 @@ pub(crate) fn carry_fork_parent(instance: &mut Instance) -> Result<()> {
     if !is_claude_parent {
         return Ok(());
     }
+    ensure_safe_stores(instance)?;
     let destination = match instance.attested_carry_destination() {
         Ok(destination) => destination,
         Err(error) => {
@@ -883,6 +892,10 @@ pub fn copy_fork_conversation(
     child: &Instance,
     session_id: &str,
 ) -> Result<()> {
+    ensure_safe_stores(child)?;
+    crate::session::store_links::ensure_safe_links(&[source_store.to_path_buf()], || {
+        Ok(Vec::new())
+    })?;
     try_copy_fork_conversation(source_store, child, session_id).map_err(|error| {
         if error.downcast_ref::<ForkCopyRefusal>().is_some() {
             error

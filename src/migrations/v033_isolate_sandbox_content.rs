@@ -1271,6 +1271,78 @@ impl Exposure {
     }
 }
 
+/// The project mounts of one stored session.
+fn row_workspace_mounts(row: &Value) -> Result<Vec<crate::containers::VolumeMount>> {
+    let Some(project) = row.get("project_path").and_then(Value::as_str) else {
+        return Ok(Vec::new());
+    };
+    let workspace = row
+        .get("workspace_info")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()?;
+    let (volumes, _) = if let Some(workspace) = workspace {
+        container_config::compute_workspace_volume_paths(Path::new(project), &workspace)?
+    } else {
+        container_config::compute_volume_paths(Path::new(project), project)?
+    };
+    Ok(volumes)
+}
+
+/// The `extra_volumes` that mount a host folder; a named volume has none.
+pub(crate) fn extra_volume_mounts(entries: &[String]) -> Vec<crate::containers::VolumeMount> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let mut mount = container_config::parse_extra_volume(entry)?;
+            mount.host_path = extra_volume_host_source(entry)?
+                .to_string_lossy()
+                .into_owned();
+            Some(mount)
+        })
+        .collect()
+}
+
+/// The project mounts and `extra_volumes` of every stored sandboxed session.
+pub(crate) fn sandbox_mounts(app: &Path) -> Result<Vec<crate::containers::VolumeMount>> {
+    let mut mounts = Vec::new();
+    for (path, registry) in read_registries(app)? {
+        let rows = registry
+            .as_array()
+            .context("session registry must be an array")?;
+        let mut sandboxed = rows
+            .iter()
+            .filter(|row| {
+                row.pointer("/sandbox_info/enabled")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            })
+            .peekable();
+        if sandboxed.peek().is_none() {
+            continue;
+        }
+        let profile = layout::profile_for_registry(app, &path);
+        let config = crate::session::config::profile_config::resolve_config_or_warn(&profile);
+        mounts.extend(extra_volume_mounts(&config.sandbox.extra_volumes));
+        for row in sandboxed {
+            // One session whose project cannot be read must not stop every other launch.
+            mounts.extend(row_workspace_mounts(row).unwrap_or_else(|error| {
+                tracing::warn!(target: "session.store", %error, "using a sandboxed session's project path as its only mount");
+                row.get("project_path")
+                    .and_then(Value::as_str)
+                    .map(|project| crate::containers::VolumeMount {
+                        host_path: project.to_owned(),
+                        container_path: String::new(),
+                        read_only: false,
+                    })
+                    .into_iter()
+                    .collect()
+            }));
+        }
+    }
+    Ok(mounts)
+}
+
 /// What keeps the recovery namespace from being proven private. Callers that
 /// can leave work pending report it instead of failing, so one exposed mount
 /// cannot stop every other session from moving.
@@ -1314,26 +1386,11 @@ fn recovery_exposure(
                     sources.push(source);
                 }
             }
-            if let Some(project) = row.get("project_path").and_then(Value::as_str) {
-                let workspace = row
-                    .get("workspace_info")
-                    .filter(|value| !value.is_null())
-                    .map(|value| serde_json::from_value(value.clone()))
-                    .transpose()?;
-                let (volumes, _) = if let Some(workspace) = workspace {
-                    container_config::compute_workspace_volume_paths(
-                        Path::new(project),
-                        &workspace,
-                    )?
-                } else {
-                    container_config::compute_volume_paths(Path::new(project), project)?
-                };
-                sources.extend(
-                    volumes
-                        .into_iter()
-                        .map(|mount| PathBuf::from(mount.host_path)),
-                );
-            }
+            sources.extend(
+                row_workspace_mounts(row)?
+                    .into_iter()
+                    .map(|mount| PathBuf::from(mount.host_path)),
+            );
             for source in sources {
                 let canonical = match canonical_expected_path(&source) {
                     Ok(canonical) => canonical,
@@ -2669,6 +2726,7 @@ pub(crate) fn admit_fresh_instance(
     let home = dirs::home_dir().context("home directory unavailable for content isolation")?;
     let config =
         crate::session::config::profile_config::resolve_config(&instance.effective_profile())?;
+    crate::session::store_links::ensure_safe_instance_stores(instance, &config)?;
     ensure_fresh_content(
         &app,
         &home,

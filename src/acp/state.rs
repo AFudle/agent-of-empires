@@ -412,6 +412,9 @@ pub enum StartupCause {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repair: Option<String>,
     },
+    /// `link`, on the way to the sandbox's store, is in or leads to `folder`, which a sandbox can
+    /// write.
+    SandboxStoreLinked { link: String, folder: String },
     /// aoe could not install its pinned copy of the adapter. `repair` is the Daemon's
     /// `doctor --fix` line for it; a cause stored before it existed has none.
     AdapterSetupFailed {
@@ -470,6 +473,12 @@ impl StartupCause {
         if error.is::<crate::session::SandboxLoginUnsupported>() {
             return Some(Self::SandboxLoginUnsupported);
         }
+        if let Some(linked) = error.downcast_ref::<crate::session::SandboxStoreLinked>() {
+            return Some(Self::SandboxStoreLinked {
+                link: linked.link.to_string_lossy().into_owned(),
+                folder: linked.folder.to_string_lossy().into_owned(),
+            });
+        }
         error
             .downcast_ref::<crate::session::SandboxConfigUnreadable>()
             .map(|unreadable| Self::SandboxConfigUnreadable {
@@ -521,6 +530,9 @@ impl StartupCause {
             Self::SandboxConfigUnreadable { path, repair: None } => Some(format!(
                 "Give the Daemon's user access to {path}, then Retry"
             )),
+            Self::SandboxStoreLinked { link, .. } => {
+                Some(format!("Make {link} a real folder, then Retry"))
+            }
             Self::AuthRequired => Some("Sign in to the agent where it runs, then Retry".into()),
             Self::SandboxLoginRequired { tool: None, .. }
             | Self::ContainerMissing

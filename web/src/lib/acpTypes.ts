@@ -712,6 +712,7 @@ export type StartupCause =
   | { kind: "sandbox_login_required"; command?: string; profile?: string }
   | { kind: "sandbox_login_unsupported" }
   | { kind: "sandbox_config_unreadable"; path: string; repair?: string }
+  | { kind: "sandbox_store_linked"; link: string; folder: string }
   | { kind: "adapter_setup_failed"; adapter: string; repair?: string }
   | { kind: "agent_cli_missing"; agent: string }
   | { kind: "adapter_unavailable"; adapter: string; reason: AdapterUnavailableReason; repair?: string }
@@ -730,11 +731,17 @@ const STARTUP_CAUSE_KINDS: ReadonlyArray<string> = [
   "sandbox_login_required",
   "sandbox_login_unsupported",
   "sandbox_config_unreadable",
+  "sandbox_store_linked",
   "adapter_setup_failed",
   "agent_cli_missing",
   "adapter_unavailable",
   "auth_required",
 ];
+
+/** A sandbox folder the Daemon refused to use: the user fixes the folder, not the connector. */
+export function isSandboxFolderCause(cause: StartupCause | null | undefined): boolean {
+  return cause?.kind === "sandbox_config_unreadable" || cause?.kind === "sandbox_store_linked";
+}
 
 /** `error` of the 409 a launch held until the sandbox login exists answers with. */
 export const SANDBOX_LOGIN_REQUIRED_CODE = "sandbox_login_required";
@@ -1735,13 +1742,11 @@ function reduceRawEvent(state: AcpState, frame: AcpFrame): AcpState {
     // A kind from a newer Daemon reads as none, as an old client would see it.
     next.startupCause = cause && STARTUP_CAUSE_KINDS.includes(cause.kind) ? cause : null;
     // A diagnosed cause gets its own banner, which doesn't compare with a Retry's error; a missing
-    // sign-in does compare. An unreadable config is also published before the Retry's 500, which must
+    // sign-in does compare. A refused sandbox folder is also published before the Retry's 500, which must
     // still find the error it retried.
     const comparable = !next.startupCause || next.startupCause.kind === "auth_required";
     const retried =
-      next.startupCause?.kind === "sandbox_config_unreadable" || (state.restartInFlight && comparable)
-        ? state.retriedError
-        : null;
+      isSandboxFolderCause(next.startupCause) || (state.restartInFlight && comparable) ? state.retriedError : null;
     endRestart(next);
     next.retriedError = retried;
     next.restartFailedStart = state.restartInFlight && state.retriedError === null;

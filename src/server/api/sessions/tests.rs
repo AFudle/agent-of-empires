@@ -6232,6 +6232,10 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
             .unwrap_err()
     };
     let generic = ("create_failed", "Failed to create session".to_string());
+    let linked = crate::session::SandboxStoreLinked {
+        link: "/home/u/.claude".into(),
+        folder: "/home/u/dotfiles".into(),
+    };
     let rows: Vec<(&str, anyhow::Error, (&str, String))> = vec![
         (
             "repo hook exit code",
@@ -6273,6 +6277,11 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
                 "hook_failed",
                 "An on_create hook exited with code 6.".into(),
             ),
+        ),
+        (
+            "store behind a symlink a sandbox can redirect",
+            linked.clone().into(),
+            ("sandbox_store_linked", linked.to_string()),
         ),
         (
             "runtime not installed",

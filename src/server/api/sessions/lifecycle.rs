@@ -1597,6 +1597,9 @@ pub(crate) fn lifecycle_rejection(
             unsupported,
         ));
     }
+    if let Some(linked) = error.downcast_ref::<crate::session::SandboxStoreLinked>() {
+        return Some(crate::server::api::sandbox_store_linked_response(linked));
+    }
     if let Some(hook) = error.downcast_ref::<crate::session::BeforeStartHookError>() {
         return Some(crate::server::api::before_start_hook_failed_response(hook));
     }

@@ -340,6 +340,9 @@ fn launch_error_response(context: &str, error: &anyhow::Error) -> Response {
     if let Some(unsupported) = error.downcast_ref::<crate::session::SandboxLoginUnsupported>() {
         return crate::server::api::sandbox_login_unsupported_response(unsupported);
     }
+    if let Some(linked) = error.downcast_ref::<crate::session::SandboxStoreLinked>() {
+        return crate::server::api::sandbox_store_linked_response(linked);
+    }
     if let Some(hook) = error.downcast_ref::<crate::session::BeforeStartHookError>() {
         // The hook's own failure, in fixed words; a switch queues nothing.
         return crate::server::api::before_start_hook_failed_response(hook);

@@ -3070,6 +3070,12 @@ pub(super) fn public_create_session_error(e: &anyhow::Error) -> (&'static str, S
             };
             return ("hook_failed", message);
         }
+        if let Some(linked) = cause.downcast_ref::<crate::session::SandboxStoreLinked>() {
+            return (
+                crate::daemon::ApiErrorCode::SandboxStoreLinked.as_str(),
+                linked.to_string(),
+            );
+        }
         if let Some(refusal) = cause.downcast_ref::<BuildRefusal>() {
             return match refusal {
                 BuildRefusal::RuntimeNotInstalled => unavailable(not_installed(runtime())),

@@ -743,30 +743,19 @@ const BUILTIN_MOUNTS: &[BuiltinMount] = &[
 ];
 
 fn rewrite_claude_plugin_paths(sandbox_dir: &Path, host_home: &Path) -> Result<()> {
-    let plugins_dir = sandbox_dir.join("plugins");
-    if !plugins_dir.exists() {
-        return Ok(());
-    }
-
     let host_home_str = host_home.to_string_lossy();
     let targets = [
-        plugins_dir.join("known_marketplaces.json"),
-        plugins_dir.join("installed_plugins.json"),
-        plugins_dir
-            .join("marketplaces")
-            .join("known_marketplaces.json"),
-        plugins_dir
-            .join("marketplaces")
-            .join("installed_plugins.json"),
-    ];
+        "plugins/known_marketplaces.json",
+        "plugins/installed_plugins.json",
+        "plugins/marketplaces/known_marketplaces.json",
+        "plugins/marketplaces/installed_plugins.json",
+    ]
+    .map(Path::new);
 
     for path in targets {
-        if !path.exists() {
-            continue;
-        }
-
-        let content = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
+        let content = match crate::session::read_file_no_follow(sandbox_dir, path) {
+            Ok(Some(c)) => c,
+            Ok(None) => continue,
             Err(e) => {
                 tracing::warn!(target: "session.profile", "Failed to read {}: {}", path.display(), e);
                 continue;
@@ -786,7 +775,9 @@ fn rewrite_claude_plugin_paths(sandbox_dir: &Path, host_home: &Path) -> Result<(
 
         if changed {
             let serialized = serde_json::to_string(&value)?;
-            if let Err(e) = std::fs::write(&path, serialized) {
+            if let Err(e) =
+                crate::session::replace_file_no_follow(sandbox_dir, path, serialized.as_bytes())
+            {
                 tracing::warn!(target: "session.profile", "Failed to write {}: {}", path.display(), e);
             }
         }
@@ -1652,16 +1643,26 @@ pub(crate) fn agent_config_mount_tools() -> Vec<&'static str> {
 /// credential that prior AoE versions migrated there. SQLite state is deliberately
 /// not copied: it is process-local and is the source of the single-instance lock.
 fn seed_legacy_codex_auth(sandbox_dir: &Path, home: &Path) {
-    let auth = sandbox_dir.join("auth.json");
-    let legacy_auth = home.join(".codex").join(SANDBOX_SUBDIR).join("auth.json");
-    if auth.exists() || !legacy_auth.is_file() {
+    let name = Path::new("auth.json");
+    if sandbox_dir.join(name).symlink_metadata().is_ok() {
         return;
     }
-
-    if let Err(e) = std::fs::copy(&legacy_auth, &auth) {
+    let legacy = home.join(".codex");
+    let seeded =
+        crate::session::read_file_no_follow_bytes(&legacy, &Path::new(SANDBOX_SUBDIR).join(name))
+            .and_then(|content| match content {
+                Some(content) => crate::session::replace_file_no_follow_as(
+                    sandbox_dir,
+                    name,
+                    &content,
+                    nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+                ),
+                None => Ok(()),
+            });
+    if let Err(e) = seeded {
         tracing::warn!(target: "session.profile",
-            "Failed to seed isolated Codex auth from {} to {}: {}",
-            legacy_auth.display(), auth.display(), e
+            "Failed to seed isolated Codex auth from {} to {}: {:#}",
+            legacy.display(), sandbox_dir.display(), e
         );
     }
 }
@@ -1750,7 +1751,7 @@ fn seed_sandbox_dir_from(
         // no concurrent writer is expected.
         let preserved_codex_state = if agent_format_is_codex_json(mount.tool_name) {
             let sandbox_config = sandbox_dir.join("config.toml");
-            crate::hooks::snapshot_codex_hooks_state(&sandbox_config)
+            crate::hooks::snapshot_codex_hooks_state(&sandbox_config, SymlinkPolicy::Never)
                 .inspect_err(|e| {
                     tracing::warn!(target: "session.profile",
                         "Failed to snapshot Codex [hooks.state] from {}: {}",
@@ -3501,7 +3502,7 @@ pub(crate) struct SandboxYolo {
 }
 
 /// `host:container[:ro]`, or `None` when malformed.
-fn parse_extra_volume(entry: &str) -> Option<VolumeMount> {
+pub(crate) fn parse_extra_volume(entry: &str) -> Option<VolumeMount> {
     let parts: Vec<&str> = entry.splitn(3, ':').collect();
     (parts.len() >= 2).then(|| VolumeMount {
         host_path: parts[0].to_string(),
@@ -3752,6 +3753,19 @@ pub(crate) fn build_container_config(
     let mut identity_publisher_path: Option<(PathBuf, String)> = None;
     let mut identity_output_path: Option<(PathBuf, String)> = None;
     let mut plugin_sidecar_publisher = false;
+    crate::session::store_links::ensure_safe_agent_stores(
+        agent_selection.tool,
+        agent_selection.command,
+        profile_session_config,
+        instance_id,
+        || {
+            crate::session::store_links::planned_mounts(
+                project_path_str,
+                workspace_info,
+                &sandbox_config.extra_volumes,
+            )
+        },
+    )?;
     let content_roots = sandbox_content_roots(
         agent_selection.tool,
         agent_selection.command,
@@ -3947,11 +3961,17 @@ pub(crate) fn build_container_config(
                                 .or_else(|| Some(sandbox_dir.join(relative)))
                         });
                 if let Some(config_file) = config_file {
-                    match (sidecar.install)(
-                        &config_file,
-                        crate::hooks::HookInstallTarget::Sandbox,
-                        &events,
-                    ) {
+                    let real_parent =
+                        active_sandbox_config.as_ref().map_or(Ok(()), |(_, store)| {
+                            crate::session::store_links::ensure_real_parent(store, &config_file)
+                        });
+                    match real_parent.and_then(|()| {
+                        (sidecar.install)(
+                            &config_file,
+                            crate::hooks::HookInstallTarget::Sandbox,
+                            &events,
+                        )
+                    }) {
                         Ok(()) => {
                             let publishes_identity =
                                 events.iter().any(|event| event.identity_field.is_some());
@@ -4007,7 +4027,12 @@ pub(crate) fn build_container_config(
                 if let Some(settings_file) = settings_file {
                     // `false` means nothing landed (Codex's `hooks` feature is off), so no
                     // publisher may be reported for this launch.
+                    let real_parent =
+                        active_sandbox_config.as_ref().map_or(Ok(()), |(_, store)| {
+                            crate::session::store_links::ensure_real_parent(store, &settings_file)
+                        });
                     let result = match hook_cfg.format {
+                        _ if real_parent.is_err() => real_parent.map(|()| false),
                         crate::agents::HookFormat::CodexJson => {
                             crate::hooks::install_codex_json_hooks(
                                 &settings_file,
@@ -4414,6 +4439,96 @@ mod tests {
                 _base: base,
             }
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_store_symlink_is_refused_only_where_a_sandbox_can_write() {
+        use crate::session::SandboxStoreLinked;
+        // (link below home, its target, the other sandboxed session's project, refused)
+        for (link, target, other, refused) in [
+            (".claude", "outside", "other", false),
+            (".claude", "project/claude", "other", true),
+            (".claude", "other/claude", "other", true),
+            (".claude/sandbox-v2", "outside", "home/.claude", true),
+        ] {
+            let isolated = IsolatedHome::new();
+            let root = TempDir::new().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            for dir in ["outside", "project/claude", "other/claude"] {
+                fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            let home = isolated._home_dir.path();
+            std::os::unix::fs::symlink(home, root.join("home")).unwrap();
+            fs::create_dir_all(home.join(link).parent().unwrap()).unwrap();
+            let target = root.join(target);
+            std::os::unix::fs::symlink(&target, home.join(link)).unwrap();
+            let mut row =
+                crate::session::Instance::new("other", root.join(other).to_str().unwrap());
+            row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+            fs::write(
+                crate::session::get_app_dir().unwrap().join("sessions.json"),
+                serde_json::to_vec(&[row]).unwrap(),
+            )
+            .unwrap();
+
+            let built = Build::new("claude").run(&root.join("project"));
+
+            let case = format!("{link} -> {}", target.display());
+            if refused {
+                let error = built.err().expect(&case);
+                assert!(error.is::<SandboxStoreLinked>(), "{case}: {error:#}");
+                assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{case}");
+                // A restart is refused before it stops the agent or discards its container.
+                let project = root.join("project");
+                let mut launch = crate::session::Instance::new("launch", project.to_str().unwrap());
+                launch.tool = "claude".into();
+                launch.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+                for refusal in [launch.test_launchable_strict(), launch.test_launchable()] {
+                    assert!(refusal.unwrap_err().is::<SandboxStoreLinked>(), "{case}");
+                }
+            } else {
+                built.expect(&case);
+                assert!(
+                    target.join("sandbox-v2/test-instance-id").is_dir(),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn store_writes_stay_in_the_store() {
+        let root = TempDir::new().unwrap();
+        let [home, store, outside] = ["home", "store", "outside"].map(|dir| root.path().join(dir));
+        for dir in [&home.join(".codex/sandbox"), &store, &outside] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let plugins = serde_json::json!({ "installLocation": home.join("plugin") }).to_string();
+        fs::write(outside.join("known_marketplaces.json"), &plugins).unwrap();
+        fs::write(outside.join("config.toml"), "").unwrap();
+        fs::write(home.join(".codex/sandbox/auth.json"), "{}").unwrap();
+        for (target, link) in [
+            ("", "plugins"),
+            ("auth.json", "auth.json"),
+            ("config.toml", "config.toml"),
+        ] {
+            std::os::unix::fs::symlink(outside.join(target), store.join(link)).unwrap();
+        }
+
+        let _ = rewrite_claude_plugin_paths(&store, &home);
+        seed_legacy_codex_auth(&store, &home);
+        let _ = crate::hooks::restore_codex_hooks_state(
+            &store.join("config.toml"),
+            toml_edit::value(1),
+        );
+
+        let read = |name: &str| fs::read_to_string(outside.join(name)).unwrap();
+        assert_eq!(read("known_marketplaces.json"), plugins);
+        assert_eq!(read("config.toml"), "");
+        assert!(!outside.join("auth.json").exists());
+        let nested = store.join("plugins/hooks.json");
+        assert!(crate::session::store_links::ensure_real_parent(&store, &nested).is_err());
     }
 
     /// `build_container_config` with the arguments these tests rarely vary.

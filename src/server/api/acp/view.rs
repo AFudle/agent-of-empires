@@ -735,10 +735,11 @@ fn terminal_refusal(reason: TerminalSwitchReason, agent: &str) -> Response {
 fn sandbox_preflight_refusal(error: &anyhow::Error) -> Response {
     use crate::session::{
         BeforeStartHookError, LifecycleReservationError, NativeStoreUnavailable,
-        SandboxLoginRequired, SandboxLoginUnsupported, SessionGone,
+        SandboxLoginRequired, SandboxLoginUnsupported, SandboxStoreLinked, SessionGone,
     };
     if error.is::<SandboxLoginRequired>()
         || error.is::<SandboxLoginUnsupported>()
+        || error.is::<SandboxStoreLinked>()
         || error.is::<BeforeStartHookError>()
         || error.is::<SessionGone>()
         || error.is::<LifecycleReservationError>()

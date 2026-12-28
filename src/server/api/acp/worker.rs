@@ -218,7 +218,7 @@ pub async fn spawn_acp(
         Err((e, exclusion)) => {
             match prepared {
                 Some(prepared) => prepared.fail_preparation(&agent, &e, exclusion),
-                None => publish_unreadable_config(&state, &instance, exclusion, &e).await,
+                None => publish_store_refusal(&state, &instance, exclusion, &e).await,
             }
             return launch_error_response("sandbox container ensure", &e);
         }
@@ -709,7 +709,7 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
         Err((error, exclusion)) => {
             match prepared {
                 Some(prepared) => prepared.fail_preparation(&agent, &error, exclusion),
-                None => publish_unreadable_config(&state, &instance, exclusion, &error).await,
+                None => publish_store_refusal(&state, &instance, exclusion, &error).await,
             }
             return launch_error_response("sandbox container ensure", &error);
         }
@@ -870,14 +870,19 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
 
 /// Published under the failed launch's `exclusion`, so its error can't land on a newer launch or
 /// replace a newer launch's error.
-async fn publish_unreadable_config(
+async fn publish_store_refusal(
     state: &Arc<AppState>,
     instance: &crate::session::Instance,
     exclusion: Option<crate::server::acp_sandbox::LaunchExclusion>,
     error: &anyhow::Error,
 ) {
-    let (Some(cause @ StartupCause::SandboxConfigUnreadable { .. }), Some(_exclusion)) =
-        (StartupCause::of_launch_error(error), exclusion)
+    let (
+        Some(
+            cause @ (StartupCause::SandboxConfigUnreadable { .. }
+            | StartupCause::SandboxStoreLinked { .. }),
+        ),
+        Some(_exclusion),
+    ) = (StartupCause::of_launch_error(error), exclusion)
     else {
         return;
     };

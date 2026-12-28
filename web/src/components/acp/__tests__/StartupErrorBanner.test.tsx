@@ -313,6 +313,17 @@ describe("StartupErrorBanner cause", () => {
     expect(queryByTestId("startup-error-banner-sandbox-note")).toBeNull();
   });
 
+  it("names a refused sandbox symlink, not the connector", async () => {
+    stubApi({ info: json(claude({ sandboxed: true, install_allowed: true })) });
+    const cause = { kind: "sandbox_store_linked", link: "/home/u/.claude", folder: "/home/u/dotfiles" } as const;
+    const { container, queryByTestId, findByText } = renderBanner({ cause });
+    await findByText("Claude couldn't start in Structured view");
+    expect(container.textContent).toContain("Make /home/u/.claude a real folder");
+    expect(container.textContent).toContain("/home/u/dotfiles");
+    expect(container.textContent).not.toMatch(/connector.*didn't start|isn't installed/i);
+    expect(queryByTestId("startup-error-banner-install")).toBeNull();
+  });
+
   it("shows the sign-in steps for a diagnosed missing sign-in whose message says nothing of it", async () => {
     stubApi({ info: json(claude()) });
     const { findByText } = renderBanner({ message: "request refused", cause: { kind: "auth_required" } });

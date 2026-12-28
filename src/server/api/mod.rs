@@ -315,6 +315,16 @@ pub(crate) fn sandbox_login_unsupported_response(
     )
 }
 
+/// 409 for a sandbox whose store is reached through a symlink a sandbox can redirect.
+pub(crate) fn sandbox_store_linked_response(
+    linked: &crate::session::SandboxStoreLinked,
+) -> Response {
+    api_error_with_code_header(
+        crate::daemon::ApiErrorCode::SandboxStoreLinked,
+        linked.to_string(),
+    )
+}
+
 /// 502 for a launch whose `host_hooks.before_start` hook produced no environment. The
 /// message is the error's fixed words, never the command or its output.
 pub(crate) fn before_start_hook_failed_response(

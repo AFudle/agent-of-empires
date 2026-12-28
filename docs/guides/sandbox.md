@@ -223,7 +223,10 @@ The host's native history is never imported, so a session's transcripts,
 caches and logs start empty and belong to it alone. A host file AoE does not
 declare for that agent, such as one you wrote yourself, stays on the host
 instead of being copied. Claude's plugin `.in_use` markers, which only track
-host processes, are skipped too. The container mounts the
+host processes, are skipped too. The agent's config directory can be a symlink, for example into a
+dotfiles folder. AoE refuses to start the session when a symlink on the way to the store is in, or
+leads to, a folder that a sandboxed session mounts writable (its project, its repositories or
+`extra_volumes`). Make that symlink a real folder, or point it at a folder no sandboxed session mounts. The container mounts the
 store at the agent's usual config path, so credentials, hooks and conversation
 history belong to one session and `aoe` can resume the right conversation.
 Publication is certified only after that declared projection has been staged,
