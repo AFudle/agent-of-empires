@@ -1204,8 +1204,8 @@ agent a plugin takes over, not configure the settings folder the same way
 `fork_from`, `409` through `fork_session_id`. A session that runs a takeover
 under one of its own names, not the built-in agent's name, gets the same refusal,
 even in the source's profile and project, when a `before_session` hook or a
-relative settings folder leaves the folder unknown, and it can't be forked in a
-sandbox.
+relative settings folder leaves the folder unknown, and, unless
+`agent_execution_as` names it, it can't be forked in a sandbox.
 
 At creation admission, an `import_acp_session_id` found already owned is refused
 with `400 create_failed` and the safe message “Import source is already owned by
