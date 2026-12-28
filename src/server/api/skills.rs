@@ -243,11 +243,8 @@ pub async fn adopt_skill(
         Ok(value) => value,
         Err(message) => return api_error(StatusCode::BAD_REQUEST, "invalid_skill_source", message),
     };
-    let (adopted, requested, root) = (provenance.clone(), directory.clone(), source.clone());
+    let (adopted, requested) = (provenance.clone(), directory.clone());
     let result = tokio::task::spawn_blocking(move || {
-        if let Some(reviewed) = &body.location {
-            skills_model::ensure_not_moved(&roots, &root, reviewed)?;
-        }
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
         skills_model::adopt_skill(
             &roots,
@@ -255,6 +252,7 @@ pub async fn adopt_skill(
             &provenance,
             &directory,
             body.destination.as_deref(),
+            body.location.as_deref(),
         )
     })
     .await;
@@ -325,23 +323,12 @@ pub async fn sync_skills(
     }
     let (roots, directories) = (body.roots.clone(), body.directories.clone());
     let result = tokio::task::spawn_blocking(move || {
-        for (root, reviewed) in &body.locations {
-            skills_model::ensure_not_moved(&known, root, reviewed)?;
-        }
         let app_dir = crate::session::get_app_dir().map_err(SkillError::Io)?;
         let options = skills_model::SyncOptions {
             replace: body.replace.into_iter().collect(),
             only: body.directories.into_iter().collect(),
         };
-        if body.roots.is_empty() {
-            Ok(skills_model::sync_all_roots(&known, &app_dir, &options))
-        } else {
-            let mut out = Vec::new();
-            for root in &body.roots {
-                out.extend(skills_model::sync_root(&known, &app_dir, root, &options)?);
-            }
-            Ok(out)
-        }
+        skills_model::sync_roots(&known, &app_dir, &body.roots, &body.locations, &options)
     })
     .await;
     match result {

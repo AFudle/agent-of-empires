@@ -482,18 +482,24 @@ impl SkillsManagerDialog {
         }
         let provenance = row.provenance.clone();
         let directory = row.directory.clone();
-        if let SkillProvenance::External { root } = &provenance {
-            let listed = skills_model::skill_root(&self.roots, root).map(|root| &root.location);
-            if let Some(Err(e)) =
-                listed.map(|at| skills_model::ensure_not_moved(&self.roots, root, at))
-            {
+        let listed = match &provenance {
+            SkillProvenance::External { root } => skills_model::skill_root(&self.roots, root),
+            SkillProvenance::AoeManaged => None,
+        };
+        let reviewed = listed.map(|root| root.location.clone());
+        match skills_model::adopt_skill(
+            &self.roots,
+            &self.app_dir,
+            &provenance,
+            &directory,
+            None,
+            reviewed.as_deref(),
+        ) {
+            Ok(dest) => self.reload_after(format!("Adopted {directory} as {dest}.")),
+            Err(e @ SkillError::Moved(_)) => {
                 let error = describe_skill_error(e);
                 self.info = Some(format!("{error} Press r to refresh the list."));
-                return;
             }
-        }
-        match skills_model::adopt_skill(&self.roots, &self.app_dir, &provenance, &directory, None) {
-            Ok(dest) => self.reload_after(format!("Adopted {directory} as {dest}.")),
             Err(e) => self.info = Some(describe_skill_error(e)),
         }
     }
