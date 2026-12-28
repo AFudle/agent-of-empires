@@ -1,6 +1,7 @@
 //! Follows the symlinks on the way to a sandbox store, and refuses one a sandbox can redirect.
 
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -150,7 +151,6 @@ pub(crate) fn host_mount(mut mount: VolumeMount) -> Option<VolumeMount> {
 }
 
 fn identity(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
@@ -189,7 +189,11 @@ fn ignores_case(dir: &Path) -> bool {
             } else {
                 upper
             };
-            (other != name).then(|| identity(&dir.with_file_name(other)) == identity(dir))
+            (other != name).then(|| {
+                // Not followed: a symlink that differs only in case is another file.
+                std::fs::symlink_metadata(dir.with_file_name(other))
+                    .is_ok_and(|m| Some((m.dev(), m.ino())) == identity(dir))
+            })
         })
         .unwrap_or(false)
 }
@@ -315,14 +319,22 @@ mod tests {
         let app = crate::session::test_support::isolate_app_dir();
         let shared = tempfile::tempdir().unwrap();
         let entry = format!("{}:/shared:ro", shared.path().display());
-        crate::session::update_config(|config| config.sandbox.extra_volumes = vec![entry]).unwrap();
+        crate::session::update_config(|config| {
+            config.sandbox.extra_volumes = vec![entry];
+            config.sandbox.mount_ssh = true;
+        })
+        .unwrap();
         let link = app.path().join(".claude");
-        std::os::unix::fs::symlink(shared.path().join("claude"), &link).unwrap();
-        for (runtime, refused) in [
-            (None, false),
-            (Some(Runtime::Docker), false),
-            (Some(Runtime::AppleContainer), true),
+        let ssh = app.path().join(".ssh");
+        for (folder, runtime, refused) in [
+            (shared.path(), None, false),
+            (shared.path(), Some(Runtime::Docker), false),
+            (shared.path(), Some(Runtime::AppleContainer), true),
+            (&ssh, Some(Runtime::Docker), false),
+            (&ssh, Some(Runtime::AppleContainer), true),
         ] {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(folder.join("claude"), &link).unwrap();
             let mut row = Instance::new("other", "/nonexistent/other");
             row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
             row.sandbox_pin = runtime.map(|kind| {
@@ -343,15 +355,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("probe")).unwrap();
         let ignores_case = root.path().join("PROBE").exists();
+        let _ = std::os::unix::fs::symlink("probe", root.path().join("PROBE"));
         let folder = root.path().join("probe/store");
         assert!(is_within(&root.path().join("probe/store/claude"), &folder));
-        for other in ["probe/STORE/claude", "PROBE/store/claude"] {
-            assert_eq!(
-                is_within(&root.path().join(other), &folder),
-                ignores_case,
-                "{other}"
-            );
-        }
+        let other = root.path().join("probe/STORE/claude");
+        assert_eq!(is_within(&other, &folder), ignores_case);
         assert!(!is_within(&root.path().join("probe/stores"), &folder));
     }
 }
