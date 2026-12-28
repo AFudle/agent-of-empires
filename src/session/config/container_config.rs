@@ -1321,9 +1321,9 @@ fn symlink_on_path(home: &Path, path: &Path) -> Option<PathBuf> {
 pub(crate) fn ensure_unlinked(home: &Path, path: &Path) -> Result<()> {
     if let Some(link) = symlink_on_path(home, path) {
         anyhow::bail!(
-            "The sandbox did not start, because {} is a symlink and AoE does not set up a \
-             sandbox's files through one. Replace it with a real folder, or point \
-             session.agent_config_dir at a real folder for this agent, then start it again.",
+            "{} is a symlink, and AoE does not set up a sandbox's files through one. Replace it \
+             with a real folder, or point session.agent_config_dir at a real folder for this \
+             agent, then try again.",
             link.display()
         );
     }
@@ -1345,6 +1345,7 @@ pub(crate) fn ensure_stores_unlinked(
     sandbox_store_dirs(agent.name, home, declared.as_deref(), instance_id)?
         .iter()
         .try_for_each(|store| ensure_unlinked(home, store))
+        .map_err(|error| anyhow::anyhow!("The sandbox did not start. {error}"))
 }
 
 pub fn sandbox_content_roots(
@@ -4520,10 +4521,11 @@ mod tests {
         ] {
             let isolated = IsolatedHome::new();
             let (home, outside) = (isolated._home_dir.path(), TempDir::new().unwrap());
+            let project = TempDir::new().unwrap();
             fs::create_dir_all(home.join(link).parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(outside.path(), home.join(link)).unwrap();
 
-            let error = Build::new("claude").run(outside.path()).err().unwrap();
+            let error = Build::new("claude").run(project.path()).err().unwrap();
 
             assert!(
                 error.to_string().contains("is a symlink"),
