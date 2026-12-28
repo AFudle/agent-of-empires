@@ -341,10 +341,11 @@ impl RuntimeBuilder<'_> {
             cmd.env("BUILDX_BUILDER", builder);
         }
         tracing::info!(target: "containers.image", runtime = %base.name, %tag, "building sandbox image layers");
-        let output = match crate::process::run_until_cancelled_process_group(
+        let output = match crate::process::run_until_cancelled_process_group_keeping_tail(
             &mut cmd,
             BUILD_TIMEOUT,
             self.cancel,
+            None,
         ) {
             Ok(output) => output,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -500,7 +501,8 @@ fn image_probe_error(base: &RuntimeBase, image: &str, stderr: &str) -> DockerErr
 
 /// The error of a build whose runtime no longer answers, from the failed daemon check.
 fn build_abort(base: &RuntimeBase, probe_stderr: &str) -> DockerError {
-    base.pull_socket_error(probe_stderr)
+    base.socket_markers(probe_stderr)
+        .error()
         .unwrap_or(DockerError::DaemonNotRunning)
 }
 
