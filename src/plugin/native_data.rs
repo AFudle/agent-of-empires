@@ -128,7 +128,7 @@ fn mcp_store(agent: &str, session: &SessionConfig, input: &NativeInput) -> Resul
         .session_env
         .iter()
         .rev()
-        .find(|(key, value)| key == "HOME" && !value.is_empty())
+        .find(|(key, _)| key == "HOME")
         .map(|(_, value)| PathBuf::from(value))
         .filter(|home| home.is_absolute())
         .or_else(dirs::home_dir);
