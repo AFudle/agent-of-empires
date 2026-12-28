@@ -565,6 +565,59 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     std::env::remove_var("AOE_GITHUB_RAW_BASE");
 }
 
+/// `v1.0.0` and `1.0.0` can name different trees; install and the update check take the pinned one.
+#[tokio::test]
+#[serial]
+async fn the_pinned_tree_decides_between_two_refs_of_one_version() {
+    let _home = isolate();
+    std::env::remove_var("AOE_UPDATE_API_BASE");
+    let (id, owner, repo) = ("agent-of-empires.pinned", "agent-of-empires", "pinned");
+    let source = "gh:agent-of-empires/pinned";
+    let base = tempfile::tempdir().unwrap();
+    let work = base.path().join("work");
+    let manifest = |version: &str| {
+        format!("id = \"{id}\"\nname = \"Pinned\"\nversion = \"{version}\"\napi_version = 2\n")
+    };
+    make_bare_repo(base.path(), owner, repo, &[("README", "init")]);
+    let (mut raw, mut pins) = (Vec::new(), Vec::new());
+    for version in ["1.0.0", "1.1.0"] {
+        let toml = manifest(version);
+        for (tag, readme) in [(format!("v{version}"), "other"), (version.into(), "pinned")] {
+            let files = [("aoe-plugin.toml", toml.as_str()), ("README", readme)];
+            push_new_commit(base.path(), owner, repo, &files);
+            tag_bare_repo(base.path(), owner, repo, &tag, false);
+            raw.push((tag, toml.clone()));
+        }
+        pins.push(agent_of_empires::plugin::integrity::tree_hash(&work).unwrap());
+    }
+    let raw: Vec<_> = raw.iter().map(|(t, m)| (t.as_str(), m.clone())).collect();
+    let server = spawn_raw_manifests(owner, repo, &raw).await;
+
+    write_featured_versions(base.path(), id, source, &[("1.0.0", &pins[0])]);
+    install::install(source, true, false).await.unwrap();
+    let locked = || Lockfile::load().unwrap().get(id).unwrap().clone();
+    assert_eq!(locked().tree_hash, pins[0]);
+
+    // Neither tree is the pinned one: nothing is offered or installed, not even the older pin.
+    let unused = [("1.1.0", "sha256:unused"), ("1.0.0", &pins[0])];
+    write_featured_versions(base.path(), id, source, &unused);
+    assert!(!status_of(id).await.needs_update);
+    let error = install::update(id, true).await.unwrap_err().to_string();
+    assert!(error.contains("does not hash to its pinned"), "{error}");
+
+    let both = [("1.1.0", pins[1].as_str()), ("1.0.0", &pins[0])];
+    write_featured_versions(base.path(), id, source, &both);
+    let status = status_of(id).await;
+    assert_eq!(status.available.as_deref(), Some("1.1.0"), "{status:?}");
+    install::update(id, true).await.unwrap();
+    assert_eq!(locked().tree_hash, pins[1]);
+
+    server.abort();
+    std::env::remove_var("AOE_FEATURED_INDEX_PATH");
+    std::env::remove_var("AOE_GITHUB_CLONE_BASE");
+    std::env::remove_var("AOE_GITHUB_RAW_BASE");
+}
+
 /// Write a featured index file and point `AOE_FEATURED_INDEX_PATH` at it (debug
 /// builds only; tests run in debug). `versions` is a list of `(label, hash)`
 /// vetted releases for the single entry.

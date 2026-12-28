@@ -1009,7 +1009,7 @@ async fn prepare_install(
     if matches!(source, PluginSource::Github { .. }) {
         super::featured_remote::refresh().await;
     }
-    let resolved = resolve_source(source, true).await?;
+    let resolved = resolve_source(source, true, operation.clone()).await?;
     let mut staged = Some(fetch::fetch(&resolved.source, operation).await?);
     let result = (|| {
         let fetched = staged.as_ref().unwrap();
@@ -1644,7 +1644,7 @@ async fn prepare_update(
     if refresh_list && matches!(source, PluginSource::Github { .. }) {
         super::featured_remote::refresh().await;
     }
-    let resolved = resolve_source(source, false).await?;
+    let resolved = resolve_source(source, false, operation.clone()).await?;
     let mut staged = Some(fetch::fetch(&resolved.source, operation).await?);
     let result = (|| {
         let fetched = staged.as_ref().unwrap();
@@ -2587,6 +2587,7 @@ struct ResolvedSource {
 async fn resolve_source(
     source: PluginSource,
     allow_branch_fallback: bool,
+    operation: Option<Arc<StorageFlock>>,
 ) -> Result<ResolvedSource> {
     match &source {
         PluginSource::Local(_) => Ok(ResolvedSource {
@@ -2609,7 +2610,7 @@ async fn resolve_source(
             owner,
             repo,
             reference: None,
-        } => match fetch::preferred_release_tag(owner, repo).await? {
+        } => match fetch::preferred_release_tag(owner, repo, operation).await? {
             Some(tag) => {
                 let notice = format!("installing release {tag}");
                 let source = PluginSource::Github {

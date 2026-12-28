@@ -190,7 +190,7 @@ async fn github_available(
     // the ref to fetch; never decode it as a version.
     let target_ref = match reference {
         Some(reference) => reference.clone(),
-        None => match super::fetch::preferred_release_tag(owner, repo)
+        None => match super::fetch::preferred_release_tag(owner, repo, None)
             .await
             .map_err(|e| format!("{e:#}"))?
         {

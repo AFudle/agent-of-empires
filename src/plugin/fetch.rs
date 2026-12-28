@@ -688,11 +688,17 @@ pub async fn latest_release_tag(owner: &str, repo: &str) -> Result<Option<String
 }
 
 /// The release an install or update without a ref takes: for a featured plugin the newest
-/// pin this aoe can run, otherwise the latest release.
-pub(super) async fn preferred_release_tag(owner: &str, repo: &str) -> Result<Option<String>> {
+/// pin this aoe can run, otherwise the latest release. `operation` is the caller's lease, if any.
+pub(super) async fn preferred_release_tag(
+    owner: &str,
+    repo: &str,
+    operation: Option<Arc<crate::session::StorageFlock>>,
+) -> Result<Option<String>> {
     let index = super::featured::FeaturedIndex::load()?;
     match index.for_source(&format!("gh:{owner}/{repo}")) {
-        Some(entry) => newest_runnable_pin(owner, repo, entry).await.map(Some),
+        Some(entry) => newest_runnable_pin(owner, repo, entry, operation)
+            .await
+            .map(Some),
         None => latest_release_tag(owner, repo).await,
     }
 }
@@ -703,6 +709,7 @@ async fn newest_runnable_pin(
     owner: &str,
     repo: &str,
     entry: &super::featured::FeaturedEntry,
+    operation: Option<Arc<crate::session::StorageFlock>>,
 ) -> Result<String> {
     if entry.versions.is_empty() {
         bail!("{owner}/{repo} has no pinned release yet");
@@ -712,6 +719,7 @@ async fn newest_runnable_pin(
         .timeout(Duration::from_secs(30))
         .build()?;
     for version in entry.newest_first() {
+        let mut found = Vec::new();
         for tag in [format!("v{version}"), version.to_string()] {
             let url = super::discover::raw_url(owner, repo, Some(&tag), "aoe-plugin.toml");
             let response = http.get(url).send().await?;
@@ -724,15 +732,54 @@ async fn newest_runnable_pin(
                     && m.host_compat(env!("CARGO_PKG_VERSION")).is_ok()
                     && m.capabilities.iter().all(|c| c.is_known())
             });
-            if runs {
-                return Ok(tag);
-            }
+            found.push((tag, runs));
+        }
+        // With both refs, only the tree tells which one is the pinned release.
+        if found.len() > 1
+            && found.iter().any(|(_, runs)| *runs)
+            && !has_pinned_tree(owner, repo, &found[0].0, version, entry, operation.clone()).await?
+        {
+            found.remove(0);
+        }
+        if let Some((tag, true)) = found.into_iter().next() {
+            return Ok(tag);
         }
     }
     bail!(
         "no pinned release of {owner}/{repo} runs on aoe {}; upgrade aoe",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+async fn has_pinned_tree(
+    owner: &str,
+    repo: &str,
+    tag: &str,
+    version: &str,
+    entry: &super::featured::FeaturedEntry,
+    operation: Option<Arc<crate::session::StorageFlock>>,
+) -> Result<bool> {
+    let source = PluginSource::Github {
+        owner: owner.to_owned(),
+        repo: repo.to_owned(),
+        reference: Some(tag.to_owned()),
+    };
+    let operation = match operation {
+        Some(operation) => operation,
+        None => super::install::begin_operation()?,
+    };
+    let fetched = match fetch(&source, Some(operation)).await {
+        Ok(fetched) => fetched,
+        Err(e) if e.is::<super::execution::RecoveryRequired>() => return Err(e),
+        // A tree that cannot be staged is not the pinned one.
+        Err(e) => {
+            tracing::warn!(target: "plugin.install", tag, "could not check a release of {owner}/{repo}: {e:#}");
+            return Ok(false);
+        }
+    };
+    let pinned = entry.pin_mismatch(version, &fetched.tree_hash).is_none();
+    fetched.cleanup().await?;
+    Ok(pinned)
 }
 
 pub(crate) fn is_full_commit_sha(s: &str) -> bool {
