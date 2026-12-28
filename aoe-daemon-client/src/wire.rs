@@ -519,6 +519,9 @@ pub struct ApplyMaintenancePlanBody {
 pub struct SessionImportOutcome<T = serde_json::Value> {
     pub created_ids: Vec<String>,
     pub skipped_paths: Vec<String>,
+    /// Previewed sessions the listing at apply time no longer offered.
+    #[serde(default)]
+    pub unlisted: usize,
     pub launch_selection: Option<ImportLaunchSelection<T>>,
     #[serde(default)]
     pub reconciliation_required: bool,

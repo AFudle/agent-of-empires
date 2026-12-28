@@ -416,6 +416,7 @@ fn apply_import(
         .filter(|row| row.cwd_exists)
         .map(|row| (&row.session_id, &row.cwd, &row.conversation_binding))
         .collect();
+    let previewed = plan.candidates.len();
     let mut prepared = plan
         .candidates
         .into_iter()
@@ -436,6 +437,7 @@ fn apply_import(
     let mut outcome = SessionImportOutcome {
         created_ids: Vec::new(),
         skipped_paths: Vec::new(),
+        unlisted: previewed - prepared.len(),
         launch_selection: None,
         reconciliation_required: false,
     };

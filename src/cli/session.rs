@@ -1005,6 +1005,12 @@ async fn import_sessions(profile: &str, args: ImportArgs) -> Result<()> {
             terminal_text(&path)
         );
     }
+    if outcome.unlisted > 0 {
+        eprintln!(
+            "Skipping {} session(s): the latest list does not offer them any more; rerun the import to check",
+            outcome.unlisted
+        );
+    }
     println!("✓ Imported {} session(s).", outcome.created_ids.len());
     if outcome.reconciliation_required {
         use std::io::Write;
