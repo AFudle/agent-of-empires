@@ -141,6 +141,9 @@ describe("agentIntegrationDetails", () => {
     expect(agentIntegrationDetails({ tool: "agent", store })).toContain(
       "conversation store: ~/.example or $EXAMPLE_HOME; a launch sets $EXAMPLE_HOME unless it uses the default directory",
     );
+    expect(agentIntegrationDetails({ tool: "agent", store: { ...store, default_dir: ".exa\u202emple" } })).toContain(
+      "conversation store: ~/.exa\\u{202e}mple or $EXAMPLE_HOME; a launch sets $EXAMPLE_HOME unless it uses the default directory",
+    );
   });
 
   it("discloses declared pane rules", () => {
