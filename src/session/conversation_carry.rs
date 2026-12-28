@@ -903,6 +903,9 @@ pub fn copy_fork_conversation(
     child: &Instance,
     session_id: &str,
 ) -> Result<()> {
+    ensure_linkless_stores(child)?;
+    let home = dirs::home_dir().context("Could not find home directory")?;
+    container_config::ensure_unlinked(&home, source_store)?;
     try_copy_fork_conversation(source_store, child, session_id).map_err(|error| {
         if error.downcast_ref::<ForkCopyRefusal>().is_some() {
             error
@@ -1802,6 +1805,14 @@ esac
 
         let error = copy_fork_conversation(&source, &child, FORK_SID).unwrap_err();
         assert!(format!("{error:#}").contains("already has"), "{error:#}");
+
+        let moved = temp.path().join("moved");
+        std::fs::rename(&store, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &store).unwrap();
+        std::fs::remove_dir_all(moved.join("projects")).unwrap();
+        assert!(copy_fork_conversation(&source, &child, FORK_SID).is_err());
+        assert!(copy_fork_conversation(&store, &fork_child().0, FORK_SID).is_err());
+        assert!(!moved.join("projects").exists());
     }
 
     #[cfg(unix)]
