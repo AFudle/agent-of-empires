@@ -471,8 +471,8 @@ pub(super) fn structured_fork_agent_name(
 }
 
 const FORK_AGENT_MISMATCH: &str = "A structured fork must run the agent of the session it forks";
-const FORK_PROFILE_MISMATCH: &str = "This fork would use a different agent or settings folder \
-     than the source session. Fork it in the source session's profile and project.";
+const FORK_PROFILE_MISMATCH: &str = "AoE can't tell that this fork would use the same agent \
+     and settings folder as the source session. Fork it in the source session's profile and project.";
 
 /// The view a create that names none opens in: the Agent's configured default view when
 /// that Agent can run Structured view at all, else terminal. Reads the config the Daemon

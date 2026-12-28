@@ -296,7 +296,8 @@ pub fn structured_fork_capable_with(
 /// thing in both projects, whose repositories may redirect the agent. Across profiles only
 /// a built-in, or a takeover launching its own row the same way in both, may go: a custom
 /// agent launches what its profile declares. Two spellings launch the same when they run
-/// the same row and command over the same store.
+/// the same row and command over the same store. A `before_session` hook can pick the store
+/// at launch, so it closes the routes that only this comparison opens.
 pub fn structured_fork_profile_compatible(
     tool: &str,
     agent_name: Option<&str>,
@@ -320,26 +321,41 @@ pub fn structured_fork_profile_compatible(
             .launched_row(&name, &config.session)
             .map(|row| row.id.clone());
         let command = config.session.agent_acp_cmd.get(&name).cloned();
-        // The settings folder a launch under this name gets.
-        let mut store: Vec<(String, String)> =
-            crate::session::environment::resolve_host_environment_value(
-                &config.environment,
-                "CLAUDE_CONFIG_DIR",
-            )
-            .map(|dir| ("CLAUDE_CONFIG_DIR".to_string(), dir))
-            .into_iter()
-            .collect();
-        crate::acp::supervisor::apply_declared_config_dir(&mut store, &config, tool, &name, &name);
-        (row, command, store)
+        // The Claude store a launch under this name reads, as far as config tells.
+        let mut env =
+            crate::session::environment::resolve_host_environment_pairs(&config.environment);
+        crate::acp::supervisor::apply_declared_config_dir(&mut env, &config, tool, &name, &name);
+        let value = |key: &str| {
+            env.iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+                .or_else(|| std::env::var(key).ok())
+                .filter(|value| !value.is_empty())
+        };
+        let store = value("CLAUDE_CONFIG_DIR")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                let home = value("HOME")
+                    .map(std::path::PathBuf::from)
+                    .or_else(dirs::home_dir)?;
+                let claude = crate::session::capture::store::declared_store("claude")?;
+                Some(home.join(&claude.default_dir))
+            })
+            .map(crate::session::path_identity::canonicalize_or_raw);
+        let hooked = !config.host_hooks.before_session.is_empty();
+        ((row, command, store), hooked)
     };
     let (from, to) = (launch(parent), launch(child));
-    let same_launch = from == to;
+    let same_launch = from.0 == to.0;
     if same_profile {
         return same_launch;
     }
     let row = registry.resolved(resolved).map(|row| row.id.clone());
+    // A built-in name crosses profiles without this comparison, hooks or not.
+    let comparable = structured_fork_capable(tool, agent_name) || !(from.1 || to.1);
     structured_fork_capable(bundled_name(&registry, resolved), None)
-        && (registry.builtin_row(resolved).is_some() || (same_launch && to.0 == row))
+        && (registry.builtin_row(resolved).is_some()
+            || (same_launch && to.0 .0 == row && comparable))
 }
 
 /// Whether the agent can run a structured fork for `profile` and the project at
@@ -808,18 +824,33 @@ mod tests {
         })
         .unwrap();
         assert!(!into_repo("default") && !into_repo("other"));
+        // Two spellings of one folder are one store.
+        let accounts = tempfile::tempdir().unwrap();
+        let (real, link) = (accounts.path().join("real"), accounts.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        crate::session::config::update_config(|config| {
+            let session = &mut config.session;
+            session
+                .agent_execution_as
+                .insert("claude-alias".into(), "claude".into());
+            for (name, dir) in [("claude", &real), ("claude-alias", &link)] {
+                let dir = dir.to_string_lossy().into_owned();
+                session.agent_config_dir.insert(name.into(), dir);
+            }
+        })
+        .unwrap();
+        assert!(into_repo("default"));
         // So is a folder the alias itself declares differently in the other profile.
         crate::session::config::update_config(|config| {
             config.session.agent_config_dir.clear();
-            config
-                .session
-                .agent_execution_as
-                .insert("claude-alias".into(), "claude".into());
         })
         .unwrap();
         for other in [
             "[session.agent_config_dir]\nclaude-alias = \"/accounts/b\"\n",
             "environment = [\"CLAUDE_CONFIG_DIR=/accounts/b\"]\n",
+            // A hook may mint the folder, so nothing shows the two stores match.
+            "[host_hooks]\nbefore_session = [\"true\"]\n",
         ] {
             crate::session::config::profile_config::save_profile_config(
                 "other",
@@ -836,6 +867,8 @@ mod tests {
                 "{other}"
             );
         }
+        // The built-in name keeps its route with the hook in place.
+        assert!(forks_elsewhere());
         crate::session::config::profile_config::save_profile_config("other", &Default::default())
             .unwrap();
         crate::session::config::update_config(|config| {
