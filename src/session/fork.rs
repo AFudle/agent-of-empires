@@ -327,6 +327,13 @@ pub fn structured_fork_capable_with(
 ) -> bool {
     let name = spawn_name(registry, session, tool, agent_name);
     let resolved = name.as_str();
+    // A row that refuses to launch has nothing to fork with.
+    if registry
+        .launched_row(resolved, session)
+        .is_some_and(|row| row.unavailable.is_some())
+    {
+        return false;
+    }
     let native = bundled_name(registry, resolved);
     // A takeover never adds a fork: the parent conversation may be the built-in agent's own.
     if builtin_acp_registry().get(native).is_some()
@@ -1003,6 +1010,25 @@ mod tests {
             ("other", path),
             false
         ));
+        // A fail-closed takeover whose proxy is gone refuses every launch, so no Fork.
+        let proxy = crate::plugin::plugins_dir()
+            .unwrap()
+            .join("aoe.takeover/bin/proxy");
+        std::fs::remove_file(&proxy).unwrap();
+        let mut row = crate::session::Instance::new("t", "/nonexistent");
+        row.tool = "claude".into();
+        row.agent_name = alias.map(str::to_string);
+        row.view = crate::session::View::Structured;
+        assert!(!offers_structured_fork(
+            &crate::acp::AgentRegistry::with_defaults(),
+            &row,
+            &Default::default(),
+        ));
+        assert!(!structured_fork_capable_in(
+            "default", path, "claude", alias
+        ));
+        assert!(!forks());
+        std::fs::write(&proxy, "").unwrap();
 
         // Only the destination's repository names the alias: the same adapter and store.
         let repo = tempfile::tempdir().unwrap();
