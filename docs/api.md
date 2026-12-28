@@ -1183,7 +1183,8 @@ replay still succeeds when the parent row has since been removed. A Structured
 view fork through `fork_from` or `fork_session_id` returns `400 fork_unsupported`
 when its source or the new session is sandboxed. It also refuses a new session
 whose profile or project would start a different agent than the source's, or,
-for an agent a plugin takes over, set another settings folder, with `400`
+for an agent a plugin takes over, not configure the settings folder the same
+way (`environment`, `agent_config_dir`, `inherit_host_environment`), with `400`
 through `fork_from` and `409` through `fork_session_id`. A session that runs a
 takeover under one of its own names, not the built-in agent's name, gets the
 same refusal, even in the source's profile and project, when a `before_session`

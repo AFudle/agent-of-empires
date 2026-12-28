@@ -331,7 +331,7 @@ pub fn structured_fork_profile_compatible(
         const KEYS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "HOME"];
         let folders = KEYS.map(|key| {
             env.iter()
-                .find(|(name, value)| name == key && !value.is_empty())
+                .find(|(name, _)| name == key)
                 .map(|(_, value)| std::path::PathBuf::from(value))
         });
         // A relative folder is unknown from the adapter's defaults or the Daemon too.
