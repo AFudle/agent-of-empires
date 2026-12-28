@@ -198,6 +198,8 @@ struct SandboxedForkSource {
     sandbox: super::cli_create::InheritedSandbox,
     mcp_toggles: crate::session::mcp::mcp_toggle::McpToggles,
     workspace: Option<crate::session::WorkspaceInfo>,
+    /// The picked row's id and profile.
+    row: (String, String),
 }
 
 /// The sandboxed session a Structured fork copies, or `None` when the source runs on the host
@@ -274,6 +276,7 @@ async fn sandboxed_fork_source(
                         sandbox: row.into(),
                         mcp_toggles: row.mcp_toggles.clone(),
                         workspace: row.workspace_info.clone(),
+                        row: (row.id.clone(), row.effective_profile()),
                     }),
                     Err(reason) => {
                         refusal.get_or_insert(reason);
@@ -2004,7 +2007,12 @@ pub(crate) async fn create_session_with(
             body.sandbox_image = Some(inherited.image).filter(|image| !image.trim().is_empty());
             body.extra_env = inherited.extra_env;
             body.hook_env = inherited.hook_env;
-            (source.store, source.mcp_toggles, source.workspace)
+            (
+                source.store,
+                source.mcp_toggles,
+                source.workspace,
+                source.row,
+            )
         }),
         Err(response) => return response,
     };
@@ -2484,14 +2492,23 @@ pub(crate) async fn create_session_with(
                             parent_session_id, ..
                         } = &mut seed
                         {
-                            *parent_session_id =
-                                unique_structured_fork_source(parent_id, validation_profile, &rows)
-                                    .map(|row| row.id.clone());
+                            // Children come from the row whose sandbox is copied.
+                            *parent_session_id = match &sandboxed_source {
+                                Some((.., (id, profile))) => {
+                                    (profile == validation_profile).then(|| id.clone())
+                                }
+                                None => unique_structured_fork_source(
+                                    parent_id,
+                                    validation_profile,
+                                    &rows,
+                                )
+                                .map(|row| row.id.clone()),
+                            };
                             if parent_session_id.is_none() {
                                 tracing::warn!(
                                     target: "session.create",
                                     parent_acp_session_id = %parent_id,
-                                    "structured fork found no single parent session row in its profile; it gets no copied subagent children"
+                                    "structured fork found no parent session row to copy from in its profile; it gets no copied subagent children"
                                 );
                             }
                         }
@@ -2553,7 +2570,7 @@ pub(crate) async fn create_session_with(
     }
 
     if let Some(crate::session::ForkSeed::Structured { source_store, .. }) = &mut fork_seed {
-        if let Some((store, toggles, workspace)) = sandboxed_source {
+        if let Some((store, toggles, workspace, _)) = sandboxed_source {
             *source_store = Some(store);
             (fork_toggles, fork_workspace) = (toggles, workspace);
         } else if sandbox {

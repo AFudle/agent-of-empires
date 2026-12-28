@@ -5289,6 +5289,8 @@ fn created_fork_is(row: &Instance, want: ForkOutcome, parent: &str) -> bool {
             && sandbox.extra_env == Some(vec!["FOO=bar".into()])
             && sandbox.before_start_hook_env == ["HOOK=1"]
     }) && row.fork_source_store == store.unwrap()
+        // The subagent children come from the row whose store is copied.
+        && row.fork_parent_session_id.as_deref() == Some("b-boxed")
         && row.mcp_toggles.get("kept") == Some(&false)
         && row.mcp_toggles.len() == 1
 }
