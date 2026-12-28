@@ -529,8 +529,7 @@ impl Instance {
             &profile_config.session,
             &dirs::home_dir().context("Could not find home directory")?,
             &self.id,
-        )
-        .map_err(container_config::launch_refused)?;
+        )?;
         let checkpoint = || {
             store.check_available()?;
             if cancel.is_cancelled() {

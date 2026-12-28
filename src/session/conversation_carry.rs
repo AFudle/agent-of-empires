@@ -635,7 +635,6 @@ impl ConversationCarry {
     }
 
     pub fn run_for(&self, instance: &mut Instance) -> Result<bool> {
-        ensure_linkless_stores(instance)?;
         if instance.is_sandboxed() {
             let home = dirs::home_dir().context("Could not find home directory")?;
             container_config::ensure_unlinked(&home, &self.target_root)?;
@@ -700,20 +699,6 @@ impl ConversationCarry {
             );
         });
     }
-}
-
-/// A sandboxed session's stores must be real folders before a conversation is copied into one.
-fn ensure_linkless_stores(instance: &Instance) -> Result<()> {
-    if instance.is_sandboxed() {
-        container_config::ensure_stores_unlinked(
-            &instance.tool,
-            Some(&instance.get_tool_command()),
-            &resolve_config_or_warn(&instance.effective_profile()).session,
-            &dirs::home_dir().context("Could not find home directory")?,
-            &instance.id,
-        )?;
-    }
-    Ok(())
 }
 
 /// Copy each known binding's transcript into `destination`'s store and repoint
@@ -806,7 +791,15 @@ pub(crate) fn carry_fork_parent(instance: &mut Instance) -> Result<()> {
     if !is_claude_parent {
         return Ok(());
     }
-    ensure_linkless_stores(instance)?;
+    if instance.is_sandboxed() {
+        container_config::ensure_stores_unlinked(
+            &instance.tool,
+            Some(&instance.get_tool_command()),
+            &resolve_config_or_warn(&instance.effective_profile()).session,
+            &dirs::home_dir().context("Could not find home directory")?,
+            &instance.id,
+        )?;
+    }
     let destination = match instance.attested_carry_destination() {
         Ok(destination) => destination,
         Err(error) => {

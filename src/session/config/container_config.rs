@@ -1345,11 +1345,7 @@ pub(crate) fn ensure_stores_unlinked(
     sandbox_store_dirs(agent.name, home, declared.as_deref(), instance_id)?
         .iter()
         .try_for_each(|store| ensure_unlinked(home, store))
-}
-
-/// Says that a launch stopped on an [`ensure_stores_unlinked`] refusal.
-pub(crate) fn launch_refused(error: anyhow::Error) -> anyhow::Error {
-    anyhow::anyhow!("The session did not start. {error}")
+        .map_err(|error| anyhow::anyhow!("The sandbox did not start. {error}"))
 }
 
 pub fn sandbox_content_roots(
@@ -3842,8 +3838,7 @@ pub(crate) fn build_container_config(
         profile_session_config,
         &home,
         instance_id,
-    )
-    .map_err(launch_refused)?;
+    )?;
     let content_roots = sandbox_content_roots(
         agent_selection.tool,
         agent_selection.command,
