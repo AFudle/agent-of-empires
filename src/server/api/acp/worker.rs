@@ -1922,7 +1922,11 @@ pub async fn switch_acp_provider(
             "The structured session launch is not finalized",
         );
     }
-    let agent = pick_agent(&state, &instance, instance.agent_name.as_deref()).await;
+    // The switch restarts what runs, which an explicit launch may have set apart from the row.
+    let agent = match state.acp_supervisor.pinned(&id).await {
+        Some(pin) => pin.agent,
+        None => pick_agent(&state, &instance, instance.agent_name.as_deref()).await,
+    };
     // The routing flags are Claude-specific; no other adapter reads them.
     if !matches!(agent.as_str(), "claude" | "claude-code") {
         return super::super::api_error(
@@ -2014,16 +2018,19 @@ pub async fn switch_acp_provider(
         Ok(store) => store,
         Err(response) => return response,
     };
-    let (sandbox_info, exclusion) = match crate::server::acp_sandbox::ensure_container_for_session(
-        native.clone(),
-        updated.clone(),
-        exclusion,
-    )
-    .await
-    {
-        Ok(info) => info,
-        Err(e) => return launch_error_response("sandbox container ensure", &e),
-    };
+    let (sandbox_info, exclusion) =
+        match crate::server::acp_sandbox::ensure_container_for_session_with_request_env(
+            native.clone(),
+            updated.clone(),
+            exclusion,
+            Some(agent.clone()),
+            Vec::new(),
+        )
+        .await
+        {
+            Ok(info) => info,
+            Err(e) => return launch_error_response("sandbox container ensure", &e),
+        };
 
     let request = SpawnRequest {
         launch_admission: Some(crate::acp::supervisor::LaunchAdmission {
@@ -4191,6 +4198,7 @@ mod tests {
         for (case, code) in [
             ("mid-turn", "turn_active"),
             ("unproven stop", "worker_not_stopped"),
+            ("live codex", "provider_switch_unsupported"),
         ] {
             let _tmp = isolate_app_dir();
             let mut inst = crate::session::Instance::new("claude", "/tmp/aoe-switch-provider-gate");
@@ -4220,6 +4228,12 @@ mod tests {
                     .acp_event_store
                     .record_at(&id, 1, &prompt, Timestamp::now().as_millis())
                     .unwrap();
+            } else if case == "live codex" {
+                state.acp_supervisor.test_insert_worker(&id).await;
+                state
+                    .acp_supervisor
+                    .test_pin(&id, "codex", Default::default())
+                    .await;
             } else {
                 state.acp_supervisor.test_hold_stopping(&id);
             }
@@ -4240,7 +4254,7 @@ mod tests {
                 .unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["error"], code, "{case}");
-            if code == "turn_active" {
+            if code != "worker_not_stopped" {
                 assert!(
                     state.acp_supervisor.is_running(&id).await,
                     "{case}: the worker must keep its turn"
