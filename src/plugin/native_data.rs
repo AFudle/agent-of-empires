@@ -174,13 +174,29 @@ fn native_call(plugin_id: String, name: &'static str, agent: &str, store: Store)
 /// The call that lists `agent`'s importable sessions, or `None` when no plugin provides them.
 /// Reads configuration, so call it off the runtime.
 pub fn sessions_call(agent: &str, profile: &str) -> Option<Result<NativeCall>> {
-    let plugin_id = declaring_owner(agent, LIST_SESSIONS, &session_config(Some(profile)))?;
-    let home = dirs::home_dir();
-    let store = route_store(native_name(agent), None, home.as_deref(), |variable| {
+    sessions_call_in(agent, profile, |variable| {
         std::env::var_os(variable)
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
-    });
+    })
+}
+
+/// [`sessions_call`] for Claude in the store a Client named, which the daemon's environment
+/// may not point at. Claude's default store is the one it uses with the variable unset.
+pub fn import_sessions_call(profile: &str, dir: &Path) -> Option<Result<NativeCall>> {
+    let default = dirs::home_dir().map(|home| home.join(".claude"));
+    let named = (default.as_deref() != Some(dir)).then(|| dir.to_path_buf());
+    sessions_call_in("claude", profile, |_| named)
+}
+
+fn sessions_call_in(
+    agent: &str,
+    profile: &str,
+    ambient: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Option<Result<NativeCall>> {
+    let plugin_id = declaring_owner(agent, LIST_SESSIONS, &session_config(Some(profile)))?;
+    let home = dirs::home_dir();
+    let store = route_store(native_name(agent), None, home.as_deref(), ambient);
     Some(store.map(|store| {
         let store = Store {
             dir: crate::session::capture::canonicalize_or_raw(&store.dir),

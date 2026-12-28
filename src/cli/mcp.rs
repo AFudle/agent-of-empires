@@ -1512,7 +1512,7 @@ fn snapshot_layers(list: &McpToggleList) -> OwnedToggleLayers {
 }
 
 /// The local daemon, for a command that works on this host's files.
-pub(super) async fn local_daemon(why: &str) -> Result<crate::acp::client::HttpClient> {
+async fn local_daemon(why: &str) -> Result<crate::acp::client::HttpClient> {
     let configured = crate::acp::client::discovery::discover_env().map(|e| e.base_url);
     if let Some(url) = remote_daemon(configured.as_deref()) {
         bail!("the daemon at {url} is remote, and {why}");
@@ -1540,7 +1540,7 @@ pub(super) fn running_local_daemon(why: &str) -> Result<Option<crate::acp::clien
 
 /// The plugin's reply, or `None` when the daemon refuses before asking the plugin and the
 /// caller must use aoe's own reader. A declared provider stays authoritative otherwise.
-pub(super) async fn ask_provider(
+async fn ask_provider(
     client: &crate::acp::client::HttpClient,
     plugin_id: &str,
     name: &str,

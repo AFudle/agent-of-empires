@@ -928,6 +928,12 @@ async fn import_sessions(profile: &str, args: ImportArgs) -> Result<()> {
         "Claude store: {}",
         terminal_text(&request.claude_config_dir.to_string_lossy())
     );
+    if let Some(plugin) = &plan.partial_from {
+        println!(
+            "  (plugin {} returned a partial list)",
+            terminal_text(plugin)
+        );
+    }
     let count = plan.candidates.len();
     if count == 0 {
         println!("No new Claude Code sessions to import.");
