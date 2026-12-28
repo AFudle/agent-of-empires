@@ -768,6 +768,51 @@ mod import_tests {
         .unwrap();
     }
 
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_failing_provider_stops_the_import_instead_of_scanning_the_named_store() {
+        use crate::plugin::native_data::test_support::FakeProvider;
+
+        let home = crate::session::test_support::isolate_app_dir();
+        let named = home.path().join("named");
+        std::fs::create_dir_all(named.join("projects/p")).unwrap();
+        let row =
+            serde_json::json!({"cwd": home.path(), "type": "user", "message": {"content": "x"}});
+        std::fs::write(named.join("projects/p/on-disk.jsonl"), row.to_string()).unwrap();
+        let storage = Storage::new_unwatched("default").unwrap();
+        let state = crate::server::test_support::build_native_test_app_state(vec![]).await;
+        let (provider, _slot, _registry) = FakeProvider::install();
+        let mut headers = HeaderMap::new();
+        headers.insert(crate::daemon::RUNTIME_EPOCH_HEADER, "test".parse().unwrap());
+        let local = || Some(Extension(Principal::LocalPeer { uid: 1000 }));
+        let plan = || {
+            let body = serde_json::json!({
+                "claude_config_dir": &named, "structured": false, "prepare_apply": true
+            });
+            let body = Json(serde_json::from_value(body).unwrap());
+            plan_session_import(State(state.clone()), headers.clone(), local(), body)
+        };
+        let failed = ApiErrorCode::MaintenanceUnavailable.status();
+        assert_eq!(plan().await.status(), failed);
+
+        let listed = serde_json::json!({"sessions": [{"id": "on-disk", "cwd": home.path()}]});
+        provider.answer(Some(listed));
+        let preview = axum::body::to_bytes(plan().await.into_body(), 8192);
+        let preview: SessionImportPlan = serde_json::from_slice(&preview.await.unwrap()).unwrap();
+        provider.answer(None);
+        let body = Json(ApplyMaintenancePlanBody {
+            plan_id: preview.plan_id.unwrap(),
+        });
+        let applied = apply_session_import(State(state.clone()), headers.clone(), local(), body);
+        assert_eq!(applied.await.status(), failed);
+        assert!(storage.load().unwrap().is_empty());
+
+        let dir = named.canonicalize().unwrap();
+        let params = provider.params.lock().unwrap();
+        let asked: Vec<_> = params.iter().map(|p| &p["store"]["dir"]).collect();
+        assert_eq!(asked, [&serde_json::json!(dir); 3]);
+    }
+
     #[test]
     #[serial_test::serial]
     fn full_launch_selection_fits_the_router_body_limit() {
