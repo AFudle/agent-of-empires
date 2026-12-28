@@ -193,6 +193,15 @@ pub fn skill_roots(
         )
     };
     let declared_roots = roots.len();
+    // One marker per directory: a store moved onto a fixed root shares its copies.
+    for root in &mut roots {
+        if let Some(fixed) = STATIC_ROOTS
+            .iter()
+            .find(|fixed| home.join(fixed.relative_path) == root.dir)
+        {
+            root.marker = fixed.id.into();
+        }
+    }
     roots.extend(STATIC_ROOTS.iter().map(from_static));
     // Last, so `opencode-user` stays OpenCode's primary root.
     let compat = from_static(&OPENCODE_CLAUDE);
@@ -1461,6 +1470,22 @@ mod tests {
         assert_eq!(primary.id, "opencode-user");
         let back = sync_all_roots(&roots_in(&home), &app, &SyncOptions::default());
         assert!(back.iter().all(|o| o.status == SyncStatus::Unchanged));
+    }
+
+    #[test]
+    fn a_store_moved_onto_a_fixed_root_shares_its_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, app) = (tmp.path().join("home"), tmp.path().join("app"));
+        create_skill(&app, "mine", Some("d")).unwrap();
+        sync_all_roots(&roots_in(&home), &app, &SyncOptions::default());
+
+        let roots = skill_roots(&home, |_| Some(home.join(".agents")), |_| None);
+        let outcomes = sync_all_roots(&roots, &app, &SyncOptions::default());
+        assert!(
+            outcomes.iter().all(|o| o.status == SyncStatus::Unchanged),
+            "{outcomes:?}"
+        );
+        assert_eq!(discover(&roots, &app).len(), 1, "copies are not listed");
     }
 
     #[cfg(unix)]
