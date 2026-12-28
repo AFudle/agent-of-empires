@@ -593,33 +593,28 @@ impl Instance {
     /// Off unless the user opted in, because it writes into their real agent
     /// config dirs. Best-effort: a root that is missing, read-only, or holds a
     /// conflicting skill is logged and never blocks the launch. A sandboxed
-    /// session gets its own copy from `build_container_config`, which reconciles
-    /// into the sandbox dir rather than relying on this host pass.
+    /// session never reads these folders: `build_container_config` reconciles
+    /// into its own store instead.
     fn propagate_managed_skills(&self) {
+        if self.is_sandboxed() {
+            return;
+        }
         // Read the global config, not the profile chain.
         let config = crate::session::config::Config::load_or_warn();
         if !config.skills.auto_propagate {
             return;
         }
         // The session's environment and recorded store, as its launch reads them.
-        // A sandbox ignores `session.environment` on the host.
-        let environment = if self.is_sandboxed() {
-            Vec::new()
-        } else {
-            self.resolved_host_environment()
-        };
+        let environment = self.resolved_host_environment();
         let (Some(home), Ok(app_dir)) = (host_home(&environment), crate::session::get_app_dir())
         else {
             tracing::warn!(target: "session.skills", "skipping skill propagation: no home or app dir");
             return;
         };
         let roots = self.host_skill_roots(&home, &environment);
-        let Some(outcomes) = crate::session::skills_model::sync_for_agent(
-            &roots,
-            &app_dir,
-            &self.tool,
-            self.is_sandboxed().then_some(home.as_path()),
-        ) else {
+        let Some(outcomes) =
+            crate::session::skills_model::sync_for_agent(&roots, &app_dir, &self.tool)
+        else {
             tracing::debug!(target: "session.skills", agent = %self.tool, "no skills location known for agent");
             return;
         };
@@ -660,21 +655,13 @@ impl Instance {
         let config = crate::session::config::profile_config::resolve_config_or_warn(
             &self.effective_profile(),
         );
-        let mut targets = crate::session::config::container_config::sandbox_skills_dirs(
+        let targets = crate::session::config::container_config::sandbox_skills_dirs(
             &self.tool,
             Some(&self.get_tool_command()),
             &config.session,
             &home,
             &self.id,
         );
-        let roots = self.host_skill_roots(&home, &[]);
-        targets.extend(
-            skills_model::primary_root_for_agent(&roots, &self.tool)
-                .filter(|root| !root.unanswered)
-                .map(|root| root.configured.clone()),
-        );
-        targets.sort();
-        targets.dedup();
         let skips: Vec<String> = targets
             .iter()
             .filter_map(|target| skills_model::sandboxed_sync_skips(&home, target, &app_dir))
@@ -1789,7 +1776,36 @@ mod tests {
 
         let roots = inst.host_skill_roots(tmp.path(), &[]);
         let root = crate::session::skills_model::primary_root_for_agent(&roots, "claude").unwrap();
-        assert_eq!(root.configured, tmp.path().join("custom/skills"));
+        assert_eq!(root.dir, tmp.path().join("custom/skills"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn only_a_host_launch_fills_the_host_skills_folder() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let _app = crate::session::test_support::isolate_app_dir_at(&tmp.path().join("app"));
+        let _home_guard = crate::session::test_support::isolate_home(tmp.path());
+        let _env = EnvGuard::unset(&["CLAUDE_CONFIG_DIR"]);
+        let app_dir = crate::session::get_app_dir().unwrap();
+        std::fs::write(
+            app_dir.join("config.toml"),
+            "[skills]\nauto_propagate = true\n",
+        )
+        .unwrap();
+        crate::session::skills_model::create_skill(&app_dir, "shared", Some("d")).unwrap();
+        let mut inst = hook_inst("claude");
+        let copied = tmp.path().join(".claude/skills/shared/SKILL.md");
+
+        inst.sandbox_info = Some(crate::session::instance::test_helpers::test_sandbox(
+            "sandbox-skills",
+            None,
+        ));
+        inst.propagate_managed_skills();
+        assert!(!copied.exists());
+
+        inst.sandbox_info = None;
+        inst.propagate_managed_skills();
+        assert!(copied.is_file());
     }
 
     // The host pre-trust is opt-in and host-only. Both gates are what stop it

@@ -43,9 +43,6 @@ pub struct SkillRoot {
     pub unanswered: bool,
     #[serde(skip)]
     pub dir: PathBuf,
-    /// `dir` as configured, before a symlinked store is matched to a root it leads to.
-    #[serde(skip)]
-    pub configured: PathBuf,
     /// The id propagation markers in `dir` name, which can outlive `id`.
     #[serde(skip)]
     marker: Cow<'static, str>,
@@ -75,7 +72,6 @@ impl SkillRoot {
             primary_agent,
             legacy: false,
             unanswered: false,
-            configured: dir.clone(),
             dir,
         }
     }
@@ -263,24 +259,19 @@ pub fn skill_roots(
         let Ok(route) = store::resolve(store, &inputs, |path| Ok(path.to_path_buf())) else {
             continue;
         };
-        let configured = route.selected.as_ref().unwrap_or(&route.dir);
-        let configured = configured.join(&skills.dir);
         let store_dir = if route.default {
             home.join(&store.default_dir)
         } else {
             route.dir
         };
-        roots.push(SkillRoot {
-            configured,
-            ..SkillRoot::new(
-                home,
-                format!("{}-user", agent.name),
-                &skills.label,
-                store_dir.join(&skills.dir),
-                &[agent.name],
-                agent.name,
-            )
-        });
+        roots.push(SkillRoot::new(
+            home,
+            format!("{}-user", agent.name),
+            &skills.label,
+            store_dir.join(&skills.dir),
+            &[agent.name],
+            agent.name,
+        ));
     }
     let from_static = |root: &StaticRoot| SkillRoot {
         legacy: root.legacy,
@@ -309,7 +300,7 @@ pub fn skill_roots(
     let silent = unanswered(
         roots
             .iter()
-            .flat_map(|root| [&root.dir, &root.configured])
+            .map(|root| &root.dir)
             .chain([&compat.dir])
             .cloned()
             .collect(),
@@ -340,7 +331,7 @@ pub fn skill_roots(
         }),
     }
     for root in &mut roots {
-        root.unanswered = silent.contains(&root.dir) || silent.contains(&root.configured);
+        root.unanswered = silent.contains(&root.dir);
         root.location = real(&root.dir).to_string_lossy().into_owned();
     }
     roots
@@ -1540,25 +1531,12 @@ pub fn sync_all_roots(
 }
 
 /// Reconcile the managed store into the one root `agent` is the primary consumer of.
-/// `sandboxed_home` is the host home when the launching session is sandboxed.
 pub fn sync_for_agent(
     roots: &[SkillRoot],
     app_dir: &Path,
     agent: &str,
-    sandboxed_home: Option<&Path>,
 ) -> Option<Vec<SyncOutcome>> {
     let root = primary_root_for_agent(roots, agent)?;
-    if let Err(error) = root.answered() {
-        return Some(vec![unanswered_outcome(root, error)]);
-    }
-    if let Some(home) = sandboxed_home {
-        return Some(sync_skills_into_sandboxed(
-            home,
-            &root.configured,
-            app_dir,
-            &root.marker,
-        ));
-    }
     // Never replaces: a session launching must not overwrite a skill the user
     // wrote by hand, no matter what the managed store contains.
     Some(sync_into_root(root, app_dir, &SyncOptions::default()))
@@ -2237,11 +2215,16 @@ mod tests {
                 |_| None,
             );
 
-            sync_for_agent(&roots, &app, "claude", sandboxed.then_some(&home)).unwrap();
+            let target = home.join("work/store/skills");
+            if sandboxed {
+                sync_skills_into_sandboxed(&home, &target, &app, "claude-user");
+            } else {
+                sync_for_agent(&roots, &app, "claude").unwrap();
+            }
 
             let written = std::fs::read_dir(&outside).unwrap().count();
             assert_eq!(written == 0, sandboxed, "{link}");
-            let skipped = sandboxed_sync_skips(&home, &home.join("work/store/skills"), &app);
+            let skipped = sandboxed_sync_skips(&home, &target, &app);
             assert!(skipped.is_some(), "{link}");
         }
     }
@@ -2311,7 +2294,7 @@ mod tests {
             .unwrap()
             .contains("the user's own"));
 
-        sync_for_agent(&roots_in(&home), &app, "claude", None).unwrap();
+        sync_for_agent(&roots_in(&home), &app, "claude").unwrap();
         assert!(std::fs::read_to_string(target.join("spared/SKILL.md"))
             .unwrap()
             .contains("the user's own"));
