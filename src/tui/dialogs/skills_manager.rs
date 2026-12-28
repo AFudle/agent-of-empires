@@ -54,6 +54,7 @@ pub struct SkillsManagerDialog {
     selected: usize,
     info: Option<String>,
     popup: Option<Popup>,
+    profile: String,
     roots: Vec<SkillRoot>,
     app_dir: PathBuf,
     /// Spawned on the first share, so browsing starts no thread. Reconciling
@@ -112,20 +113,21 @@ fn summarize_sync(outcomes: &[SyncOutcome]) -> String {
 
 impl SkillsManagerDialog {
     pub fn new(profile: &str) -> Self {
-        let roots = skills_model::host_skill_roots(profile).unwrap_or_default();
         let app_dir = crate::session::get_app_dir().unwrap_or_default();
         let mut dialog = Self {
             rows: Vec::new(),
             selected: 0,
             info: None,
             popup: None,
-            roots,
+            profile: profile.to_string(),
+            roots: Vec::new(),
             app_dir,
             sync_worker: None,
             syncing: false,
             mouse: RefCell::default(),
             view_scroll_max: Cell::default(),
         };
+        dialog.resolve_roots();
         dialog.reload();
         dialog
     }
@@ -141,6 +143,11 @@ impl SkillsManagerDialog {
         self.syncing = false;
         self.reload_after(summarize_sync(&outcomes));
         true
+    }
+
+    /// The profile's store can move while the dialog is open.
+    fn resolve_roots(&mut self) {
+        self.roots = skills_model::host_skill_roots(&self.profile).unwrap_or_default();
     }
 
     fn reload(&mut self) {
@@ -215,6 +222,7 @@ impl SkillsManagerDialog {
                 DialogResult::Continue
             }
             KeyCode::Char('r') => {
+                self.resolve_roots();
                 self.reload();
                 self.info = Some("Refreshed.".to_string());
                 DialogResult::Continue
@@ -458,6 +466,7 @@ impl SkillsManagerDialog {
             self.info = Some("Already sharing.".to_string());
             return;
         }
+        self.resolve_roots();
         let worker = self.sync_worker.get_or_insert_with(|| {
             Worker::spawn("aoe-skills-sync", |request: SyncRequest| {
                 skills_model::sync_all_roots(
@@ -774,6 +783,7 @@ mod tests {
             selected: 0,
             info: None,
             popup: None,
+            profile: String::new(),
             roots: skills_model::skill_roots(&tmp.join("home"), |_| None, |_| None),
             app_dir: tmp.join("app"),
             sync_worker: None,
