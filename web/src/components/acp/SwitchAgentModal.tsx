@@ -14,7 +14,7 @@ const PRIMER_REQUEST_TIMEOUT_MS = 15_000;
 
 // The successful switch can remount its own dialog before the recap arrives.
 // Keep its POST and primer one exclusive operation per Session across that remount.
-const inFlightHandoffs = new Map<string, "switching" | "recap">();
+const inFlightHandoffs = new Map<string, "switching" | "building" | "recap">();
 const handoffListeners = new Set<() => void>();
 
 function subscribeHandoffs(listener: () => void): () => void {
@@ -61,21 +61,22 @@ export function SwitchAgentModal({
     () => undefined,
   );
   const submitting = handoff !== undefined;
-  const switching = handoff === "switching";
+  const switching = handoff === "switching" || handoff === "building";
   const [error, setError] = useState<string | null>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const rateLimited = trigger === "rate_limit";
-  // Once per submit, so reopening during the build shows the switch in flight instead of closing again.
-  const [closedForBuild, setClosedForBuild] = useState(false);
+  // "building" marks the one close per submit, so any dialog opened later shows the switch in flight.
   const closeForBuild = () => {
-    setClosedForBuild(true);
+    if (inFlightHandoffs.get(sessionId) !== "switching") return;
+    inFlightHandoffs.set(sessionId, "building");
+    publishHandoffs();
     onClose();
   };
-  useCloseOnBuild(open && switching && !closedForBuild, useContext(SandboxImageBuildingContext), closeForBuild);
   // No dismissal mid-switch, except of a modal reopened after the build closed it.
-  const locked = switching && !closedForBuild;
+  const locked = handoff === "switching";
+  useCloseOnBuild(open && locked, useContext(SandboxImageBuildingContext), closeForBuild);
   // A failure after the build closed this modal has nowhere else to show.
   const openRef = useRef(open);
   useLayoutEffect(() => {
@@ -144,7 +145,6 @@ export function SwitchAgentModal({
     const targetName = agentName(selected);
     inFlightHandoffs.set(sessionId, "switching");
     publishHandoffs();
-    setClosedForBuild(false);
     setError(null);
     const fail = (message: string) => {
       setError(message);

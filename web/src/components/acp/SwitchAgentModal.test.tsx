@@ -242,4 +242,26 @@ describe("SwitchAgentModal (rate_limit)", () => {
       ),
     );
   });
+
+  it("stays open when another instance mounts during the image build", async () => {
+    const held = Promise.withResolvers<null>();
+    mockSwitch.mockReturnValue(held.promise);
+    const modal = (building: boolean, onClose: () => void) => (
+      <SandboxImageBuildingContext.Provider value={building}>
+        <SwitchAgentModal open sessionId="s-1" currentAgent="claude" onClose={onClose} onPrefill={vi.fn()} />
+      </SandboxImageBuildingContext.Provider>
+    );
+    const onClose = vi.fn();
+    const first = render(modal(false, onClose));
+    fireEvent.click(await first.findByRole("button", { name: "Switch to Codex" }));
+    first.rerender(modal(true, onClose));
+    expect(onClose).toHaveBeenCalledOnce();
+    first.unmount();
+
+    const reopenedClose = vi.fn();
+    const reopened = render(modal(true, reopenedClose));
+    await reopened.findByRole("button", { name: "Switching..." });
+    expect(reopenedClose).not.toHaveBeenCalled();
+    await act(async () => held.resolve(null));
+  });
 });
