@@ -59,14 +59,15 @@ fn owned_input_status(
     height: Option<usize>,
     observation: &tmux::Observation<'_>,
 ) -> Option<(Option<Status>, &'static str)> {
-    // When no plugin rule published a status, by keeping the last one or by not matching, a hook
-    // that holds input still decides until it expires.
-    let hook = observation.hook().filter(|hook| {
-        plan.reads_plugin_rules() && hook.status != Status::Idle && !hook.running_expired()
-    });
+    // When no plugin or configured rule published a status, by keeping the last one or by not
+    // matching, a hook that holds input still decides until it expires.
+    let hook = observation.hook().filter(|hook| hook.holds_input());
     let no_rule = tmux::detect::Detection::idle_by_default().rule;
     let status = match (status, hook) {
-        (Some((read, rule)), Some(hook)) if read.is_none() || rule == no_rule => {
+        (Some((read, rule)), Some(hook))
+            if rule == tmux::CONFIGURED_NO_MATCH
+                || (plan.reads_plugin_rules() && (read.is_none() || rule == no_rule)) =>
+        {
             Some((Some(hook.status), Instance::HOOK_RULE))
         }
         _ => status,
@@ -905,7 +906,7 @@ impl Instance {
     pub(crate) const HOOK_RULE: &str = "hook";
 
     /// The session's hook file as it stands now.
-    pub(crate) fn hook_observation(&self) -> Option<tmux::detect::HookObservation> {
+    pub fn hook_observation(&self) -> Option<tmux::detect::HookObservation> {
         HookRead::load(&self.id).map(HookRead::observation)
     }
 
@@ -1259,7 +1260,7 @@ impl Instance {
         let profile = &self.source_profile;
         let hook = HookRead::load(&self.id).map(HookRead::observation);
         let holding = hook
-            .filter(|hook| hook.status != Status::Idle && !hook.running_expired())
+            .filter(|hook| hook.holds_input())
             .map(|hook| (Some(hook.status), Self::HOOK_RULE));
         let no_rule = tmux::detect::Detection::idle_by_default().rule;
         let read = self.detect_pane_for_input(profile, session, (visible, 0), pane);
@@ -2341,6 +2342,44 @@ contains = "task failed"
         let observation = tmux::Observation::new("", None);
         let input = owned_input_status(&plan, Some(kept), None, (dialog, 0), None, &observation);
         assert_eq!(input.unwrap().0, Some(Status::Waiting));
+    }
+
+    /// The idle shown when no configured rule matches is a display default, so a hook that holds
+    /// input decides; a rule that matches outranks the hook.
+    #[test]
+    #[serial_test::serial]
+    fn a_hook_holds_input_when_no_configured_rule_matches() {
+        const PROFILE: &str = "configured-no-match-input-test";
+        let _registry = tmux::status_rules::ProfileRegistryGuard::take(PROFILE);
+        let mut config = crate::session::Config::default();
+        config
+            .agents
+            .entry("claude".to_string())
+            .or_default()
+            .status_rules = vec![crate::session::config::StatusRule {
+            status: crate::agents::HookStatus::Idle,
+            contains: Some("composer ready".to_string()),
+            regex: None,
+        }];
+        tmux::status_rules::install_from_config(PROFILE, &config);
+        let plan = tmux::DetectionPlan::for_manifest(PROFILE, "claude", "claude").unwrap();
+        for (screen, hook, expected) in [
+            ("composer ready", Status::Waiting, Status::Idle),
+            ("quiet", Status::Waiting, Status::Waiting),
+            ("quiet", Status::Running, Status::Running),
+            ("quiet", Status::Idle, Status::Idle),
+        ] {
+            let observed = tmux::detect::HookObservation {
+                status: hook,
+                age: None,
+            };
+            let observation = tmux::Observation::new("", Some(observed));
+            let read = plan.detect(screen, &observation);
+            assert_eq!(read.status, Some(Status::Idle), "the display is unchanged");
+            let read = Some((read.status, read.rule));
+            let input = owned_input_status(&plan, read, None, (screen, 0), None, &observation);
+            assert_eq!(input.unwrap().0, Some(expected), "{screen} {hook:?}");
+        }
     }
 
     #[test]

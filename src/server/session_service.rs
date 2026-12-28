@@ -4747,6 +4747,7 @@ fn pane_accepts_automatic_input(
                 &instance.tool,
                 &instance.detect_as,
                 Some(&screen),
+                instance.hook_observation(),
             ) {
                 crate::tmux::NoDetectorVerdict::Waiting => {
                     return Err(TerminalPromptBlocker::AgentWaiting.into());

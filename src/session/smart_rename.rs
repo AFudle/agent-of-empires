@@ -1268,20 +1268,28 @@ fn prepare_terminal_rename(
             return true;
         };
         let title = crate::tmux::utils::pane_title_at(&pane);
+        let hook = instance.hook_observation();
+        // Without a detector or a configured match, a live hook is the only evidence.
+        let clean = strip_ansi(&content);
+        if hook.is_some_and(|hook| may_run(Some(hook.status)) && !hook.running_expired())
+            && crate::tmux::status_rules::matched_rule(profile, &detect_tool, &clean).is_none()
+        {
+            return true;
+        }
         may_run(crate::tmux::detect_status_from_content_for(
             &instance,
             profile,
             &content,
-            &crate::tmux::Observation::with_title_read(
-                title.as_deref(),
-                instance.hook_observation(),
-            ),
+            &crate::tmux::Observation::with_title_read(title.as_deref(), hook),
             &detect_tool,
         ))
     };
     let running = match instance.detect_pane_now(profile, &tmux, None, None) {
         Some((status, _)) if may_run(status) => true,
-        None | Some((_, crate::session::Instance::HOOK_RULE)) => pane_may_run(),
+        None
+        | Some((_, crate::session::Instance::HOOK_RULE | crate::tmux::CONFIGURED_NO_MATCH)) => {
+            pane_may_run()
+        }
         Some(_) => false,
     };
     if running {
@@ -2209,10 +2217,11 @@ claude = "repo-wrapper"
             })
             .unwrap();
         let dir = crate::hooks::ensure_instance_dir_path(&id).unwrap();
-        std::fs::write(dir.join("status"), "idle").unwrap();
-        assert!(prepare_terminal_rename("default", &id, true)
-            .unwrap()
-            .is_some());
+        for (hook, renames) in [("running", false), ("idle", true)] {
+            std::fs::write(dir.join("status"), hook).unwrap();
+            let work = prepare_terminal_rename("default", &id, true).unwrap();
+            assert_eq!(work.is_some(), renames, "no rules, {hook} hook");
+        }
         for (verdict, idle_hook) in [
             ("status = \"running\"", true),
             ("keep_status = true", true),

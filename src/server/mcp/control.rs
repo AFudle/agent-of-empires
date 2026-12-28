@@ -1174,7 +1174,7 @@ fn readiness_in(
 }
 
 /// Readiness when no detection plan existed for the session, using configured
-/// rules and refusing an undecided bundled fallback without a pane detector.
+/// rules, then the hook, and refusing an undecided bundled fallback without a pane detector.
 fn readiness_without_detector(
     instance: &Instance,
     screen: Option<&str>,
@@ -1189,6 +1189,7 @@ fn readiness_without_detector(
         &instance.tool,
         &instance.detect_as,
         screen,
+        instance.hook_observation(),
     ) {
         crate::tmux::NoDetectorVerdict::Waiting => PaneReadiness::Waiting,
         crate::tmux::NoDetectorVerdict::Allowed if input_line == crate::tmux::InputLine::Draft => {

@@ -13,6 +13,10 @@ use super::utils::strip_ansi;
 /// The rule a read reports when a configured status rule decides.
 pub const CONFIGURED_RULE: &str = "configured_status_rule";
 
+/// The rule of the `idle` shown when configured status rules exist and none matches. It is no
+/// evidence that the agent is free, so a check before typing lets the hook decide first.
+pub const CONFIGURED_NO_MATCH: &str = "configured_no_match";
+
 /// Whether a native definition actually reads the pane. Hook-only and native-only
 /// definitions report no pane-derived status.
 pub(crate) fn has_builtin_pane_detector(agent: &crate::agents::AgentDef) -> bool {
@@ -41,7 +45,7 @@ pub enum NoDetectorVerdict {
     NoRule,
 }
 
-/// Reads a markerless screen through configured rules when no detector decided it.
+/// Reads a markerless screen through configured rules, then `hook`, when no detector decided it.
 /// A bundled launch fallback without a pane detector cannot rule out a dialog, so
 /// an undecided screen holds input; other agents keep their no-rule outcome.
 pub fn no_detector_verdict(
@@ -49,6 +53,7 @@ pub fn no_detector_verdict(
     tool: &str,
     detect_as: &str,
     screen: Option<&str>,
+    hook: Option<HookObservation>,
 ) -> NoDetectorVerdict {
     let alias = super::status_rules::effective_detect_as(profile, tool, detect_as);
     let detector_tool: &str = if alias.is_empty() {
@@ -57,19 +62,21 @@ pub fn no_detector_verdict(
         alias.as_ref()
     };
     let rules_tool = super::status_rules::detection_tool(profile, tool, detect_as);
-    match screen.map(|screen| super::status_rules::matched_rule(profile, &rules_tool, screen)) {
-        Some(Some(Status::Waiting)) => NoDetectorVerdict::Waiting,
-        Some(Some(Status::Idle)) => NoDetectorVerdict::Allowed,
-        Some(Some(Status::Running | Status::Error)) => NoDetectorVerdict::NotYet,
-        Some(Some(_)) => NoDetectorVerdict::NoRule,
-        Some(None) if is_bundled_fallback_without_pane_detector(detector_tool) => {
-            NoDetectorVerdict::Waiting
-        }
-        Some(None) => NoDetectorVerdict::NoRule,
+    let matched =
+        screen.and_then(|screen| super::status_rules::matched_rule(profile, &rules_tool, screen));
+    match matched {
+        Some(Status::Waiting) => NoDetectorVerdict::Waiting,
+        Some(Status::Idle) => NoDetectorVerdict::Allowed,
+        Some(Status::Running | Status::Error) => NoDetectorVerdict::NotYet,
+        Some(_) => NoDetectorVerdict::NoRule,
         None if is_bundled_fallback_without_pane_detector(detector_tool) => {
             NoDetectorVerdict::Waiting
         }
-        None => NoDetectorVerdict::NoRule,
+        None => match hook.filter(|hook| hook.holds_input()) {
+            Some(hook) if hook.status == Status::Waiting => NoDetectorVerdict::Waiting,
+            Some(_) => NoDetectorVerdict::NotYet,
+            None => NoDetectorVerdict::NoRule,
+        },
     }
 }
 
@@ -84,6 +91,11 @@ impl HookObservation {
             && self
                 .age
                 .is_some_and(|age| age >= LEGACY_RUNNING_HOOK_MAX_AGE)
+    }
+
+    /// Whether the write stops automatic input when no rule decides.
+    pub(crate) fn holds_input(self) -> bool {
+        self.status != Status::Idle && !self.running_expired()
     }
 }
 
@@ -350,12 +362,12 @@ impl<'a> DetectionPlan<'a> {
         observation: &Observation<'capture>,
     ) -> Detection<'capture> {
         let configured = (!observation.screen_unknown())
-            .then(|| super::status_rules::detect(self.profile, self.rules_tool, clean));
-        if let Some(status) = configured.flatten() {
+            .then(|| super::status_rules::read(self.profile, self.rules_tool, clean));
+        if let Some(matched) = configured.flatten() {
             return Detection {
-                status: Some(status),
+                status: Some(matched.unwrap_or(Status::Idle)),
                 visible: true,
-                rule: CONFIGURED_RULE,
+                rule: matched.map_or(CONFIGURED_NO_MATCH, |_| CONFIGURED_RULE),
                 diagnostic: None,
                 mode: self.mode_detector.mode_label(clean),
             };
@@ -582,10 +594,22 @@ mod tests {
             ("omp", "", Some("fatal"), NoDetectorVerdict::NotYet),
         ] {
             assert_eq!(
-                no_detector_verdict(PROFILE, tool, detect_as, screen),
+                no_detector_verdict(PROFILE, tool, detect_as, screen, None),
                 want,
                 "{tool} {screen:?}"
             );
+        }
+        // A hook decides only where no rule does.
+        let waiting = Some(HookObservation {
+            status: Status::Waiting,
+            age: None,
+        });
+        for (tool, screen, want) in [
+            ("omp", "composer ready", NoDetectorVerdict::Allowed),
+            ("launch-helper", "plain screen", NoDetectorVerdict::Waiting),
+        ] {
+            let verdict = no_detector_verdict(PROFILE, tool, "", Some(screen), waiting);
+            assert_eq!(verdict, want, "{tool} {screen}");
         }
     }
 

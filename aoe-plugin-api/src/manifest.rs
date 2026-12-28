@@ -2515,13 +2515,14 @@ const AGENT_PANE_MARKERS_MAX: usize = 16;
 const AGENT_PANE_MARKER_WRAP_MAX: usize = 8;
 
 /// Rule ids core compares, which a plugin's rule must not pass for.
-const AGENT_PANE_RESERVED_IDS: [&str; 8] = [
+const AGENT_PANE_RESERVED_IDS: [&str; 9] = [
     "hook",
     "ready_prompt",
     "live_prompt_box",
     "no_rule",
     "owned_hook",
     "configured_status_rule",
+    "configured_no_match",
     "capture_failed",
     "pane_unreadable",
 ];
