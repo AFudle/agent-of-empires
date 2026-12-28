@@ -926,9 +926,10 @@ impl Instance {
                     crate::session::environment::native_context_notice_command(reason)
                 );
             }
-            if let (Some(notice), Some(command)) =
-                (self.sandbox_notice.take(), prepared.command.as_mut())
-            {
+            if let (Some(notice), Some(command)) = (
+                self.sandbox_notice.take().flatten(),
+                prepared.command.as_mut(),
+            ) {
                 *command = format!(
                     "{}\n{command}",
                     crate::session::environment::native_context_notice_command(&notice)

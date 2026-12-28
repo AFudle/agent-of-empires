@@ -1358,9 +1358,10 @@ pub struct Instance {
     /// secret; never persisted, never printed.
     #[serde(skip)]
     launch_admission: Option<container::LaunchAdmission>,
-    /// What to tell the user about the sandbox container this launch reused.
+    /// What to tell the user about this launch's sandbox container; `Some(None)` when its agent
+    /// store is known to be mounted, `None` when nothing checked.
     #[serde(skip)]
-    pub sandbox_notice: Option<String>,
+    pub sandbox_notice: Option<Option<String>>,
     /// The come-up's `before_start` environment was already resolved, ahead of the
     /// destructive steps of this launch: the come-up itself does not mint again.
     #[serde(skip)]

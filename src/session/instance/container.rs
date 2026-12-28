@@ -532,7 +532,7 @@ impl Instance {
             .into());
         }
         self.sandbox_notice = match unmounted_store::find(container) {
-            Ok(found) => found.map(|found| found.notice(container, &self.id)),
+            Ok(found) => Some(found.map(|found| found.notice(container, &self.id))),
             Err(error) => {
                 tracing::warn!(target: "containers.runtime", session = %self.id, name = %container.name,
                     error = %format_args!("{error:#}"), "could not check whether the agent store is mounted");
@@ -927,7 +927,7 @@ impl Instance {
         let root_before = Self::open_workspace_root(&config);
         config.workspace_root_identity = root_before.as_ref().map(|(_, identity)| *identity);
         let (container_id, created) = container.create(&config)?;
-        self.sandbox_notice = None;
+        self.sandbox_notice = Some(None);
         if let Err(error) = link_home_files(&container, &config, created) {
             tracing::warn!(target: "containers.runtime", session = %self.id, id = %container_id, created,
                 error = %format_args!("{error:#}"), "could not link the home files in the sandbox container");
@@ -3268,7 +3268,7 @@ mod tests {
             assert!(released.is_err(), "{case}");
             assert!(runtime.calls("delete").is_empty(), "{case}");
             let told = match result {
-                Ok(_) => inst.sandbox_notice.take().expect(&case),
+                Ok(_) => inst.sandbox_notice.take().flatten().expect(&case),
                 Err(error) => error.to_string(),
             };
             let copy = format!(

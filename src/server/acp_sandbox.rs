@@ -280,10 +280,14 @@ fn ensure_container_blocking(
             error.context("ensuring sandbox container")
         })?;
     publish_built_sandbox(store, instance, &container, created)?;
+    // Not decided by `created`: the launch hook step may have replaced the container already.
     if let Some(notice) = instance.sandbox_notice.take() {
-        store.publish_sandbox_store_notice(&instance.id, Some(notice));
-    } else if created && container.runtime().file_mount_drops_directory() {
-        store.publish_sandbox_store_notice(&instance.id, None);
+        if notice.is_some()
+            || (container.runtime().file_mount_drops_directory()
+                && store.may_show_sandbox_store_notice(&instance.id))
+        {
+            store.publish_sandbox_store_notice(&instance.id, notice);
+        }
     }
     Ok(instance.sandbox_info.clone())
 }
@@ -648,6 +652,51 @@ mod tests {
         ] {
             std::fs::write(resource.join(field), value).unwrap();
         }
+    }
+
+    /// Recreate container creates the container in its launch hook step, so the worker's launch
+    /// finds one it did not create.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    #[serial_test::serial(hook_base)]
+    async fn the_unmounted_store_notice_goes_once_an_earlier_step_replaced_the_container() {
+        let home = crate::session::test_support::isolate_app_dir();
+        let runtime = crate::session::test_support::FakeAppleContainer::new(home.path());
+        let project = crate::session::test_support::project_dir(home.path());
+        let mut instance = construction_instance(std::path::Path::new(&project));
+        instance.tool = "claude".into();
+        let _hooks = ConstructionHookCleanup(instance.id.clone());
+        crate::session::test_support::admit_sandbox_store(&instance);
+        let labels = [
+            ("com.agent-of-empires.sandbox-store-generation", "2"),
+            ("com.agent-of-empires.agent-tool", "claude"),
+            ("com.agent-of-empires.shared-credential-mounts", "seen"),
+        ];
+        runtime.create_old(&instance.id, true, false, &labels);
+        let (state, store) = native(&instance).await;
+        for (replaced, shown) in [(false, 1), (true, 0)] {
+            if replaced {
+                runtime.remove();
+                let (store, mut started) = (store.clone(), instance.clone());
+                tokio::task::spawn_blocking(move || {
+                    started.run_agent_launch_hooks(false, &*store, None, None)
+                })
+                .await
+                .unwrap()
+                .unwrap();
+                assert_eq!(runtime.calls("run").len(), 1);
+            }
+            let exclusion = LaunchExclusion::acquire(state.clone(), &instance.id, false)
+                .await
+                .unwrap();
+            ensure_container_for_session(store.clone(), instance.clone(), exclusion)
+                .await
+                .unwrap();
+            let folded = state.session_service.fold_control_state(&instance.id).await;
+            assert_eq!(folded.session_notices.len(), shown, "replaced: {replaced}");
+        }
+        assert_eq!(runtime.calls("run").len(), 1, "the launch reused it");
     }
 
     #[cfg(unix)]
