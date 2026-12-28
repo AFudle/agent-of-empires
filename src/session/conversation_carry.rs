@@ -220,7 +220,7 @@ pub fn classify_restart(
     if let Some(reason) = carry_ineligibility(instance) {
         return ToolSwap::Park(reason);
     }
-    // Only ACP resumes under a launch that declares no `resume`.
+    // Only a terminal launch needs a declared `resume` and the unresolved id's own plugin.
     if !instance.is_structured() {
         let mut swapped = instance.clone();
         swapped.source_profile = new_profile.to_owned();
@@ -230,6 +230,9 @@ pub fn classify_restart(
         }
         if !swapped.declaration_resumes() {
             return ToolSwap::Park("the new launch can't resume");
+        }
+        if swapped.ensure_unresolved_id_keeps_its_plugin().is_err() {
+            return ToolSwap::Park("another provider would refuse the unresolved id");
         }
     }
     // An earlier sidecar launch recorded no store: refuse before the pane is stopped.
@@ -441,6 +444,15 @@ fn a_sidecar_takeover_of_claude_carries_account_swaps() {
         let stores = &binding.execution.as_ref().unwrap().stores;
         assert_eq!(stores, &[home.join(root).canonicalize().unwrap()]);
     }
+    // `b` runs the built-in, which refuses an id a plugin's launch left unresolved: park it.
+    let mut unresolved = recorded.clone();
+    unresolved.agent_session_binding = None;
+    unresolved.unresolved_launch = Some(crate::session::UnresolvedLaunch {
+        launch_id: "launch".into(),
+        plugin: "aoe.takeover".into(),
+    });
+    let swap = classify(&unresolved, &profile, "b");
+    assert!(matches!(swap, ToolSwap::Park(_)), "{swap:?}");
     // An earlier sidecar launch recorded no store, so there is nothing to relocate from.
     let mut row = recorded;
     let binding = row.agent_session_binding.as_mut().unwrap();

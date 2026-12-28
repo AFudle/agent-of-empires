@@ -1164,7 +1164,7 @@ impl Instance {
     /// Refuse a Default resume of an id whose last launch resolved no execution once something
     /// other than that launch's plugin provides the tool: the id has no binding to validate. A
     /// pin or a fork is validated against its own binding instead.
-    fn ensure_unresolved_id_keeps_its_plugin(&self) -> Result<()> {
+    pub(crate) fn ensure_unresolved_id_keeps_its_plugin(&self) -> Result<()> {
         let (Some(launch), Some((sid, _, false))) =
             (&self.unresolved_launch, self.conversation_target())
         else {
