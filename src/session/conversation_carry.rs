@@ -877,13 +877,15 @@ pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
 }
 
 /// Put the newest file the agent keeps for `session_id` in `source_store` at the same path in
-/// the sandboxed fork `child`'s store, up to its last complete line.
+/// the sandboxed fork `child`'s store, up to its last complete line. A file already there is
+/// kept; otherwise `capture` runs just before the copy, so a file there implies it succeeded.
 pub fn copy_fork_conversation(
     source_store: &Path,
     child: &Instance,
     session_id: &str,
+    capture: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    try_copy_fork_conversation(source_store, child, session_id).map_err(|error| {
+    try_copy_fork_conversation(source_store, child, session_id, capture).map_err(|error| {
         if error.downcast_ref::<ForkCopyRefusal>().is_some() {
             error
         } else {
@@ -896,6 +898,7 @@ fn try_copy_fork_conversation(
     source_store: &Path,
     child: &Instance,
     session_id: &str,
+    capture: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let (agent, child_store) = fork_store(child).context("the fork has no sandbox store")?;
     let pattern = agent
@@ -907,6 +910,7 @@ fn try_copy_fork_conversation(
     if !matched(kept).is_empty() {
         return Ok(());
     }
+    capture()?;
 
     let (relative, file, len) = match read_directly(source_store, pattern, session_id) {
         Err(error) if is_errno(&error, &[Errno::EACCES, Errno::EPERM]) => {
@@ -1720,7 +1724,7 @@ esac
         }
         let restore = locked.map(|relative| lock(bin, source.join(relative)));
         let (child, store) = fork_child();
-        let result = copy_fork_conversation(&source, &child, FORK_SID);
+        let result = copy_fork_conversation(&source, &child, FORK_SID, || Ok(()));
         drop(restore);
 
         let mut wrong = Vec::new();
@@ -1780,7 +1784,7 @@ esac
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink("elsewhere", &link).unwrap();
 
-        let error = copy_fork_conversation(&source, &child, FORK_SID).unwrap_err();
+        let error = copy_fork_conversation(&source, &child, FORK_SID, || Ok(())).unwrap_err();
         assert!(format!("{error:#}").contains("already has"), "{error:#}");
     }
 

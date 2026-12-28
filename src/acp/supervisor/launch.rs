@@ -4,6 +4,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use tokio::sync::{mpsc, Mutex};
 use tracing::{debug, info, warn};
 
@@ -408,38 +409,20 @@ impl<S: BroadcastSink> Supervisor<S> {
             self.publish_next(session_id, notice);
         }
 
-        if let (Some(fork_from), Some(parent)) = (&config.fork_from, &req.fork_parent_session_id) {
-            let roster = match self.sink.latest_subagents(parent, fork_from) {
-                Ok(children) => match req.launch_admission.clone() {
-                    Some(admission) => {
-                        let (id, from) = (session_id.to_string(), fork_from.clone());
-                        let namespace = match admission.namespace.clone() {
-                            Some(namespace) => Some(namespace.read_owned().await),
-                            None => None,
-                        };
-                        tokio::task::spawn_blocking(move || {
-                            let _namespace = namespace;
-                            record_fork_children(
-                                &*admission.store,
-                                admission.generation,
-                                &id,
-                                &from,
-                                &children,
-                            )
-                            .map(|()| children)
-                        })
-                        .await
-                        .unwrap_or_else(|error| Err(error.into()))
-                        .map_err(|error| format!("record the fork's subagent roster: {error:#}"))
-                    }
-                    None => Ok(children),
-                },
-                Err(error) => Err(format!("read the fork parent's subagents: {error}")),
-            };
+        // The agent forks a host parent's live transcript, so each launch reads its children
+        // again. `spawn_config` captured a sandboxed fork's with its copy of the transcript.
+        let host = !req.sandbox_info.as_ref().is_some_and(|info| info.enabled);
+        if let (true, Some(from), Some(parent)) =
+            (host, &config.fork_from, &req.fork_parent_session_id)
+        {
+            let capture = self.fork_capture(&req, parent.clone(), from.clone()).await;
+            let roster = tokio::task::spawn_blocking(capture)
+                .await
+                .unwrap_or_else(|error| Err(error.into()));
             match roster {
                 Ok(children) => config.fork_children = children,
                 Err(error) => {
-                    let error = AcpError::Spawn(error);
+                    let error = AcpError::Spawn(format!("{error:#}"));
                     publish_rejection(&error, |event| {
                         self.publish_next(session_id, &event);
                     });
@@ -724,6 +707,35 @@ impl<S: BroadcastSink> Supervisor<S> {
         Some(lock.lock_owned().await)
     }
 
+    /// The blocking read of the `parent` row's children for a fork of `from`, which stores them
+    /// on the fork's row, so a retry or an adopted runner can use the same ones.
+    async fn fork_capture(
+        &self,
+        req: &SpawnRequest,
+        parent: String,
+        from: String,
+    ) -> impl FnOnce() -> anyhow::Result<Vec<crate::acp::state::SubagentRecord>> + Send + 'static
+    {
+        let (sink, id) = (Arc::clone(&self.sink), req.session_id.clone());
+        let admission = req.launch_admission.clone();
+        let namespace = match admission.as_ref().and_then(|a| a.namespace.clone()) {
+            Some(namespace) => Some(namespace.read_owned().await),
+            None => None,
+        };
+        move || {
+            let _namespace = namespace;
+            let children = sink
+                .latest_subagents(&parent, &from)
+                .context("read the fork parent's subagents")?;
+            if let Some(admission) = admission {
+                let (store, generation) = (&*admission.store, admission.generation);
+                record_fork_children(store, generation, &id, &from, &children)
+                    .context("record the fork's subagent roster")?;
+            }
+            Ok(children)
+        }
+    }
+
     async fn spawn_config(
         &self,
         req: &SpawnRequest,
@@ -846,6 +858,7 @@ impl<S: BroadcastSink> Supervisor<S> {
             ..
         } = resolved_mcp;
 
+        let mut fork_children = Vec::new();
         let (stored_acp_session_id, fork_from, seed_history_replay, context_reset, source_profile) =
             if req.sandbox_info.as_ref().is_some_and(|info| info.enabled) {
                 let native_key = wrapper_substitution
@@ -881,12 +894,23 @@ impl<S: BroadcastSink> Supervisor<S> {
                 if let (Some((source_store, child)), Some(parent)) =
                     (context.fork_copy, context.fork_from.clone())
                 {
-                    tokio::task::spawn_blocking(move || {
+                    let capture = match child.fork_parent_session_id.clone() {
+                        Some(row) => Some(self.fork_capture(req, row, parent.clone()).await),
+                        None => None,
+                    };
+                    fork_children = tokio::task::spawn_blocking(move || {
+                        // A transcript an earlier attempt copied keeps the children read with it.
+                        let mut children = child.fork_children.clone().unwrap_or_default();
                         crate::session::conversation_carry::copy_fork_conversation(
                             &source_store,
                             &child,
                             &parent,
+                            || {
+                                children = capture.map_or(Ok(Vec::new()), |read| read())?;
+                                Ok(())
+                            },
                         )
+                        .map(|()| children)
                     })
                     .await
                     .map_err(|error| {
@@ -955,7 +979,7 @@ impl<S: BroadcastSink> Supervisor<S> {
                 seed_history_replay,
                 prior_conversation: req.prior_conversation,
                 logged_subagents: Default::default(),
-                fork_children: Default::default(),
+                fork_children,
                 artifact_dir: crate::session::artifacts::session_artifact_dir(&req.session_id).ok(),
                 adapter_compat: proxy.as_ref().and_then(|proxy| proxy.adapter.clone()),
                 proxy,
@@ -2170,8 +2194,8 @@ fn stop_refusal(
     }
 }
 
-/// Keep the roster a pending fork launches with, so adopting its runner reuses it.
-/// Store the roster on the admitted row only; a row from another generation or fork is left alone.
+/// Keep the roster a pending fork launches with, so adopting its runner or retrying over its
+/// copied transcript reuses it. A row from another generation or fork refuses the write.
 pub fn record_fork_children(
     store: &dyn crate::session::SessionStore,
     generation: u64,
@@ -2183,13 +2207,13 @@ pub fn record_fork_children(
         .storage()
         .acquire_instance_lifecycle_lock(session_id)?;
     store.commit_metadata(&mut |rows, _| {
-        if let Some(row) = rows.iter_mut().find(|row| {
+        let row = rows.iter_mut().find(|row| {
             row.id == session_id
                 && row.lifecycle_generation == generation
                 && row.fork_pending.as_deref() == Some(fork_from)
-        }) {
-            row.fork_children = Some(children.to_vec());
-        }
+        });
+        row.context("the session is no longer this pending fork")?
+            .fork_children = Some(children.to_vec());
         Ok(())
     })
 }
@@ -3272,6 +3296,7 @@ time.sleep(60)
             .unwrap()
             .update(|rows, _| {
                 rows[0].fork_pending = Some(FORK_SID.into());
+                rows[0].fork_parent_session_id = Some("parent".into());
                 rows[0].fork_source_store = Some(source_store.to_path_buf());
                 Ok(())
             })
@@ -3315,6 +3340,80 @@ time.sleep(60)
         std::fs::remove_dir_all(&source).unwrap();
         supervisor.spawn_config(&request, 1).await.unwrap();
         assert_eq!(read(child.join(&newer)).as_deref(), Some("new\n"));
+    }
+
+    /// A refused fork's retry reuses its staged conversation, so it keeps the children captured
+    /// with it when the parent moves on in between.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_refused_sandboxed_fork_retries_with_the_children_of_its_transcript() {
+        let (_home, temp) = isolate_home();
+        let file = format!("projects/p/{FORK_SID}.jsonl");
+        let source = temp.path().join("source");
+        std::fs::create_dir_all(source.join("projects/p")).unwrap();
+        std::fs::write(source.join(&file), "first\n").unwrap();
+        let (_, child_store) = store_pending_fork("fork-child", &source);
+        let (sink, store, _rx, _store_tmp) = channel_sink();
+        let assigned = Event::AcpSessionAssigned {
+            acp_session_id: FORK_SID.into(),
+        };
+        store.record("parent", 1, &assigned).unwrap();
+        let add_child = |seq: u64, id: &str| {
+            let subagent = serde_json::from_value(serde_json::json!({
+                "session_id": id, "parent_session_id": FORK_SID, "state": "idle"
+            }))
+            .unwrap();
+            let at = crate::time::Timestamp::now();
+            let event = Event::SubagentUpdated { subagent, at };
+            store.record("parent", seq, &event).unwrap();
+        };
+        add_child(2, "c1");
+
+        let seen: Arc<std::sync::Mutex<Vec<(Vec<String>, String)>>> = Default::default();
+        let launcher: super::super::Launcher = {
+            let (seen, staged) = (seen.clone(), child_store.join(&file));
+            Arc::new(move |config: SpawnConfig, session_id| {
+                let children = config.fork_children.iter().map(|c| c.session_id.clone());
+                let transcript = std::fs::read_to_string(&staged).unwrap();
+                let mut seen = seen.lock().unwrap();
+                seen.push((children.collect(), transcript));
+                let refused = seen.len() == 1;
+                Box::pin(async move {
+                    if refused {
+                        return Err(AcpError::Spawn("session/fork refused".into()));
+                    }
+                    save_record(&session_id.0, 4345, config.generation);
+                    let (client, _tx) = AcpClient::fake_for_test(session_id);
+                    Ok(client.with_runner_pid(4345))
+                })
+            })
+        };
+        let control = Arc::new(FakeProcessControl::default());
+        control.alive(4345);
+        let sup = Supervisor::new(sink)
+            .with_process_control(control)
+            .with_launcher(launcher);
+        let profile = crate::session::Storage::new_unwatched("").unwrap();
+        let spawn = || {
+            let mut request = spawn_request("fork-child");
+            request.sandbox_info = Some(sandbox_info());
+            request.source_profile = Some(profile.profile().into());
+            request.fork_from = Some(FORK_SID.into());
+            request.fork_parent_session_id = Some("parent".into());
+            sup.spawn(
+                request,
+                crate::process::worker_registry::ResumeAuthority::Explicit,
+            )
+        };
+
+        spawn().await.unwrap_err();
+        add_child(3, "c2");
+        std::fs::write(source.join(&file), "first\nsecond\n").unwrap();
+        spawn().await.unwrap();
+        let _ = sup.shutdown("fork-child").await;
+
+        let captured = (vec!["c1".to_string()], "first\n".to_string());
+        assert_eq!(*seen.lock().unwrap(), [captured.clone(), captured]);
     }
 
     #[tokio::test]

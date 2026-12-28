@@ -143,8 +143,8 @@ struct Recovery {
 enum RestartDecision {
     Respawn(Box<SpawnConfig>),
     BudgetBurned,
-    /// An `Attached` worker's connection died. There is no spawn config to
-    /// respawn from, and parking would strand an adopted session behind a
+    /// An `Attached` worker, which has no spawn config to respawn from, or a
+    /// fork not assigned yet. Parking would strand the session behind a
     /// banner nobody may be watching, so the handle is dropped and a startup
     /// failure recorded for the reconciler to fresh-spawn from.
     LeaveToReconciler,
@@ -1111,7 +1111,7 @@ impl<S: BroadcastSink> Drain<S> {
                 info!(
                     target: "acp.supervisor",
                     session = %session_id,
-                    "attached worker connection died; leaving the fresh spawn to the reconciler"
+                    "worker connection died and cannot respawn in place; leaving the fresh spawn to the reconciler"
                 );
                 let workers = self.workers.lock().await;
                 let lifecycle = lock_recover(&self.lifecycle);
@@ -1969,6 +1969,10 @@ async fn restart_decision(
     );
     match &handle.kind {
         _ if count > MAX_RESPAWNS_IN_WINDOW => RestartDecision::BudgetBurned,
+        // It would fork the parent again, so a fresh launch pairs its transcript and children.
+        WorkerKind::Runner { spawn_config } if spawn_config.fork_from.is_some() => {
+            RestartDecision::LeaveToReconciler
+        }
         WorkerKind::Runner { spawn_config } => RestartDecision::Respawn(spawn_config.clone()),
         // Attached: the previous daemon owned the runner and there is no spawn
         // config here, so hand the session to the reconciler rather than park
@@ -2460,6 +2464,17 @@ mod tests {
         assert!(
             matches!(decision, RestartDecision::UserStopped),
             "no registry entry means a user stop, got {decision:?}"
+        );
+
+        // A fork not assigned yet would fork its parent again, so it needs a fresh capture.
+        worker_registry::save(&worker_record("s-fork", std::process::id(), "/s".into())).unwrap();
+        let mut forking = runner_config("/s".into());
+        forking.fork_from = Some("parent".into());
+        let lease = sup.test_install_runner("s-fork", forking, None).await;
+        let decision = restart_decision(&sup.workers, &sup.lifecycle, "s-fork", &lease).await;
+        assert!(
+            matches!(decision, RestartDecision::LeaveToReconciler),
+            "got {decision:?}"
         );
     }
 
