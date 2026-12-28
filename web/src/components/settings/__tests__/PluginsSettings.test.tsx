@@ -450,6 +450,20 @@ describe("updates", () => {
     expect(screen.getByRole("button", { name: "Check for updates" })).toBeTruthy();
   });
 
+  it.each([null, EXAMPLE.id])("a check that withdraws an active plugin updates the open page (%s)", async (open) => {
+    outdated({ available: null, needs_update: false, withdrawn: "no_replacement" });
+    renderWith([STATUS, { ...EXAMPLE, enabled: true }], open);
+    const shown = await screen.findByTestId(open ? "plugin-page-example.plugin" : "plugin-example.plugin");
+    expect(within(shown).getByRole("switch")).toBeTruthy();
+    onPluginsChanged.mockClear();
+    api.fetchPlugins.mockResolvedValue(list([STATUS, { ...EXAMPLE, enabled: true, withdrawn: true }]));
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await within(shown).findByText(/no replacement yet/);
+    expect(within(shown).queryByRole("switch")).toBeNull();
+    expect(shown.textContent).not.toContain("Up to date");
+    expect(onPluginsChanged).toHaveBeenCalledTimes(1);
+  });
+
   it("a withdrawn plugin offers its replacement and Uninstall, and no switch", async () => {
     outdated({ available: "0.0.9" });
     renderWith([STATUS, { ...EXAMPLE, withdrawn: true }]);

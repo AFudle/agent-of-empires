@@ -36,7 +36,16 @@ pub async fn outdated() -> Vec<UpdateStatus> {
     {
         super::featured_remote::refresh().await;
     }
-    check_installed().await
+    let statuses = check_installed().await;
+    // Clients show this beside the registry, which may not have the new list yet.
+    let registry = super::registry();
+    if statuses
+        .iter()
+        .any(|s| s.withdrawn.is_some() && registry.get(&s.id).is_some())
+    {
+        super::featured_remote::reload().await;
+    }
+    statuses
 }
 
 /// [`outdated`] against the featured list already on this host.
@@ -126,7 +135,10 @@ async fn check_one(target: &Target, lock: Result<&Lockfile, &anyhow::Error>) -> 
             withdrawn,
             error: None,
         },
-        Err(msg) => failure(target, msg),
+        Err(msg) => UpdateStatus {
+            withdrawn,
+            ..failure(target, msg)
+        },
     }
 }
 

@@ -109,7 +109,7 @@ pub async fn apply_stored(applied: &mut Option<u64>) -> Option<Arc<super::Plugin
     Some(registry)
 }
 
-async fn reload() -> Option<Arc<super::PluginRegistry>> {
+pub(super) async fn reload() -> Option<Arc<super::PluginRegistry>> {
     match tokio::task::spawn_blocking(super::reload_registry_if_config_reads).await {
         Ok(Ok(registry)) => Some(registry),
         Ok(Err(e)) => {

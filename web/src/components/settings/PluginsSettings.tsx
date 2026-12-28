@@ -133,6 +133,16 @@ export function PluginsSettings({
     }
   };
 
+  const checkUpdates = () => {
+    const before = data?.plugins ?? [];
+    return updates.check(before, async () => {
+      const next = await reload();
+      const loaded = new Set(before.filter((p) => !p.withdrawn).map((p) => p.id));
+      // A withdrawn plugin's settings go away.
+      if (next?.plugins.some((p) => p.withdrawn && loaded.has(p.id))) onPluginsChanged?.();
+    });
+  };
+
   const onConfirmUninstall = async () => {
     if (!confirmUninstall) return;
     const plugin = confirmUninstall;
@@ -194,7 +204,7 @@ export function PluginsSettings({
           checking={updates.checking}
           settings={renderSettings?.(opened.id)}
           onToggle={(enabled) => requestToggle(opened, enabled)}
-          onCheckUpdate={() => void updates.check(data?.plugins ?? [])}
+          onCheckUpdate={() => void checkUpdates()}
           onUpdate={() => void updates.preview(opened)}
           onUninstall={(opener) => askUninstall(opened, opener)}
           onOpenDetail={() =>
@@ -257,7 +267,7 @@ export function PluginsSettings({
                 type="button"
                 className={BUTTON_INLINE}
                 disabled={updates.checking || !data}
-                onClick={() => void updates.check(data?.plugins ?? [])}
+                onClick={() => void checkUpdates()}
                 data-testid="plugins-check-updates"
               >
                 {updates.checking ? "Checking…" : "Check for updates"}

@@ -90,14 +90,16 @@ export function usePluginUpdates(setError: (e: string | null) => void, startJob:
       return next;
     });
 
-  /** `plugins` is the list the check ran against, so a later reinstall or update retires its result. */
-  const check = async (plugins: PluginView[]) => {
+  /** `plugins` is the list the check ran against, so a later reinstall or update retires its result.
+   *  `reloadList` reads it again before the result shows, since a check can withdraw a plugin. */
+  const check = async (plugins: PluginView[], reloadList: () => Promise<unknown>) => {
     const seq = startUpdateCheck();
     setChecking(true);
     setError(null);
     try {
       const res = await fetchPluginUpdates();
       if (res.kind === "ok") {
+        await reloadList();
         // A check started later, in this tab or another, has already saved its result; keep it.
         const stored = loadUpdateCheck();
         if (stored && (stored.seq ?? 0) > seq) {

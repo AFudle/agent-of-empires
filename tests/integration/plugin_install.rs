@@ -531,6 +531,7 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     let index = write_featured_versions(base.path(), id, source, &[("1.0.0", v1_hash.as_str())]);
     let pinned = std::fs::read_to_string(&index).unwrap();
     let revoked = pinned + "revoked = [\"1.1.0\"]\n";
+    agent_of_empires::plugin::reload_registry();
     std::fs::write(&index, &revoked).unwrap();
     let registry = load_registry();
     assert!(registry.get(id).is_none());
@@ -539,7 +540,10 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     assert_eq!(registry.withdrawal_notices().len(), 1);
     let listed = registry.listed();
     assert!(listed.iter().any(|p| p.id == id && p.withdrawn));
+    // The check also brings the live registry, which the Clients list, up to date.
+    assert!(agent_of_empires::plugin::registry().get(id).is_some());
     assert_eq!(status_of(id).await.available.as_deref(), Some("1.0.0"));
+    assert!(agent_of_empires::plugin::registry().get(id).is_none());
 
     // Without another pin the check still succeeds, and says that nothing replaces it.
     let index = write_featured_versions(base.path(), id, source, &[]);
