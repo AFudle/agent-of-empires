@@ -1280,7 +1280,16 @@ impl Instance {
             .filter(|execution| execution.inputs.container.is_none())
             .map(|execution| execution.program.clone());
         self.sandbox_launch = prepared.sandbox_launch.take();
-        self.unresolved_launch = prepared.unresolved_launch.take();
+        let recorded = prepared.unresolved_launch.take();
+        let minted_unresolved = recorded.is_some();
+        // A launch that hands the stored id to no agent keeps its owner on record, else the next
+        // plugin to provide the tool would be given that id.
+        let unconsumed = prepared.execution.is_none()
+            && matches!(self.resume_intent, ResumeIntent::Default)
+            && self.agent_session_id.is_some()
+            && self.agent_session_id == prepared.expected_conversation.session_id;
+        self.unresolved_launch =
+            recorded.or_else(|| self.unresolved_launch.take().filter(|_| unconsumed));
         self.record_launch_declaration(prepared.launch_declaration.take());
         if let Some(execution) = prepared.execution.take() {
             let attested = self.attested_claude_store_route(&execution);
@@ -1386,9 +1395,10 @@ impl Instance {
             {
                 self.agent_session_binding = None;
             }
-            if let (Some(sid), Some(launch)) = (
+            if let (Some(sid), Some(launch), true) = (
                 self.agent_session_id.clone(),
                 self.unresolved_launch.clone(),
+                minted_unresolved,
             ) {
                 self.record_minted_launch(prepared, &sid, &launch.launch_id);
             }
@@ -2174,11 +2184,12 @@ mod tests {
             inst.persist_session_id_with_storage(&storage, &prepared.expected_conversation),
             SidPersistOutcome::Published
         );
-        // The launch commit stores the owner.
+        // The launch commit stores the owner and the sandbox launch.
         storage
             .update(|rows, _| {
                 let row = rows.iter_mut().find(|row| row.id == id).unwrap();
                 row.launch_declaration.clone_from(&inst.launch_declaration);
+                row.sandbox_launch.clone_from(&inst.sandbox_launch);
                 Ok(())
             })
             .unwrap();
@@ -2301,6 +2312,59 @@ mod tests {
                         !prepared.command.unwrap_or_default().contains(&sid),
                         "{case}"
                     );
+                }
+            }
+        }
+    }
+
+    /// A launch with no plugin for the tool hands the id to no agent, so its owner stays on record:
+    /// another plugin that then provides the tool is refused, and the owner resumes it.
+    #[test]
+    #[serial_test::serial]
+    fn a_launch_without_the_plugin_keeps_the_owner_of_an_unresolved_id() {
+        let owner = "acme.capture";
+        for (sandboxed, next) in [
+            (false, "acme.other"),
+            (true, "acme.other"),
+            (false, owner),
+            (true, owner),
+        ] {
+            let case = format!("{next} sandboxed={sandboxed}");
+            let tmp = tempfile::tempdir().unwrap();
+            let (_guards, id) = preassigned_row(tmp.path(), owner, "capture-helper", sandboxed);
+            let path = crate::plugin::plugins_dir().unwrap().join(owner);
+            let manifest = std::fs::read_to_string(path.join("aoe-plugin.toml")).unwrap();
+            let (_, first) = publish_start(&id, true);
+            let sid = first.agent_session_id.unwrap();
+
+            replace_plugin(owner, None);
+            let (fallback, mut row) = publish_start(&id, true);
+            assert!(!fallback.command.unwrap_or_default().contains(&sid));
+            assert_eq!(row.agent_session_id.as_ref(), Some(&sid), "{case}");
+            if sandboxed {
+                let launch = &row.sandbox_launch.as_ref().unwrap().launch_id;
+                let active = crate::plugin::agent_integration::active_launch(&row);
+                assert_eq!(active, Some(launch.as_str()), "{case}");
+            }
+
+            crate::plugin::host_api::tests::install_plugin_manifest(
+                next,
+                &manifest.replace(owner, next),
+            );
+            super::super::execution::FAIL_NEXT_NATIVE_RESOLUTION.with(|fail| fail.set(!sandboxed));
+            match row.prepare_launch_command(row.conversation_state()) {
+                Ok(prepared) => {
+                    let resumes = prepared
+                        .command
+                        .unwrap()
+                        .contains(&format!("--resume {sid}"));
+                    assert!(next == owner && resumes, "{case}: handed over");
+                }
+                Err(error) => {
+                    let refused = error.downcast_ref::<ManagedResumeRefused>();
+                    let replaced =
+                        refused.is_some_and(|r| r.0 == ManagedResumeCause::PluginReplaced);
+                    assert!(next != owner && replaced, "{case}: {error:#}");
                 }
             }
         }

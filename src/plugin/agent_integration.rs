@@ -2291,8 +2291,8 @@ pub fn snapshot(instance: &Instance) -> Option<AgentIntegrationSnapshot> {
 /// The launch a sandboxed report has to name.
 ///
 /// A launch with a native execution records its id there. One without records it in
-/// `unresolved_launch` when a plugin captures it, else in `sandbox_launch`. A sandbox exports the
-/// id as `AOE_SESSION_SOURCE`; a host launch without an execution does not.
+/// `sandbox_launch`, or on the host in `unresolved_launch` when a plugin captures it. A sandbox
+/// exports the id as `AOE_SESSION_SOURCE`; a host launch without an execution does not.
 pub(crate) fn active_launch(instance: &Instance) -> Option<&str> {
     instance
         .active_execution
@@ -2300,13 +2300,13 @@ pub(crate) fn active_launch(instance: &Instance) -> Option<&str> {
         .map(|execution| execution.launch_id.as_str())
         .or_else(|| {
             instance
-                .unresolved_launch
+                .sandbox_launch
                 .as_ref()
                 .map(|launch| launch.launch_id.as_str())
         })
         .or_else(|| {
             instance
-                .sandbox_launch
+                .unresolved_launch
                 .as_ref()
                 .map(|launch| launch.launch_id.as_str())
         })

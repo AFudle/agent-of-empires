@@ -454,8 +454,9 @@ pub struct MintedLaunch {
     pub confirmed: bool,
 }
 
-/// The last launch, when a declaration that captures or preassigns ids ran it and no native
-/// execution resolved: it stands in for an [`ActiveExecution`], also for `session.capture.exists`.
+/// The launch that last used the id, when a declaration that captures or preassigns ids ran it
+/// and no native execution resolved: it stands in for an [`ActiveExecution`], also for
+/// `session.capture.exists`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnresolvedLaunch {
     pub launch_id: String,

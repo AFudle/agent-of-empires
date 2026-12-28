@@ -1064,7 +1064,8 @@ pub struct Instance {
     /// without it is unmarked: a restart stops nothing in its container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sandbox_launch: Option<SandboxLaunch>,
-    /// Set in place of `active_execution` by a plugin's launch that resolved no execution.
+    /// Set in place of `active_execution` by a plugin's launch that resolved no execution. Kept
+    /// while later launches hand the id to no agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) unresolved_launch: Option<UnresolvedLaunch>,
     /// The launch that minted the stored unconfirmed id; gates a capture owner's absence report.
