@@ -539,7 +539,8 @@ async fn run(
         }
         Some(Commands::Worktree { command }) => cli::worktree::run(&profile, command).await,
         Some(Commands::Skill { command }) => {
-            cli::skill::run(&profile, profile_explicit, command).await
+            let explicit = read_source.explicit_profile.is_some();
+            cli::skill::run(&profile, explicit, command).await
         }
         Some(Commands::Cityhall { command }) => cli::cityhall::run(command).await,
         Some(Commands::Telemetry { command }) => {
