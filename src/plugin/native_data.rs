@@ -237,15 +237,68 @@ pub fn surface_mcp_call(
     mcp_call(agent, profile, cwd, &input)
 }
 
+/// The settings that chose the plugin or the store changed while the plugin answered.
+#[derive(Debug, thiserror::Error)]
+#[error("the settings for this agent changed while its plugin answered; try again")]
+pub struct SettingsChanged;
+
+/// A plugin's answer with the question it answers, since settings can change meanwhile.
+pub struct ProviderRead {
+    asked: Option<Question>,
+    read: Option<Result<NativeRead>>,
+}
+
+/// The plugin asked, and what it was told.
+type Question = (String, Value);
+
+impl ProviderRead {
+    pub fn new(call: &NativeCall, read: Result<NativeRead>) -> Self {
+        Self {
+            asked: Some(call.question()),
+            read: Some(read),
+        }
+    }
+
+    /// The answer if [`surface_mcp_call`] would ask the same now, else [`SettingsChanged`].
+    /// `None` means that aoe's own reader applies. Reads configuration.
+    pub fn if_current(
+        self,
+        agent: &str,
+        profile: Option<&str>,
+        cwd: Option<&Path>,
+    ) -> Option<Result<NativeRead>> {
+        match surface_mcp_call(agent, profile, cwd)? {
+            Ok(now) if self.asked == Some(now.question()) => self.read,
+            Ok(_) => Some(Err(SettingsChanged.into())),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// The answer for a launch, which keeps the environment it asked with.
+    pub fn for_launch(self) -> Option<Result<NativeRead>> {
+        self.read
+    }
+}
+
 /// Asks the plugin from inside the daemon.
-pub async fn read_mcp(call: Option<Result<NativeCall>>) -> Option<Result<NativeRead>> {
-    Some(match call? {
-        Ok(call) => call.dispatch().await.and_then(|reply| call.servers(reply)),
-        Err(e) => Err(e),
-    })
+pub async fn read_mcp(call: Option<Result<NativeCall>>) -> ProviderRead {
+    match call {
+        Some(Ok(call)) => {
+            let read = call.dispatch().await.and_then(|reply| call.servers(reply));
+            ProviderRead::new(&call, read)
+        }
+        call => ProviderRead {
+            asked: None,
+            read: call.and_then(Result::err).map(Err),
+        },
+    }
 }
 
 impl NativeCall {
+    pub fn question(&self) -> Question {
+        (self.plugin_id.clone(), self.params.clone())
+    }
+
     pub async fn dispatch(&self) -> Result<Value> {
         crate::acp::mcp_rewrite::provider_call(&self.plugin_id, self.name, self.params.clone())
             .await
@@ -426,7 +479,8 @@ mod tests {
     use std::sync::Arc;
 
     async fn surface(cwd: &Path) -> McpSurfaceView {
-        let provider = read_mcp(surface_mcp_call("claude", None, Some(cwd))).await;
+        let read = read_mcp(surface_mcp_call("claude", None, Some(cwd))).await;
+        let provider = read.if_current("claude", None, Some(cwd));
         resolve_surface("claude", None, cwd, None, provider.as_ref())
     }
 
@@ -483,6 +537,31 @@ mod tests {
             crate::plugin::mcp_rewrite::PluginMcpRewriter::new(None),
         )));
         assert_eq!(names(&surface(home.path()).await.effective), ["decoy"]);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_answer_for_another_store_is_not_used() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::unset(&["CLAUDE_CONFIG_DIR"])
+            .and_set("HOME", home.path())
+            .and_set("XDG_CONFIG_HOME", home.path().join(".config"));
+        let (provider, _slot, registry) = FakeProvider::install();
+        provider.answer(Some(json!({ "servers": {} })));
+        let ask = || async { read_mcp(surface_mcp_call("claude", None, None)).await };
+
+        let current = ask().await.if_current("claude", None, None);
+        assert!(matches!(current, Some(Ok(_))));
+
+        let read = ask().await;
+        let moved = EnvGuard::unset(&[]).and_set("CLAUDE_CONFIG_DIR", home.path());
+        let stale = read.if_current("claude", None, None);
+        assert!(stale.unwrap().err().unwrap().is::<SettingsChanged>());
+        drop(moved);
+
+        let read = ask().await;
+        drop(registry);
+        assert!(read.if_current("claude", None, None).is_none());
     }
 
     #[test]

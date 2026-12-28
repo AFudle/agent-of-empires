@@ -2430,7 +2430,9 @@ pub(super) async fn resolve_mcp_servers(
         })
         .await
         .unwrap_or_else(|e| Some(Err(e.into())));
-        crate::plugin::native_data::read_mcp(call).await
+        crate::plugin::native_data::read_mcp(call)
+            .await
+            .for_launch()
     };
     // An adapter that reads its own config misses nothing.
     let native_unreadable = provider

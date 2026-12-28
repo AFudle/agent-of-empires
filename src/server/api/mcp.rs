@@ -89,6 +89,7 @@ pub async fn get_mcp_servers(
             require_listed_profile(profile)?;
         }
         let profile_opt = (!profile.is_empty()).then_some(profile);
+        let provider = provider.if_current(&agent, profile_opt, Some(&surface_cwd()));
         let view =
             mcp_model::resolve_surface(&agent, profile_opt, &surface_cwd(), None, provider.as_ref());
         let served = crate::session::config::effective_profile(profile);
@@ -212,14 +213,18 @@ pub async fn resolve_mcp_conflict(
         .await
         .unwrap_or_else(|e| Some(Err(e.into())));
     let provider = native_data::read_mcp(call).await;
-    if let Some(Err(e)) = &provider {
-        tracing::warn!(target: "acp.mcp", %agent, error = %format_args!("{e:#}"), "reading native MCP servers failed");
-    }
     let result = state
         .blocking_on_served_profile(move |profile| {
             // Re-resolve the current conflicts and find the one for `name`; the
             // fingerprint guard in resolve_conflict rejects a stale resolution.
             let profile_opt = (!profile.is_empty()).then_some(profile);
+            let provider = provider.if_current(&body.agent, profile_opt, Some(&surface_cwd()));
+            if let Some(Err(e)) = &provider {
+                tracing::warn!(target: "acp.mcp", agent = %body.agent, error = %format_args!("{e:#}"), "reading native MCP servers failed");
+                if e.is::<native_data::SettingsChanged>() {
+                    return Ok(mcp_state::ResolveStatus::Stale);
+                }
+            }
             let session_env = mcp_model::session_env_for_discovery(profile_opt);
             let input = NativeInput {
                 session_env: &session_env,
@@ -384,8 +389,9 @@ async fn run_write<R: Send + 'static>(
     Err(state
         .blocking_on_served_profile(move |profile| {
             let profile = (!profile.is_empty()).then_some(profile);
-            let provider = provider.as_ref();
-            mcp_overrides::classify_missing(missing, &agent, profile, &surface_cwd(), provider)
+            let cwd = surface_cwd();
+            let provider = provider.if_current(&agent, profile, Some(&cwd));
+            mcp_overrides::classify_missing(missing, &agent, profile, &cwd, provider.as_ref())
         })
         .await
         .map_err(io)?)

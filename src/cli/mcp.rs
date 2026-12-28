@@ -1567,12 +1567,16 @@ async fn provided_servers(
     profile: Option<&str>,
     cwd: &std::path::Path,
 ) -> Option<Result<NativeRead>> {
-    let call = crate::plugin::native_data::surface_mcp_call(agent, profile, Some(cwd))?;
+    use crate::plugin::native_data::{surface_mcp_call, ProviderRead};
+
+    let call = surface_mcp_call(agent, profile, Some(cwd))?;
     let read = async {
         let call = call?;
         let client = local_daemon("this command reads this host's files").await?;
         match ask_provider(&client, &call.plugin_id, call.name, &call.params).await? {
-            Some(reply) => call.servers(reply).map(Some),
+            Some(reply) => ProviderRead::new(&call, call.servers(reply))
+                .if_current(agent, profile, Some(cwd))
+                .transpose(),
             None => Ok(None),
         }
     };

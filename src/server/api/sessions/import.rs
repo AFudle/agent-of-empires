@@ -18,6 +18,7 @@ use crate::{
         SessionImportCandidate, SessionImportOutcome, SessionImportPlan, SessionImportPlanBody,
         TerminalSize,
     },
+    plugin::native_data::NativeCall,
     server::{
         api::{api_error_with_code_header, cityhall_block, read_only_block},
         principal::Principal,
@@ -49,8 +50,8 @@ pub(in crate::server) struct ImportPlan {
     size: Option<TerminalSize>,
 }
 
-/// The plugin that owns Claude, and what it listed.
-type Provided = Option<(String, ImportableList)>;
+/// The call to the plugin that owns Claude, and what it listed.
+type Provided = Option<(NativeCall, ImportableList)>;
 
 /// `None` when aoe scans the store itself: no plugin declares the call, or the daemon is
 /// read-only and so refuses provider calls.
@@ -69,10 +70,33 @@ async fn provided_sessions(state: &AppState, profile: String, store: PathBuf) ->
     // Stats every entry.
     let listed = tokio::task::spawn_blocking(move || {
         let listed = call.sessions(reply)?;
-        anyhow::Ok((call.plugin_id, listed))
+        anyhow::Ok((call, listed))
     })
     .await??;
     Ok(Some(listed))
+}
+
+/// Fails when a listing made now would ask another plugin or store than `provided` did. Call
+/// it with the namespace held again.
+async fn ensure_still_provided(
+    state: &AppState,
+    profile: String,
+    store: PathBuf,
+    provided: &Provided,
+) -> Result<()> {
+    if state.read_only {
+        return Ok(());
+    }
+    let asked = provided.as_ref().map(|(call, _)| call.question());
+    let now = tokio::task::spawn_blocking(move || {
+        crate::plugin::native_data::import_sessions_call(&profile, &store).transpose()
+    })
+    .await??;
+    anyhow::ensure!(
+        asked == now.map(|call| call.question()),
+        "the plugin or its settings changed meanwhile; start the import again"
+    );
+    Ok(())
 }
 
 fn listing_failed(error: anyhow::Error) -> Response {
@@ -133,6 +157,10 @@ pub async fn plan_session_import(
         Ok(profile) => profile,
         Err(response) => return response,
     };
+    let store = body.claude_config_dir.clone();
+    if let Err(error) = ensure_still_provided(&state, profile.clone(), store, &provided).await {
+        return listing_failed(error);
+    }
     let prepare_apply = body.prepare_apply;
     let worker = state.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -195,6 +223,10 @@ pub async fn apply_session_import(
     let namespace = state.profile_namespace.clone().read_owned().await;
     if let Err(response) = maintenance::profile(&state, Some(plan.profile.name.clone())).await {
         return response;
+    }
+    let (name, store) = (plan.profile.name.clone(), plan.config_dir.clone());
+    if let Err(error) = ensure_still_provided(&state, name, store, &provided).await {
+        return listing_failed(error);
     }
     let worker = state.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -350,7 +382,7 @@ fn preview_import(
     let partial_from = provided
         .as_ref()
         .filter(|(_, listed)| listed.truncated)
-        .map(|(plugin_id, _)| plugin_id.clone());
+        .map(|(call, _)| call.plugin_id.clone());
     let mut discovered = inventory(&body.claude_config_dir, provided)?;
     discovered.retain(|row| !provisioned.excludes(&row.session_id, &row.cwd));
     if let Some(roots) = body.roots {
@@ -814,6 +846,9 @@ mod import_tests {
         let applied = apply_session_import(State(state.clone()), headers.clone(), local(), body);
         assert_eq!(applied.await.status(), failed);
         assert!(storage.load().unwrap().is_empty());
+        // A listing made before the plugin took over does not count.
+        let stale = ensure_still_provided(&state, "default".into(), named.clone(), &None);
+        assert!(stale.await.is_err());
 
         let dir = named.canonicalize().unwrap();
         let params = provider.params.lock().unwrap();

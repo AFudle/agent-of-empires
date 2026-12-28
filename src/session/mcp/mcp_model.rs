@@ -492,6 +492,11 @@ async fn provided_rows(
     .await?;
     let provider = crate::plugin::native_data::read_mcp(call).await;
     tokio::task::spawn_blocking(move || {
+        let provider = switched_off
+            .then(|| {
+                provider.if_current(&scope.agent, scope.profile.as_deref(), scope.native_cwd())
+            })
+            .flatten();
         rows_for(&scope, &listings, switched_off, provider.as_ref())
     })
     .await

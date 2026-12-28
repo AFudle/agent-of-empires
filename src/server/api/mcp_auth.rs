@@ -348,6 +348,7 @@ async fn resolve_key(
                 Some(name) if name != served => return Err(profile_not_found(name)),
                 _ => {}
             }
+            let provider = provider.if_current(&agent, profile.as_deref(), Some(&cwd));
             let toggles = mcp_toggle::load_toggle_layers(
                 &McpToggles::new(),
                 profile.as_deref(),
