@@ -14,7 +14,9 @@ use crate::acp::resolved_agent::AcpAgentSource;
 use crate::session::capture::store::{self, StoreInputs};
 use crate::session::config::SessionConfig;
 use crate::session::import::{import_binding, ImportableList, ImportableSession};
-use crate::session::mcp::mcp_model::{read_standard_entries, NativeInput, NativeRead};
+use crate::session::mcp::mcp_model::{
+    read_standard_entries, served_native_path, store_key, NativeInput, NativeRead,
+};
 
 pub const LIST_SESSIONS: &str = "sessions.list_native";
 pub const LIST_MCP: &str = "mcp.list_native";
@@ -27,6 +29,8 @@ pub struct NativeCall {
     pub params: Value,
     agent: String,
     store: PathBuf,
+    /// The native config file aoe's own reader would open, which keys drift state.
+    drift_key: String,
 }
 
 struct Store {
@@ -172,6 +176,7 @@ fn native_call(plugin_id: String, name: &'static str, agent: &str, store: Store)
         }),
         agent,
         store: store.dir,
+        drift_key: String::new(),
     }
 }
 
@@ -220,10 +225,12 @@ pub fn mcp_call(
 ) -> Option<Result<NativeCall>> {
     let session = session_config(profile);
     let plugin_id = declaring_owner(agent, LIST_MCP, &session)?;
-    Some(mcp_store(agent, &session, input).map(|store| {
+    Some(mcp_store(agent, &session, input).and_then(|store| {
+        let file = served_native_path(agent, profile, input.session_env, input.config_override)?;
         let mut call = native_call(plugin_id, LIST_MCP, agent, store);
         call.params["cwd"] = json!(cwd.map(Path::to_string_lossy));
-        call
+        call.drift_key = store_key(&file);
+        Ok(call)
     }))
 }
 
@@ -274,8 +281,8 @@ pub struct ProviderRead {
     read: Option<Result<NativeRead>>,
 }
 
-/// The plugin asked, and what it was told.
-pub type Question = (String, Value);
+/// The plugin asked, what it was told, and the drift key of the answer.
+pub type Question = (String, Value, String);
 
 impl ProviderRead {
     pub fn new(call: &NativeCall, read: Result<NativeRead>) -> Self {
@@ -346,7 +353,11 @@ pub async fn read_mcp(call: Option<Result<NativeCall>>) -> ProviderRead {
 
 impl NativeCall {
     pub fn question(&self) -> Question {
-        (self.plugin_id.clone(), self.params.clone())
+        (
+            self.plugin_id.clone(),
+            self.params.clone(),
+            self.drift_key.clone(),
+        )
     }
 
     pub async fn dispatch(&self) -> Result<Value> {
@@ -383,6 +394,7 @@ impl NativeCall {
         let mut read = read_standard_entries(reply.servers, &self.store);
         read.disabled_names = reply.disabled;
         read.skipped.extend(reply.skipped);
+        read.store = self.drift_key.clone();
         Ok(read)
     }
 

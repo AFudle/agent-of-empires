@@ -2299,6 +2299,7 @@ mod tests {
                 ),
             ],
             conflicts: Vec::new(),
+            native_store: String::new(),
             drift_paused: false,
         };
         let rows = vec![
