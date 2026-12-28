@@ -184,11 +184,12 @@ function ToTerminalDialog({
     const { context, reason } = check.data;
     const result = await acpDisable(sessionId, plan.conversation, { context, reason });
     if (result.ok) return onSwitched();
-    if (!mountedRef.current) {
-      return reportError(`Couldn't switch ${sessionTitle} to terminal: ${result.message ?? "please try again."}`);
-    }
+    const report = () =>
+      reportError(`Couldn't switch ${sessionTitle} to terminal: ${result.message ?? "please try again."}`);
+    if (!mountedRef.current) return report();
     if (result.code === "plan_changed") {
       const fresh = await acpTerminalCheck(sessionId);
+      if (!mountedRef.current) return report();
       setSwitching(false);
       if (fresh.ok) {
         setError(result.message ?? "What this switch does changed since you checked; review it and confirm again");

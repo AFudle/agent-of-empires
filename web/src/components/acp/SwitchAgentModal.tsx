@@ -77,10 +77,13 @@ export function SwitchAgentModal({
   // No dismissal mid-switch, except of a modal reopened after the build closed it.
   const locked = handoff === "switching";
   useCloseOnBuild(open && locked, useContext(SandboxImageBuildingContext), closeForBuild);
-  // A failure after the build closed this modal has nowhere else to show.
+  // A failure after this modal closed or unmounted has nowhere else to show.
   const openRef = useRef(open);
   useLayoutEffect(() => {
     openRef.current = open;
+    return () => {
+      openRef.current = false;
+    };
   }, [open]);
 
   // Reset during render; the key also tracks closed so a same-agent reopen resets again.

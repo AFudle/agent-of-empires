@@ -243,6 +243,18 @@ describe("SwitchAgentModal (rate_limit)", () => {
     );
   });
 
+  it("names the Session in a failure after the user left it with the dialog open", async () => {
+    const held = Promise.withResolvers<null>();
+    mockSwitch.mockReturnValue(held.promise);
+    const view = mount({ trigger: "manual", sessionTitle: "Left behind" });
+    fireEvent.click(await view.findByRole("button", { name: "Switch to Codex" }));
+    view.unmount();
+    await act(async () => held.resolve(null));
+    expect(reportError).toHaveBeenCalledWith(
+      "Couldn't switch Left behind to Codex. Its Agent may have stopped. Open the Session to start it, or try the switch again.",
+    );
+  });
+
   it("stays open when another instance mounts during the image build", async () => {
     const held = Promise.withResolvers<null>();
     mockSwitch.mockReturnValue(held.promise);
