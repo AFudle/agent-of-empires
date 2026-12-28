@@ -153,10 +153,15 @@ impl RuntimeExecutionSnapshot {
     }
 
     pub(crate) fn container_runs(&self, id: &str) -> anyhow::Result<bool> {
-        Ok(self.container_exists(id)?
-            && self
+        let mut at = self.clone();
+        // The folder this was captured in can be gone, and then no command starts there.
+        if !at.cwd.is_dir() {
+            at.cwd = "/".into();
+        }
+        Ok(at.container_exists(id)?
+            && at
                 .runtime()
-                .is_container_running_with_command(id, &mut self.command(&[]))?)
+                .is_container_running_with_command(id, &mut at.command(&[]))?)
     }
 
     pub(crate) fn container_exists(&self, id: &str) -> anyhow::Result<bool> {

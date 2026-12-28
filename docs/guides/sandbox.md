@@ -226,14 +226,15 @@ instead of being copied. Claude's plugin `.in_use` markers, which only track
 host processes, are skipped too. The agent's config directory can be a symlink, for example into a
 dotfiles folder. AoE refuses to start the session when a symlink on the way to the store is in, or
 leads to, a folder that a sandboxed session mounts writable (its project, its repositories,
-`extra_volumes`, or its own store, artifacts and hook status). A session in the trash counts only
-while its container still runs, or while AoE cannot ask the container runtime about it. Stop that
-container and make sure that the runtime answers. If the symlink is itself in such a folder, move the
-session that mounts it to the trash or take it out of `extra_volumes`. If it only
-leads there, stop the agent's sandboxed sessions, make the symlink a real folder and move the files of
-the old folder into it, `sandbox-v2` included; symlinks to single files in it are fine. You can also
-move the files to a folder no sandboxed session mounts and point the symlink at it. AoE then prepares
-each store again on the next start and carries over the conversations it can, as described below. An
+`extra_volumes`, or a folder AoE keeps for it, such as its store). A session in the trash counts
+only while its container still runs, or while AoE cannot ask the container runtime about it. Stop
+that container in the runtime it was created with, and make sure that this runtime answers. If the
+symlink is itself in such a folder, move the session that mounts it to the trash or take it out of
+`extra_volumes`. If it only leads there, stop the agent's sandboxed sessions, make the symlink a
+real folder and move the files of the old folder into it, `sandbox-v2` included; symlinks to single
+files in it are fine. You can also move the files to a folder no sandboxed session mounts and point
+the symlink at it. AoE then prepares each store again on the next start and carries over the
+conversations it can, as described below. An
 empty folder starts every sandboxed session of that agent without its conversations. The container mounts the
 store at the agent's usual config path, so credentials, hooks and conversation
 history belong to one session and `aoe` can resume the right conversation.

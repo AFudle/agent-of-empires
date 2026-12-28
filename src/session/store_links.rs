@@ -51,8 +51,8 @@ impl LinkedStore {
     pub fn fix(&self) -> String {
         if let Some(container) = &self.trashed_container {
             return format!(
-                "Make sure that the container {container} is stopped and that the container \
-                 runtime answers, then try again."
+                "Make sure that the container {container} is stopped in the runtime it was \
+                 created with and that this runtime answers, then try again."
             );
         }
         let (link, folder) = (self.link.display(), self.folder.display());

@@ -1293,17 +1293,22 @@ pub(crate) fn trashed_container_runs(row: &Value) -> bool {
         let runs = serde_json::from_value::<crate::session::SandboxPin>(pin.clone())
             .map_err(anyhow::Error::from)
             .and_then(|pin| pin.runtime.container_runs(&pin.container_id));
-        if runs.unwrap_or(true) {
-            return true;
+        match runs {
+            Ok(false) => {}
+            Ok(true) => return true,
+            Err(error) => {
+                tracing::warn!(target: "containers.runtime", session = row_id(row), %error, "cannot tell whether a trashed session's container runs");
+                return true;
+            }
         }
     }
     if crate::test_mode::on() {
         return TRASHED_CONTAINER_RUNS.with(std::cell::Cell::get);
     }
-    !matches!(
-        DockerContainer::from_session_id(row_id(row)).probe_running(),
-        Probe::NotRunning
-    )
+    let container = DockerContainer::from_session_id(row_id(row));
+    // Apple Container cannot inspect a container that is gone.
+    !matches!(container.exists(), Ok(false))
+        && !matches!(container.probe_running(), Probe::NotRunning)
 }
 
 fn row_id(row: &Value) -> &str {
@@ -1527,7 +1532,7 @@ fn recovery_exposure(
                     found.retirement_only.push((id.to_owned(), message));
                 }
                 Some(message) if is_trashed(row) => found.exposed.push(format!(
-                    "{message} (it is in the trash, but its container {} may still run; stop the container)",
+                    "{message} (it is in the trash, but its container {} may still run; stop it in the runtime it was created with)",
                     crate::containers::DockerContainer::generate_name(id)
                 )),
                 Some(message) => found.exposed.push(message),
@@ -3873,14 +3878,21 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn a_trashed_container_is_asked_for_on_the_runtime_it_was_created_on() {
-        for (answer, runs) in [("No such container: c1", false), ("cannot connect", true)] {
+        let gone = "No such container: c1";
+        for (answer, current, runs) in [
+            (gone, false, false),
+            (gone, true, true),
+            ("cannot connect", false, true),
+        ] {
+            TRASHED_CONTAINER_RUNS.with(|hook| hook.set(current));
             let runtime = tempfile::tempdir().unwrap();
-            let (pin, calls) =
+            let (mut pin, _) =
                 crate::session::test_support::fake_sandbox_pin(runtime.path(), "c1", 1, answer);
+            pin.runtime.cwd = runtime.path().join("deleted");
             let row = serde_json::json!({ "id": "2222222222222222", "sandbox_pin": pin });
-            assert_eq!(trashed_container_runs(&row), runs, "{answer}");
-            assert!(calls.exists());
+            assert_eq!(trashed_container_runs(&row), runs, "{answer} {current}");
         }
+        TRASHED_CONTAINER_RUNS.with(|hook| hook.set(false));
     }
 
     /// A live sandbox whose mounts cannot be proven still holds any transaction
