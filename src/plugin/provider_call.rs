@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::daemon::ApiErrorCode;
 use crate::plugin::native_data;
-use crate::plugin::worker_call::{WorkerCall, START_WAIT};
+use crate::plugin::worker_call::{WorkerCall, LAUNCH_WAIT, START_WAIT};
 use crate::plugin::worker_requests::{WorkerRef, WorkerRequestError};
 
 #[derive(Debug)]
@@ -89,7 +89,10 @@ pub async fn call(
         return Err(ProviderCallError::RequestTooLarge);
     }
     let method = format!("{PROVIDER_CALL_METHOD_PREFIX}{name}");
-    let timeout = Duration::from_millis(decl.timeout_ms);
+    let mut timeout = Duration::from_millis(decl.timeout_ms);
+    if name == native_data::LIST_MCP {
+        timeout = timeout.min(LAUNCH_WAIT);
+    }
     // Session starts and lists wait for these.
     let native = [native_data::LIST_MCP, native_data::LIST_SESSIONS].contains(&name);
     let start_wait = if native { START_WAIT } else { timeout };
@@ -249,14 +252,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_native_list_does_not_wait_its_whole_timeout_for_a_missing_worker() {
-        for (name, start_wait) in [
-            ("status", Duration::from_millis(1234)),
-            (native_data::LIST_MCP, START_WAIT),
+    async fn a_native_mcp_list_cannot_hold_a_launch_for_its_declared_timeout() {
+        let declared = Duration::from_millis(1234);
+        for (name, start_wait, timeout) in [
+            ("status", declared, declared),
+            (native_data::LIST_MCP, START_WAIT, LAUNCH_WAIT),
         ] {
             let fake = Fake::replying(Ok(json!({})));
             run(&fake, true, name, json!({})).await.unwrap();
             assert_eq!(*fake.start_wait.lock().unwrap(), Some(start_wait), "{name}");
+            assert_eq!(fake.calls.lock().unwrap()[0].4, timeout, "{name}");
         }
     }
 
