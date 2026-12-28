@@ -120,7 +120,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
   const [data, setData] = useState<SkillsResponse | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   // `location` is where the content was read, which a later list reload can move on from.
-  const [detail, setDetail] = useState<(SkillDetail & { location?: string }) | null>(null);
+  const [detail, setDetail] = useState<SkillDetail | null>(null);
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [hideManagedExternal, setHideManagedExternal] = useState(true);
@@ -180,7 +180,7 @@ export function SkillsManager({ readOnly = false }: { readOnly?: boolean } = {})
     const read = async () => {
       const next = await fetchSkill(selectedSource, selectedDirectory);
       if (!cancelled) {
-        setDetail(next && { ...next, location: selectedLocation });
+        setDetail(next);
         setDraft(next?.content ?? "");
         if (!next) setNotice("Could not read the selected skill.");
       }

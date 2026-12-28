@@ -4502,6 +4502,8 @@ export interface SkillDetail {
   description: string;
   provenance: SkillProvenance;
   content: string;
+  /** The physical folder an external skill was read from. */
+  location?: string;
 }
 
 export interface SkillRoot {

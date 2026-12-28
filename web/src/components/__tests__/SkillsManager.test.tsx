@@ -67,6 +67,7 @@ function detail(skill: SkillSummary): SkillDetail {
     description: skill.description,
     provenance: skill.provenance,
     content: `---\nname: ${skill.directory}\ndescription: ${skill.description}\n---\n\nbody\n`,
+    location: skill.writable ? undefined : "/read/skills",
   };
 }
 
@@ -112,7 +113,7 @@ describe("SkillsManager", () => {
     expect(await screen.findByText(/External skills are read-only/)).toBeTruthy();
     await screen.findByDisplayValue(/name: review/);
     fireEvent.click(screen.getByText("Adopt into AoE"));
-    await waitFor(() => expect(adoptSkill).toHaveBeenCalledWith("claude-user", "review", "/seen/skills"));
+    await waitFor(() => expect(adoptSkill).toHaveBeenCalledWith("claude-user", "review", "/read/skills"));
     expect(await screen.findByText("Skill adopted into AoE's managed store.")).toBeTruthy();
 
     // The adopted copy is now managed; the original external listing is
