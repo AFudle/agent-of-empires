@@ -22,11 +22,31 @@ use crate::tui::components::text::wrapped_line_count_with;
 use crate::tui::styles::Theme;
 use crate::tui::worker::Worker;
 
-/// Roots to resolve on the worker thread, since a store can be on a slow mount.
-struct RootsRequest {
-    profile: String,
+/// Work for the worker thread, since a store can be on a slow mount.
+enum Request {
+    Roots {
+        profile: String,
+        app_dir: PathBuf,
+        share: bool,
+    },
+    Open(HostSkill),
+    Adopt(HostSkill),
+}
+
+/// A listed host skill, with the roots it was listed from.
+struct HostSkill {
+    roots: Vec<SkillRoot>,
     app_dir: PathBuf,
-    share: bool,
+    root: String,
+    directory: String,
+}
+
+enum Reply {
+    Roots(ResolvedRoots),
+    /// The root and directory asked for, and the skill's content.
+    Opened((String, String), Result<String, SkillError>),
+    /// The directory adopted, and its managed name.
+    Adopted(String, Result<String, SkillError>),
 }
 
 struct ResolvedRoots {
@@ -43,19 +63,52 @@ fn host_rows(roots: &[SkillRoot], app_dir: &std::path::Path) -> Vec<DiscoveredSk
     rows
 }
 
-fn resolve_roots(request: RootsRequest) -> ResolvedRoots {
-    let roots = skills_model::host_skill_roots(&request.profile).unwrap_or_default();
-    let outcomes = request.share.then(|| {
-        skills_model::sync_all_roots(
-            &roots,
-            &request.app_dir,
-            &skills_model::SyncOptions::default(),
-        )
-    });
-    ResolvedRoots {
-        host_rows: host_rows(&roots, &request.app_dir),
-        roots,
-        outcomes,
+fn work(request: Request) -> Reply {
+    match request {
+        Request::Roots {
+            profile,
+            app_dir,
+            share,
+        } => {
+            let roots = skills_model::host_skill_roots(&profile).unwrap_or_default();
+            let outcomes = share.then(|| {
+                skills_model::sync_all_roots(
+                    &roots,
+                    &app_dir,
+                    &skills_model::SyncOptions::default(),
+                )
+            });
+            Reply::Roots(ResolvedRoots {
+                host_rows: host_rows(&roots, &app_dir),
+                roots,
+                outcomes,
+            })
+        }
+        Request::Open(skill) => {
+            let provenance = SkillProvenance::External {
+                root: skill.root.clone(),
+            };
+            let read = skills_model::read_skill(
+                &skill.roots,
+                &skill.app_dir,
+                &provenance,
+                &skill.directory,
+            );
+            Reply::Opened((skill.root, skill.directory), read.map(|read| read.content))
+        }
+        Request::Adopt(skill) => {
+            let listed = skills_model::skill_root(&skill.roots, &skill.root);
+            let reviewed = listed.map(|root| root.location.clone());
+            let adopted = skills_model::adopt_skill(
+                &skill.roots,
+                &skill.app_dir,
+                &SkillProvenance::External { root: skill.root },
+                &skill.directory,
+                None,
+                reviewed.as_deref(),
+            );
+            Reply::Adopted(skill.directory, adopted)
+        }
     }
 }
 
@@ -91,10 +144,13 @@ pub struct SkillsManagerDialog {
     /// The roots the host rows were read from, replaced only together with them.
     roots: Vec<SkillRoot>,
     app_dir: PathBuf,
-    worker: Worker<RootsRequest, ResolvedRoots>,
+    worker: Worker<Request, Reply>,
     /// Until the first roots arrive.
     loading: bool,
     syncing: bool,
+    /// The host skill whose content to show when it arrives; any key press drops it.
+    opening: Option<(String, String)>,
+    adopting: bool,
     mouse: RefCell<ListMouse>,
     view_scroll_max: Cell<u16>,
 }
@@ -157,9 +213,11 @@ impl SkillsManagerDialog {
             profile: profile.to_string(),
             roots: Vec::new(),
             app_dir,
-            worker: Worker::spawn("aoe-skills-roots", resolve_roots),
+            worker: Worker::spawn("aoe-skills-roots", work),
             loading: true,
             syncing: false,
+            opening: None,
+            adopting: false,
             mouse: RefCell::default(),
             view_scroll_max: Cell::default(),
         };
@@ -168,15 +226,42 @@ impl SkillsManagerDialog {
         dialog
     }
 
-    /// Show newly resolved roots and their skills; true when the caller must redraw.
+    /// Show what the worker finished; true when the caller must redraw.
     /// Waits for an open popup, whose content came from the current roots.
     pub fn tick(&mut self) -> bool {
         if self.popup.is_some() {
             return false;
         }
-        let Ok(resolved) = self.worker.try_recv() else {
+        let Ok(reply) = self.worker.try_recv() else {
             return false;
         };
+        match reply {
+            Reply::Roots(resolved) => self.show_roots(resolved),
+            Reply::Opened(skill, content) => {
+                if self.opening.as_ref() != Some(&skill) {
+                    return false;
+                }
+                self.opening = None;
+                self.info = None;
+                self.show_content(content);
+            }
+            Reply::Adopted(directory, adopted) => {
+                self.adopting = false;
+                match adopted {
+                    Ok(dest) => self.reload_after(format!("Adopted {directory} as {dest}.")),
+                    Err(e @ SkillError::Moved(_)) => {
+                        let error = describe_skill_error(e);
+                        self.info = Some(format!("{error} Press r to refresh the list."));
+                    }
+                    Err(e) => self.info = Some(describe_skill_error(e)),
+                }
+            }
+        }
+        true
+    }
+
+    /// Show newly resolved roots and their skills.
+    fn show_roots(&mut self, resolved: ResolvedRoots) {
         let selected = self.rows.get(self.selected).cloned();
         self.roots = resolved.roots;
         self.show(resolved.host_rows);
@@ -202,11 +287,10 @@ impl SkillsManagerDialog {
             self.info = None;
         }
         self.loading = false;
-        true
     }
 
     fn request_roots(&self, share: bool) {
-        self.worker.request(RootsRequest {
+        self.worker.request(Request::Roots {
             profile: self.profile.clone(),
             app_dir: self.app_dir.clone(),
             share,
@@ -251,6 +335,7 @@ impl SkillsManagerDialog {
 
     pub fn handle_key(&mut self, key: KeyEvent) -> DialogResult<()> {
         self.info = None;
+        self.opening = None;
         if self.popup.is_some() {
             return self.handle_popup_key(key);
         }
@@ -455,17 +540,33 @@ impl SkillsManagerDialog {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
-        let provenance = row.provenance.clone();
-        let directory = row.directory.clone();
-        match skills_model::read_skill(&self.roots, &self.app_dir, &provenance, &directory) {
-            Ok(skill) => {
+        if let SkillProvenance::External { root } = &row.provenance {
+            self.info = Some(format!("Opening {}...", row.directory));
+            self.opening = Some((root.clone(), row.directory.clone()));
+            let skill = self.host_skill(root, &row.directory);
+            self.worker.request(Request::Open(skill));
+            return;
+        }
+        let read = skills_model::read_skill(&[], &self.app_dir, &row.provenance, &row.directory);
+        self.show_content(read.map(|skill| skill.content));
+    }
+
+    fn show_content(&mut self, content: Result<String, SkillError>) {
+        match content {
+            Ok(content) => {
                 self.view_scroll_max.set(0);
-                self.popup = Some(Popup::View {
-                    content: skill.content,
-                    scroll: 0,
-                });
+                self.popup = Some(Popup::View { content, scroll: 0 });
             }
             Err(e) => self.info = Some(describe_skill_error(e)),
+        }
+    }
+
+    fn host_skill(&self, root: &str, directory: &str) -> HostSkill {
+        HostSkill {
+            roots: self.roots.clone(),
+            app_dir: self.app_dir.clone(),
+            root: root.to_string(),
+            directory: directory.to_string(),
         }
     }
 
@@ -509,32 +610,18 @@ impl SkillsManagerDialog {
         let Some(row) = self.rows.get(self.selected) else {
             return;
         };
-        if row.provenance.is_writable() {
+        let SkillProvenance::External { root } = &row.provenance else {
             self.info = Some(format!("{} is already AoE-managed.", row.directory));
             return;
-        }
-        let provenance = row.provenance.clone();
-        let directory = row.directory.clone();
-        let listed = match &provenance {
-            SkillProvenance::External { root } => skills_model::skill_root(&self.roots, root),
-            SkillProvenance::AoeManaged => None,
         };
-        let reviewed = listed.map(|root| root.location.clone());
-        match skills_model::adopt_skill(
-            &self.roots,
-            &self.app_dir,
-            &provenance,
-            &directory,
-            None,
-            reviewed.as_deref(),
-        ) {
-            Ok(dest) => self.reload_after(format!("Adopted {directory} as {dest}.")),
-            Err(e @ SkillError::Moved(_)) => {
-                let error = describe_skill_error(e);
-                self.info = Some(format!("{error} Press r to refresh the list."));
-            }
-            Err(e) => self.info = Some(describe_skill_error(e)),
+        if self.adopting {
+            self.info = Some("Already adopting a skill.".to_string());
+            return;
         }
+        self.info = Some(format!("Adopting {}...", row.directory));
+        let skill = self.host_skill(root, &row.directory);
+        self.worker.request(Request::Adopt(skill));
+        self.adopting = true;
     }
 
     /// Open the delete confirmation for the selected row. Only an AoE-managed
@@ -873,11 +960,22 @@ mod tests {
             profile: String::new(),
             roots: skills_model::skill_roots(&tmp.join("home"), |_| None, |_| None),
             app_dir: tmp.join("app"),
-            worker: Worker::spawn("aoe-skills-roots-test", resolve_roots),
+            worker: Worker::spawn("aoe-skills-roots-test", work),
             loading: false,
             syncing: false,
+            opening: None,
+            adopting: false,
             mouse: RefCell::default(),
             view_scroll_max: Cell::default(),
+        }
+    }
+
+    /// Wait for the worker's reply and show it.
+    fn settle(dialog: &mut SkillsManagerDialog) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !dialog.tick() {
+            assert!(std::time::Instant::now() < deadline, "no reply");
+            std::thread::yield_now();
         }
     }
 
@@ -908,6 +1006,10 @@ mod tests {
             .unwrap_or_else(|| panic!("row {directory:?} not discovered"));
 
         dialog.handle_key(key(code));
+        if dialog.adopting || dialog.opening.is_some() {
+            assert!(dialog.popup.is_none(), "read on the UI thread");
+            settle(&mut dialog);
+        }
         (dialog.info, dialog.popup.is_some())
     }
 
@@ -921,6 +1023,9 @@ mod tests {
             ('a', "host1", false, Some("Adopted")),
             ('a', "managed1", false, Some("already AoE-managed")),
         ];
+        for directory in ["managed1", "host1"] {
+            assert_eq!(press_on(directory, KeyCode::Enter), (None, true));
+        }
         for (key_char, directory, expect_popup, info_contains) in cases {
             let (info, popup_open) = press_on(directory, KeyCode::Char(key_char));
             assert_eq!(
@@ -980,28 +1085,24 @@ mod tests {
         };
         repoint(&moved.join(".claude"));
         dialog.handle_key(key(KeyCode::Char('a')));
+        settle(&mut dialog);
         assert!(!dialog.app_dir.join("skills").exists());
         repoint(&store);
 
         let roots = skills_model::skill_roots(&moved, |_| None, |_| None);
-        dialog.worker = Worker::seeded_for_test(
-            "aoe-skills-roots-test",
-            ResolvedRoots {
-                host_rows: host_rows(&roots, &dialog.app_dir),
-                roots,
-                outcomes: None,
-            },
-        );
-
-        dialog.handle_key(key(KeyCode::Char('s')));
         assert_eq!(dialog.rows[0].name, "host1");
         dialog.handle_key(key(KeyCode::Char('a')));
+        settle(&mut dialog);
         let adopted = dialog.app_dir.join("skills/host1/SKILL.md");
         assert!(std::fs::read_to_string(adopted)
             .unwrap()
             .contains("name: host1"));
 
-        assert!(dialog.tick());
+        dialog.show_roots(ResolvedRoots {
+            host_rows: host_rows(&roots, &dialog.app_dir),
+            roots,
+            outcomes: None,
+        });
         assert!(dialog.rows.iter().any(|row| row.name == "other"));
     }
 }
