@@ -200,11 +200,17 @@ fn carried_conversation(
 ) -> Option<(String, bool)> {
     let registry = crate::acp::AgentRegistry::with_defaults();
     let identity = row.execution_identity_name(&registry, acp_agent);
-    let on_disk = row.claude_transcript_on_disk(&identity, sid?);
+    let sid = sid?;
+    // Look in the store recorded for the conversation this switch is about to adopt.
+    let mut adopting = row.clone();
+    adopting
+        .acp_session_id
+        .get_or_insert_with(|| sid.to_owned());
+    let on_disk = adopting.claude_transcript_on_disk(&identity, sid);
     let seed = resolve_structured_seed(
         crate::agents::acp_transcript_cli_resumable(&registry, &identity, acp_agent),
         row.acp_session_id.as_deref(),
-        sid,
+        Some(sid),
         row.import_pending == Some(true),
         on_disk != Some(false),
     );
@@ -5294,6 +5300,75 @@ mod tests {
             *launches.lock().unwrap(),
             [(Some(SWITCHED_SID.to_string()), true)]
         );
+    }
+
+    /// A plugin agent's first switch looks in the store recorded for its Terminal conversation,
+    /// not the one configured now, and only for that conversation.
+    #[test]
+    #[serial_test::serial]
+    fn a_switch_looks_for_the_conversation_in_its_recorded_store() {
+        let home = crate::session::test_support::isolate_app_dir();
+        let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
+        std::fs::create_dir_all(home.path().join("bin")).unwrap();
+        std::fs::write(home.path().join("bin/proxy"), "").unwrap();
+        let manifest = "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
+             api_version = 75\ncapabilities = [\"acp.agent.provide\"]\n\
+             [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n\
+             [agent_integrations.store]\nconfig_dir_env = \"ZETA_HOME\"\ndefault_dir = \".zeta\"\n\
+             transcript = \"sessions/{cwd}/{id}.jsonl\"\n\
+             [agent_integrations.acp]\nid = \"zeta\"\ndisplay_name = \"Zeta\"\n\
+             transcript_shared_with_cli = true\nfailure_policy = \"neutral_boot\"\n\
+             [agent_integrations.acp.proxy]\ncommand = \"bin/proxy\"\n\
+             protocol_version = 2\nprimitive_schema_version = 4\n";
+        let _registry = crate::plugin::install_test_registry(vec![crate::plugin::LoadedPlugin {
+            manifest: toml::from_str(manifest).unwrap(),
+            enabled: true,
+            trust: aoe_plugin_api::TrustLevel::Community,
+            validation: crate::plugin::registry::ValidationState::Community,
+            source: None,
+            dir: Some(home.path().to_path_buf()),
+            manifest_hash: String::new(),
+            granted: true,
+        }]);
+        let project = home.path().to_str().unwrap().to_string();
+        let recorded = home.path().join("recorded");
+        let dir =
+            recorded
+                .join("sessions")
+                .join(crate::session::capture::encode_claude_project_path(
+                    &project,
+                ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{SWITCHED_SID}.jsonl")), b"{}\n").unwrap();
+        let mut row = Instance::new("switch", &project);
+        row.tool = "zeta".into();
+        row.agent_session_id = Some(SWITCHED_SID.into());
+        row.agent_session_binding = Some(crate::session::ConversationBinding {
+            session_id: SWITCHED_SID.into(),
+            execution: Some(crate::session::ExecutionBinding {
+                agent: "zeta".into(),
+                stores: vec![recorded.clone()],
+                configuration: Vec::new(),
+                cwd: project.clone().into(),
+                cwd_filesystem: "host".into(),
+                filesystem: "host".into(),
+                exported_default_store: Some(true),
+            }),
+            provenance: crate::session::ConversationProvenance::Observed,
+            transcript_path: None,
+        });
+
+        assert_eq!(
+            carried_conversation(&row, "zeta", Some(SWITCHED_SID)),
+            Some((SWITCHED_SID.to_string(), true))
+        );
+        assert_eq!(carried_conversation(&row, "zeta", Some("other")), None);
+        assert_eq!(row.selected_claude_store_pin(), None, "not yet adopted");
+        row.acp_session_id = Some(SWITCHED_SID.into());
+        let pin = row
+            .selected_claude_store_pin()
+            .expect("the committed row keeps the store");
+        assert_eq!(pin.store, recorded);
     }
 
     /// A sandbox whose store the host can't resolve yet says nothing about the transcript.
