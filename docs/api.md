@@ -455,6 +455,13 @@ optional `location` is the source root's `location` you reviewed.
 { "destination": "team-review", "location": "/home/me/.claude/skills" }
 ```
 
+Answers `201` with the managed name and the source root's `location` it copied
+from, whether or not you sent one:
+
+```json
+{ "ok": true, "directory": "team-review", "location": "/home/me/.claude/skills" }
+```
+
 ### POST /api/skills/sync
 
 Copies managed skills into the agents' own skills directories, so a skill

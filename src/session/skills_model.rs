@@ -869,6 +869,7 @@ pub fn delete_skill(app_dir: &Path, directory: &str) -> Result<(), SkillError> {
 
 /// Copy a host-discovered skill into the managed store, leaving the original untouched. Refused
 /// when the source root is not at `reviewed`, its location when the user looked at the skill.
+/// Returns the managed name and the location of the root it was copied from.
 pub fn adopt_skill(
     roots: &[SkillRoot],
     app_dir: &Path,
@@ -876,7 +877,7 @@ pub fn adopt_skill(
     directory: &str,
     dest: Option<&str>,
     reviewed: Option<&str>,
-) -> Result<String, SkillError> {
+) -> Result<(String, String), SkillError> {
     validate_dir_name(directory)?;
     let root = match source {
         SkillProvenance::External { root } => root,
@@ -896,12 +897,13 @@ pub fn adopt_skill(
     let final_path = managed.join(dest_name);
     let (directory, reviewed) = (directory.to_string(), reviewed.map(str::to_string));
     let (taken, collision) = (final_path.clone(), dest_name.to_string());
-    let staging = root.read(move |root| {
+    let (staging, location) = root.read(move |root| {
         let reviewed = reviewed
             .map(|reviewed| open_reviewed(root, &reviewed))
             .transpose()?;
         let current = open_store(&root.dir, &directory)?;
-        let src_dir = skill_in(&reviewed.unwrap_or(current), &directory)?;
+        let store = reviewed.unwrap_or(current);
+        let src_dir = skill_in(&store, &directory)?;
         validate_skill_md_at(&src_dir, &directory)?;
         if taken.exists() {
             return Err(SkillError::Collision(collision));
@@ -912,7 +914,7 @@ pub fn adopt_skill(
             .map_err(anyhow::Error::from)
             .and_then(|staging| copy_tree_no_symlinks(&src_dir, &AnchoredDir::open(&staging)?))
             .map_err(SkillError::Io)?;
-        Ok(staging)
+        Ok((staging, store.path().to_string_lossy().into_owned()))
     })?;
     // Adopting a copy AoE propagated produces an ordinary managed skill, not one carrying a
     // deployment marker.
@@ -921,7 +923,7 @@ pub fn adopt_skill(
         _ => Err(e),
     })?;
     rename_staging(&staging.0, &final_path, dest_name)?;
-    Ok(dest_name.to_string())
+    Ok((dest_name.to_string(), location))
 }
 
 /// Marker AoE writes inside every propagated copy, naming the root and skill it was deployed as and
@@ -2195,7 +2197,7 @@ mod tests {
         let src = home.join(".claude/skills/review/SKILL.md");
         let before = std::fs::read_to_string(&src).unwrap();
 
-        let dest = adopt_skill(
+        let (dest, location) = adopt_skill(
             &roots_in(&home),
             &app,
             &SkillProvenance::External {
@@ -2207,6 +2209,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dest, "review");
+        let copied_from = home.join(".claude/skills").canonicalize().unwrap();
+        assert_eq!(Path::new(&location), copied_from);
         assert!(app.join("skills/review/SKILL.md").is_file());
         assert_eq!(std::fs::read_to_string(&src).unwrap(), before);
 

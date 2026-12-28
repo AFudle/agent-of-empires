@@ -52,8 +52,8 @@ enum Reply {
     Roots(ResolvedRoots),
     /// The root and directory asked for, and the skill's content.
     Opened((String, String), Result<String, SkillError>),
-    /// The directory adopted, and its managed name.
-    Adopted(String, Result<String, SkillError>),
+    /// The directory adopted, and its managed name and the folder it was copied from.
+    Adopted(String, Result<(String, String), SkillError>),
 }
 
 struct ResolvedRoots {
@@ -264,7 +264,9 @@ impl SkillsManagerDialog {
             Reply::Adopted(directory, adopted) => {
                 self.adopting = false;
                 match adopted {
-                    Ok(dest) => self.reload_after(format!("Adopted {directory} as {dest}.")),
+                    Ok((dest, location)) => {
+                        self.reload_after(format!("Adopted {directory} from {location} as {dest}."))
+                    }
                     Err(e @ SkillError::Moved(_)) => {
                         let error = describe_skill_error(e);
                         self.info = Some(format!("{error} Press r to refresh the list."));
@@ -1054,7 +1056,7 @@ mod tests {
             ('e', "host1", false, Some("adopt it into AoE first")),
             ('x', "managed1", true, None),
             ('x', "host1", false, Some("does not manage")),
-            ('a', "host1", false, Some("Adopted")),
+            ('a', "host1", false, Some("/.claude/skills as host1")),
             ('a', "managed1", false, Some("already AoE-managed")),
         ];
         for directory in ["managed1", "host1"] {

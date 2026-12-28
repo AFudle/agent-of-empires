@@ -104,7 +104,7 @@ beforeEach(() => {
   createSkill.mockResolvedValue({ ok: true, directory: "new-skill" });
   updateSkill.mockResolvedValue({ ok: true });
   deleteSkill.mockResolvedValue({ ok: true });
-  adoptSkill.mockResolvedValue({ ok: true, directory: "review" });
+  adoptSkill.mockResolvedValue({ ok: true, directory: "review", location: "/read/skills" });
   syncSkills.mockResolvedValue({ ok: true, outcomes: [] });
 });
 
@@ -121,7 +121,7 @@ describe("SkillsManager", () => {
     await screen.findByDisplayValue(/name: review/);
     fireEvent.click(screen.getByText("Adopt into AoE"));
     await waitFor(() => expect(adoptSkill).toHaveBeenCalledWith("claude-user", "review", "/read/skills"));
-    expect(await screen.findByText("Skill adopted into AoE's managed store.")).toBeTruthy();
+    expect(await screen.findByText("Skill adopted from /read/skills into AoE's managed store.")).toBeTruthy();
 
     // The adopted copy is now managed; the original external listing is
     // hidden by the "hide already managed" default.

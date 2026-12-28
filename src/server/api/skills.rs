@@ -260,11 +260,11 @@ pub async fn adopt_skill(
     })
     .await;
     match result {
-        Ok(Ok(directory)) => {
+        Ok(Ok((directory, location))) => {
             tracing::info!(target: "session.skills", %directory, source = ?adopted, "skill adopted");
             (
                 StatusCode::CREATED,
-                Json(json!({ "ok": true, "directory": directory })),
+                Json(json!({ "ok": true, "directory": directory, "location": location })),
             )
                 .into_response()
         }

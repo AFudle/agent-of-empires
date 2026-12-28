@@ -380,8 +380,9 @@ async fn adopt(named: Option<&str>, args: SkillAdoptArgs) -> Result<()> {
         .await?;
     let destination = reply["directory"].as_str().unwrap_or(&args.directory);
     println!(
-        "Adopted {} as managed skill {}.",
-        args.directory, destination
+        "Adopted {} from {} as managed skill {destination}.",
+        args.directory,
+        reply["location"].as_str().unwrap_or(&args.source)
     );
     Ok(())
 }

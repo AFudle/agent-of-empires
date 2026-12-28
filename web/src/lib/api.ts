@@ -4569,6 +4569,8 @@ export interface SkillsResponse {
 export interface SkillMutationResult {
   ok: boolean;
   directory?: string;
+  /** After an adopt, the folder the skill was copied from. */
+  location?: string;
   error?: string;
   status?: number;
 }
