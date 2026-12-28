@@ -840,7 +840,7 @@ mod tests {
     fn plugin_dir(root: &std::path::Path, name: &str) -> std::path::PathBuf {
         let dir = root.join(name);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        std::fs::write(dir.join("bin/proxy"), "").unwrap();
+        crate::session::test_support::write_stub_adapter(&dir.join("bin"), "proxy");
         dir
     }
 
@@ -866,7 +866,7 @@ mod tests {
         std::fs::write(dir.join("adapter/package-lock.json"), "{}").unwrap();
         let approved = inputs_digest(&read_inputs(&dir, "adapter").unwrap());
         std::fs::write(dir.join("adapter/package-lock.json"), "{\"changed\":1}").unwrap();
-        std::fs::write(dir.join("bin/proxy-v2"), "").unwrap();
+        crate::session::test_support::write_stub_adapter(&dir.join("bin"), "proxy-v2");
         let row = |grant: Option<&str>, change: Change| {
             let mut loaded = acp_plugin("acme.zeta", "zzzeta", "zeta-acp", &[], &dir);
             loaded.manifest.agent_integrations[0]
@@ -1139,7 +1139,7 @@ mod tests {
             (false, &["codex"]),
         ] {
             let approved = aliases != ["codex"];
-            std::fs::write(dir.join("bin/proxy"), "").unwrap();
+            crate::session::test_support::write_stub_adapter(&dir.join("bin"), "proxy");
             // The loader rejects a manifest that forwards a reserved variable.
             let manifest = acp_manifest("aoe.claude", "claude", "claude", aliases)
                 .replace(", \"LD_PRELOAD\"", "");

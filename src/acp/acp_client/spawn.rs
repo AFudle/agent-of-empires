@@ -1170,7 +1170,7 @@ mod tests {
         std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
         let plugin = dir.path().join("plugin");
         std::fs::create_dir_all(plugin.join("bin")).unwrap();
-        std::fs::write(plugin.join("bin/proxy"), "").unwrap();
+        crate::session::test_support::write_stub_adapter(&plugin.join("bin"), "proxy");
         let cwd = dir.path().join("cwd");
         std::fs::create_dir_all(&cwd).unwrap();
         let _path = crate::session::test_support::path_prepended(&bin);

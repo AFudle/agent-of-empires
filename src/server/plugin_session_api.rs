@@ -2038,7 +2038,7 @@ mod tests {
         let _tmp = crate::session::test_support::isolate_app_dir();
         let proxy = crate::plugin::plugins_dir().unwrap().join("acme.zeta/bin");
         std::fs::create_dir_all(&proxy).unwrap();
-        std::fs::write(proxy.join("proxy"), "").unwrap();
+        crate::session::test_support::write_stub_adapter(&proxy, "proxy");
         crate::session::test_support::install_agent_plugin(
             "acme.zeta",
             r#"id = "acme.zeta"

@@ -3137,7 +3137,7 @@ time.sleep(60)
     async fn a_featured_plugin_agent_spawns_in_its_declared_yolo_mode() {
         let (_home, temp) = isolate_home();
         std::fs::create_dir_all(temp.path().join("bin")).unwrap();
-        std::fs::write(temp.path().join("bin/proxy"), "").unwrap();
+        crate::session::test_support::write_stub_adapter(&temp.path().join("bin"), "proxy");
         let manifest = "id = \"aoe.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
              api_version = 74\ncapabilities = [\"acp.agent.provide\"]\n\
              [[agent_integrations]]\ntool = \"zeta\"\n\
@@ -6319,7 +6319,7 @@ time.sleep(60)
     fn install_omp_takeover() {
         let dir = crate::plugin::plugins_dir().unwrap().join("aoe.takeover");
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        std::fs::write(dir.join("bin/proxy"), "").unwrap();
+        crate::session::test_support::write_stub_adapter(&dir.join("bin"), "proxy");
         crate::session::test_support::install_agent_plugin(
             "aoe.takeover",
             "id = \"aoe.takeover\"\nname = \"Takeover\"\nversion = \"1.0.0\"\napi_version = 37\n\
