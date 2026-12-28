@@ -1251,20 +1251,21 @@ type ExposureProbe<'a> = dyn Fn(&str) -> Result<Vec<PathBuf>> + 'a;
 struct Exposure {
     /// Declared or live mounts that reach the namespace or cannot be resolved.
     exposed: Vec<String>,
-    /// Live sandboxes whose actual mounts cannot be proven, by id.
-    unproven: Vec<(String, String)>,
+    /// Live sandboxes whose actual mounts cannot be proven, and trashed ones that reach the
+    /// namespace, by id. These hold back moving an original, but not another fresh launch.
+    retirement_only: Vec<(String, String)>,
 }
 
 impl Exposure {
     /// The refusal a caller owes, naming every blocker. A transaction that
-    /// retires content into the namespace is held by any unproven sandbox; one
-    /// that only admits `fresh` is held by that sandbox's own mounts alone.
+    /// retires content into the namespace is held by any unproven or trashed sandbox; one
+    /// that only admits `fresh` counts those for `fresh` itself alone.
     fn refusal(&self, fresh: Option<&str>) -> Option<String> {
         let messages: Vec<_> = self
             .exposed
             .iter()
             .chain(
-                self.unproven
+                self.retirement_only
                     .iter()
                     .filter(|(id, _)| fresh.is_none_or(|fresh| fresh == id))
                     .map(|(_, message)| message),
@@ -1273,6 +1274,10 @@ impl Exposure {
             .collect();
         (!messages.is_empty()).then(|| messages.join("; "))
     }
+}
+
+fn is_trashed(row: &Value) -> bool {
+    row.get("trashed_at").is_some_and(|at| !at.is_null())
 }
 
 /// What the sandbox of every stored session can mount, with the quoted name of the session. A
@@ -1292,7 +1297,7 @@ pub(crate) fn sandbox_mounts(
                 row.pointer("/sandbox_info/enabled")
                     .and_then(Value::as_bool)
                     == Some(true)
-                    && row.get("trashed_at").is_none_or(Value::is_null)
+                    && !is_trashed(row)
             })
             .peekable();
         if sandboxed.peek().is_none() {
@@ -1367,7 +1372,7 @@ fn recovery_exposure(
                 // A mount that cannot be proved clear is not proved clear, but
                 // its declared mounts below are still checked.
                 Err(error) => {
-                    found.unproven.push((id.to_owned(), format!(
+                    found.retirement_only.push((id.to_owned(), format!(
                         "sandbox {id}: cannot prove its mounts stay clear of the isolation recovery namespace ({error}); stop it and retry"
                     )));
                     Vec::new()
@@ -1398,6 +1403,7 @@ fn recovery_exposure(
                         .map(|mount| PathBuf::from(mount.host_path)),
                 );
             }
+            let mut exposed = None;
             for source in sources {
                 let canonical = match canonical_expected_path(&source) {
                     Ok(canonical) => canonical,
@@ -1405,7 +1411,7 @@ fn recovery_exposure(
                     // privacy, and one unanswerable entry must not stop every
                     // other session from moving.
                     Err(error) => {
-                        found.exposed.push(format!(
+                        exposed = Some(format!(
                             "sandbox {id} declares the mount {} that cannot be resolved ({error}); remove it and retry",
                             source.display()
                         ));
@@ -1418,12 +1424,19 @@ fn recovery_exposure(
                         || target.starts_with(&canonical)
                         || canonical.starts_with(target)
                 }) {
-                    found.exposed.push(format!(
+                    exposed = Some(format!(
                         "sandbox {id} exposes the isolation recovery namespace through {}; remove that mount before migrating",
                         source.display()
                     ));
                     break;
                 }
+            }
+            match exposed {
+                Some(message) if is_trashed(row) => {
+                    found.retirement_only.push((id.to_owned(), message));
+                }
+                Some(message) => found.exposed.push(message),
+                None => {}
             }
         }
     }
@@ -3719,6 +3732,39 @@ mod tests {
             fs::read(retained[0].join("0/original/sessions/original.jsonl")).unwrap(),
             b"PRIVATE_ORIGINAL_CONTEXT"
         );
+    }
+
+    /// A trashed sandbox does not hold back another fresh launch, which moves nothing into the
+    /// recovery namespace. It still holds back moving an original there.
+    #[test]
+    #[serial_test::serial]
+    fn a_trashed_exposed_sandbox_holds_only_retirement() {
+        let temporary = tempfile::tempdir().unwrap();
+        let _environment = crate::session::test_support::isolate_app_dir_at(temporary.path());
+        let home = dirs::home_dir().unwrap();
+        let other = "2222222222222222";
+        let (app, registry, instance, roots) = stopped_original_beside(temporary.path(), &[other]);
+        let probe = |id: &str| {
+            Ok(if id == other {
+                vec![home.clone()]
+            } else {
+                Vec::new()
+            })
+        };
+        let targets = migration_targets(&app, &roots).unwrap();
+        for trashed in [false, true] {
+            let mut rows: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+            for row in rows.as_array_mut().unwrap() {
+                if trashed && row["id"] == other {
+                    row["trashed_at"] = serde_json::json!("2026-01-01T00:00:00Z");
+                }
+            }
+            fs::write(&registry, serde_json::to_vec(&rows).unwrap()).unwrap();
+            let found = recovery_exposure(&app, &targets, &probe).unwrap();
+            assert!(found.refusal(None).is_some(), "trashed={trashed}");
+            assert_eq!(found.refusal(Some(&instance.id)).is_none(), trashed);
+            assert!(found.refusal(Some(other)).is_some(), "trashed={trashed}");
+        }
     }
 
     /// A live sandbox whose mounts cannot be proven still holds any transaction

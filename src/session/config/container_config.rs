@@ -4473,19 +4473,14 @@ mod tests {
             let mut launch = crate::session::Instance::new("launch", project.to_str().unwrap());
             launch.tool = "claude".into();
             launch.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
-            if trashed {
-                // The migration's own check, which a build also runs, still counts it.
-                crate::session::ensure_safe_relaunch(&launch, &[]).expect(&case);
-                continue;
-            }
-
             let built = Build::new("claude").run(&project);
 
             if refused {
                 let error = built.err().expect(&case);
                 let linked = error.downcast_ref::<SandboxStoreLinked>().expect(&case);
                 let named = (!target.starts_with(&project)).then_some("\"other\"");
-                assert_eq!(linked.session.as_deref(), named, "{case}");
+                assert_eq!(linked.0.session.as_deref(), named, "{case}");
+                assert_eq!(linked.0.link_in_folder, other == "home/.claude", "{case}");
                 assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{case}");
                 // A restart is refused before it stops the agent or discards its container.
                 for refusal in [launch.test_launchable_strict(), launch.test_launchable()] {

@@ -10,21 +10,58 @@ use super::{Instance, MAX_SYMLINK_HOPS};
 use crate::containers::VolumeMount;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "{link} is a symlink, and {} can change {folder}, where the link is or points. Nothing was \
-     deleted. Make {link} a real folder that holds the files of {target} (symlinks to single \
-     files are fine), then try again. An empty folder would start this agent's sandboxed \
-     Sessions without their conversations.",
-    .session.as_ref().map_or("this Session".into(), |name| format!("the sandboxed Session {name}")),
-    link = .link.display(), folder = .folder.display(), target = .target.display()
-)]
-pub struct SandboxStoreLinked {
+#[error("{} {}", .0.problem(), .0.fix())]
+pub struct SandboxStoreLinked(pub LinkedStore);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedStore {
     pub link: PathBuf,
     /// Where `link` leads.
     pub target: PathBuf,
     pub folder: PathBuf,
+    /// Whether `link` is itself in `folder`, not only its target.
+    pub link_in_folder: bool,
     /// The session that can write to `folder`, quoted; `None` is the one being started.
     pub session: Option<String>,
+}
+
+impl LinkedStore {
+    pub fn problem(&self) -> String {
+        let session = match &self.session {
+            Some(name) => format!("the sandboxed Session {name}"),
+            None => "this Session".to_string(),
+        };
+        format!(
+            "{} is a symlink, and {session} can change {}, {}. Nothing was deleted.",
+            self.link.display(),
+            self.folder.display(),
+            if self.link_in_folder {
+                "the folder it is in"
+            } else {
+                "the folder it points into"
+            }
+        )
+    }
+
+    pub fn fix(&self) -> String {
+        let (link, folder) = (self.link.display(), self.folder.display());
+        // A real folder does not help where the sandbox can write around it.
+        if self.link_in_folder {
+            let session = match self.session {
+                Some(_) => "Move that Session to the trash",
+                None => "Start a Session on another folder",
+            };
+            return format!(
+                "{session}, or take {folder} out of extra_volumes if it is there, then try again."
+            );
+        }
+        format!(
+            "Stop this agent's sandboxed Sessions, make {link} a real folder and move the files \
+             of {} into it (symlinks to single files are fine), then try again. An empty folder \
+             would start the Sessions without their conversations.",
+            self.target.display()
+        )
+    }
 }
 
 /// Both paths are free of symlinks, except `path`'s last component.
@@ -134,19 +171,22 @@ pub(crate) fn ensure_safe_links(
         }
         let source = PathBuf::from(mount.host_path);
         let folder = resolve(PathBuf::from("/"), &source, &mut Vec::new()).unwrap_or(source);
-        if let Some(link) = links.iter().find(|link| {
-            is_within(&link.target, &folder)
-                || link
-                    .path
-                    .parent()
-                    .is_some_and(|dir| is_within(dir, &folder))
-        }) {
-            return Err(SandboxStoreLinked {
+        let holds = |link: &Link| {
+            link.path
+                .parent()
+                .is_some_and(|dir| is_within(dir, &folder))
+        };
+        if let Some(link) = links
+            .iter()
+            .find(|link| is_within(&link.target, &folder) || holds(link))
+        {
+            return Err(SandboxStoreLinked(LinkedStore {
                 link: link.path.clone(),
                 target: link.target.clone(),
+                link_in_folder: holds(link),
                 folder,
                 session,
-            }
+            })
             .into());
         }
     }

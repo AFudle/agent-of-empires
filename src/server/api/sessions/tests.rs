@@ -6232,12 +6232,13 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
             .unwrap_err()
     };
     let generic = ("create_failed", "Failed to create session".to_string());
-    let linked = crate::session::SandboxStoreLinked {
+    let linked = crate::session::SandboxStoreLinked(crate::session::LinkedStore {
         link: "/home/u/.claude".into(),
         target: "/home/u/dotfiles/claude".into(),
+        link_in_folder: false,
         session: None,
         folder: "/home/u/dotfiles".into(),
-    };
+    });
     let rows: Vec<(&str, anyhow::Error, (&str, String))> = vec![
         (
             "repo hook exit code",

@@ -712,7 +712,7 @@ export type StartupCause =
   | { kind: "sandbox_login_required"; command?: string; profile?: string }
   | { kind: "sandbox_login_unsupported" }
   | { kind: "sandbox_config_unreadable"; path: string; repair?: string }
-  | { kind: "sandbox_store_linked"; link: string; target: string; folder: string; session?: string }
+  | { kind: "sandbox_store_linked"; problem: string; fix: string }
   | { kind: "adapter_setup_failed"; adapter: string; repair?: string }
   | { kind: "agent_cli_missing"; agent: string }
   | { kind: "adapter_unavailable"; adapter: string; reason: AdapterUnavailableReason; repair?: string }

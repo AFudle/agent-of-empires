@@ -161,7 +161,7 @@ pub use storage::{
 pub use storage::{
     try_acquire_terminal_handoff_driver, with_storages_locked, TerminalHandoffDriver,
 };
-pub use store_links::{ensure_safe_relaunch, SandboxStoreLinked};
+pub use store_links::{ensure_safe_relaunch, LinkedStore, SandboxStoreLinked};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
