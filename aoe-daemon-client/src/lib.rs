@@ -245,8 +245,13 @@ fn daemon_status_message(status: StatusCode, code: Option<ApiErrorCode>, body: &
             .unwrap_or_else(|| "Sandbox login required; run `aoe sandbox login` on the Daemon host".into()),
         Some(ApiErrorCode::SandboxLoginUnsupported) => rejection_message(body)
             .unwrap_or_else(|| "Sandbox login is unsupported by this runtime; use host_seed or Docker/Podman".into()),
-        Some(ApiErrorCode::SandboxStoreLinked) => rejection_message(body)
-            .unwrap_or_else(|| "A symlink on the way to the sandbox's files leads through a folder a sandbox can write".into()),
+        // A refused create has already unpacked the body to its message.
+        Some(ApiErrorCode::SandboxStoreLinked) if !body.is_empty() => {
+            rejection_message(body).unwrap_or_else(|| body.into())
+        }
+        Some(ApiErrorCode::SandboxStoreLinked) => {
+            "A symlink on the way to the sandbox's files leads through a folder a sandbox can write".into()
+        }
         Some(ApiErrorCode::SandboxRequired) => rejection_message(body)
             .unwrap_or_else(|| "`sandbox.required` is on, so the session cannot run outside a sandbox".into()),
         Some(ApiErrorCode::SandboxConfigUnreadable) => rejection_message(body)

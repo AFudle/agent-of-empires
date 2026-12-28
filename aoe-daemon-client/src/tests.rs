@@ -166,6 +166,17 @@ fn creation_failure_discloses_only_the_public_contract_remotely() {
     assert!(public_creation_failure(default, false).contains("pass --tool <tool>"));
 }
 
+#[test]
+fn a_linked_store_refusal_keeps_its_reason_on_every_path() {
+    let json = r#"{"error":"sandbox_store_linked","message":"/u/.claude is a symlink"}"#;
+    // A create unpacks the body first; the other endpoints pass it on as sent.
+    for body in [public_creation_failure(json, true), json.to_owned()] {
+        let code = ApiErrorCode::SandboxStoreLinked;
+        let shown = daemon_status_message(code.status(), Some(code), &body);
+        assert_eq!(shown, "/u/.claude is a symlink");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn error_body_policy_exposes_hook_failures_only_to_local_owner() {
