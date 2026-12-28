@@ -43,9 +43,10 @@ pub struct SkillRoot {
     pub unanswered: bool,
     #[serde(skip)]
     pub dir: PathBuf,
-    /// The id propagation markers in `dir` name, which can outlive `id`.
+    /// The ids AoE's copies in `dir` can carry: those of every root that reaches it. New copies
+    /// get the first.
     #[serde(skip)]
-    marker: Cow<'static, str>,
+    markers: Vec<Cow<'static, str>>,
 }
 
 impl SkillRoot {
@@ -59,7 +60,7 @@ impl SkillRoot {
     ) -> Self {
         let id = id.into();
         Self {
-            marker: id.clone(),
+            markers: vec![id.clone()],
             id,
             label,
             relative_path: dir
@@ -288,13 +289,13 @@ pub fn skill_roots(
         )
     };
     let declared_roots = roots.len();
-    // One marker per directory: a store moved onto a fixed root shares its copies.
+    // A store moved onto a fixed root gives new copies that root's id, which stays there.
     for root in &mut roots {
         if let Some(fixed) = STATIC_ROOTS
             .iter()
             .find(|fixed| home.join(fixed.relative_path) == root.dir)
         {
-            root.marker = fixed.id.into();
+            root.markers = vec![fixed.id.into()];
         }
     }
     roots.extend(STATIC_ROOTS.iter().map(from_static));
@@ -329,15 +330,40 @@ pub fn skill_roots(
             }
         }
         None => roots.push(SkillRoot {
-            marker: OPENCODE_CLAUDE_MARKER.into(),
+            markers: vec![OPENCODE_CLAUDE_MARKER.into()],
             ..compat
         }),
+    }
+    // Roots that reach one directory share its copies.
+    let reached: Vec<_> = (roots.iter())
+        .map(|root| {
+            let place = if silent.contains(&root.dir) {
+                root.dir.clone()
+            } else {
+                reached_dir(&root.dir)
+            };
+            (place, root.markers[0].clone())
+        })
+        .collect();
+    for (root, (place, own)) in roots.iter_mut().zip(&reached) {
+        let sharing = (reached.iter()).filter(|(other, marker)| other == place && marker != own);
+        (root.markers).extend(sharing.map(|(_, marker)| marker.clone()));
     }
     for root in &mut roots {
         root.unanswered = silent.contains(&root.dir);
         root.location = real(&root.dir).to_string_lossy().into_owned();
     }
     roots
+}
+
+/// `dir` with the symlinks in the part of it that exists resolved.
+fn reached_dir(dir: &Path) -> PathBuf {
+    dir.ancestors()
+        .find_map(|above| {
+            let below = dir.strip_prefix(above).ok()?;
+            Some(std::fs::canonicalize(above).ok()?.join(below))
+        })
+        .unwrap_or_else(|| dir.to_path_buf())
 }
 
 /// The roots outside any session: `profile`'s config and host environment,
@@ -582,14 +608,14 @@ pub fn discover(roots: &[SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill> {
             &SkillProvenance::External {
                 root: root.id.to_string(),
             },
-            Some(&root.marker),
+            &root.markers,
             &mut out,
         );
     }
     collect_from_dir(
         &app_dir.join("skills"),
         &SkillProvenance::AoeManaged,
-        None,
+        &[],
         &mut out,
     );
     out.sort_by(|a, b| {
@@ -602,11 +628,11 @@ pub fn discover(roots: &[SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill> {
 }
 
 /// Enumerate immediate child dirs of `root` that hold a `SKILL.md`, parse each, and push the
-/// metadata. A copy carrying `marker`'s propagation marker is AoE's own and skipped.
+/// metadata. A copy carrying one of `markers` is AoE's own and skipped.
 fn collect_from_dir(
     root: &Path,
     provenance: &SkillProvenance,
-    marker: Option<&str>,
+    markers: &[Cow<'static, str>],
     out: &mut Vec<DiscoveredSkill>,
 ) {
     let entries = match std::fs::read_dir(root) {
@@ -626,9 +652,10 @@ fn collect_from_dir(
             Ok(ft) if ft.is_dir() => {}
             _ => continue,
         }
-        if marker.is_some_and(|id| {
-            AnchoredDir::open(&entry.path()).is_ok_and(|copy| marker_at(&copy, id, &name).is_some())
-        }) {
+        if !markers.is_empty()
+            && AnchoredDir::open(&entry.path())
+                .is_ok_and(|copy| marker_at(&copy, markers, &name).is_some())
+        {
             continue;
         }
         let skill_md = entry.path().join("SKILL.md");
@@ -1021,21 +1048,33 @@ fn entries_in(dir: &AnchoredDir) -> Result<Vec<(std::ffi::OsString, EntryKind)>,
     Ok(entries)
 }
 
-/// Read `copy`'s marker and confirm it binds to exactly this root and directory.
-fn marker_at(copy: &AnchoredDir, root_id: &str, directory: &str) -> Option<PropagationMarker> {
+/// Read `copy`'s marker and confirm it binds to one of `markers` and this directory.
+fn marker_at(
+    copy: &AnchoredDir,
+    markers: &[Cow<'static, str>],
+    directory: &str,
+) -> Option<PropagationMarker> {
     let limit = usize::try_from(MAX_SKILL_MD_BYTES).ok()?;
     let raw = copy
         .read_regular(Path::new(PROPAGATION_MARKER), limit)
         .ok()??;
     let marker: PropagationMarker = serde_json::from_slice(&raw).ok()?;
-    if marker.version != MARKER_VERSION || marker.root != root_id || marker.directory != directory {
+    if marker.version != MARKER_VERSION
+        || !markers.contains(&Cow::from(marker.root.clone()))
+        || marker.directory != directory
+    {
         return None;
     }
     Some(marker)
 }
 
-/// Classify `entry` of `target` as the copy of `directory` under `root_id`.
-fn ownership(target: &AnchoredDir, entry: &Path, root_id: &str, directory: &str) -> Ownership {
+/// Classify `entry` of `target` as the copy of `directory` under one of `markers`.
+fn ownership(
+    target: &AnchoredDir,
+    entry: &Path,
+    markers: &[Cow<'static, str>],
+    directory: &str,
+) -> Ownership {
     match entry_kind(target, entry) {
         Ok(Some(EntryKind::Dir)) => {}
         Ok(None) => return Ownership::Absent,
@@ -1044,7 +1083,7 @@ fn ownership(target: &AnchoredDir, entry: &Path, root_id: &str, directory: &str)
     let Ok(copy) = target.child(entry) else {
         return Ownership::Foreign;
     };
-    let Some(marker) = marker_at(&copy, root_id, directory) else {
+    let Some(marker) = marker_at(&copy, markers, directory) else {
         return Ownership::Foreign;
     };
     match package_digest(&copy) {
@@ -1055,14 +1094,15 @@ fn ownership(target: &AnchoredDir, entry: &Path, root_id: &str, directory: &str)
     }
 }
 
-/// Reconcile every AoE-managed skill into `target_dir`, attributing ownership to `root_id`.
+/// Reconcile every AoE-managed skill into `target_dir`. Copies under any of `markers` are
+/// AoE's own; new ones get the first.
 pub fn sync_skills_into(
     target_dir: &Path,
     app_dir: &Path,
-    root_id: &str,
+    markers: &[Cow<'static, str>],
     options: &SyncOptions,
 ) -> Vec<SyncOutcome> {
-    sync_into(target_dir, app_dir, root_id, options, || {
+    sync_into(target_dir, app_dir, markers, options, || {
         std::fs::create_dir_all(target_dir)?;
         open_located(target_dir)
     })
@@ -1079,7 +1119,7 @@ pub fn sync_skills_into_sandboxed(
     sync_into(
         target_dir,
         app_dir,
-        root_id,
+        &[root_id.to_string().into()],
         &SyncOptions::default(),
         || {
             let (base, below) = linkless_base(home, target_dir)?;
@@ -1141,7 +1181,7 @@ pub fn sandboxed_sync_skips(home: &Path, target: &Path, app_dir: &Path) -> Optio
 fn sync_into(
     target_dir: &Path,
     app_dir: &Path,
-    root_id: &str,
+    markers: &[Cow<'static, str>],
     options: &SyncOptions,
     open: impl FnOnce() -> Result<AnchoredDir>,
 ) -> Vec<SyncOutcome> {
@@ -1163,7 +1203,7 @@ fn sync_into(
                 target_dir.display()
             );
             let failed = |skill: &String| SyncOutcome {
-                root: root_id.to_string(),
+                root: markers[0].to_string(),
                 location: physical_location(target_dir),
                 directory: skill.clone(),
                 status: SyncStatus::Error,
@@ -1178,7 +1218,7 @@ fn sync_into(
         out.push(sync_one(
             &managed_root,
             &target,
-            root_id,
+            markers,
             skill,
             options.replace.contains(skill),
         ));
@@ -1186,7 +1226,7 @@ fn sync_into(
     // A scoped sync must not withdraw another skill's copies: the user asked
     // about one skill, so the rest of the root is none of its business.
     if !scoped {
-        out.extend(remove_orphans(&target, root_id, &managed));
+        out.extend(remove_orphans(&target, markers, &managed));
     }
     out.sort_by(|a, b| a.directory.cmp(&b.directory));
     out
@@ -1221,7 +1261,7 @@ fn list_managed(managed_root: &Path) -> Vec<String> {
     collect_from_dir(
         managed_root,
         &SkillProvenance::AoeManaged,
-        None,
+        &[],
         &mut discovered,
     );
     discovered.into_iter().map(|s| s.directory).collect()
@@ -1230,12 +1270,12 @@ fn list_managed(managed_root: &Path) -> Vec<String> {
 fn sync_one(
     managed_root: &Path,
     target: &AnchoredDir,
-    root_id: &str,
+    markers: &[Cow<'static, str>],
     directory: &str,
     replace: bool,
 ) -> SyncOutcome {
     let outcome = |status, message: Option<String>| SyncOutcome {
-        root: root_id.to_string(),
+        root: markers[0].to_string(),
         location: target.path().to_string_lossy().into_owned(),
         directory: directory.to_string(),
         status,
@@ -1250,11 +1290,11 @@ fn sync_one(
         Ok(d) => d,
         Err(e) => return outcome(SyncStatus::Error, Some(describe(e))),
     };
-    let owned = ownership(target, Path::new(directory), root_id, directory);
+    let owned = ownership(target, Path::new(directory), markers, directory);
     let installed = |status, message: Option<&str>| match install(
         &src,
         target,
-        root_id,
+        markers,
         directory,
         &src_digest,
         replace,
@@ -1287,7 +1327,7 @@ fn sync_one(
 fn install(
     src: &AnchoredDir,
     target: &AnchoredDir,
-    root_id: &str,
+    markers: &[Cow<'static, str>],
     directory: &str,
     digest: &str,
     replace: bool,
@@ -1302,7 +1342,7 @@ fn install(
         copy_tree_no_symlinks(src, &staged)?;
         let marker = PropagationMarker {
             version: MARKER_VERSION,
-            root: root_id.to_string(),
+            root: markers[0].to_string(),
             directory: directory.to_string(),
             digest: digest.to_string(),
         };
@@ -1335,7 +1375,7 @@ fn install(
         Some(backup)
             if !replace
                 && !matches!(
-                    ownership(target, backup, root_id, directory),
+                    ownership(target, backup, markers, directory),
                     Ownership::Clean { .. }
                 ) =>
         {
@@ -1378,7 +1418,11 @@ fn rename_in(dir: &AnchoredDir, from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Drop copies AoE deployed whose managed source is gone. A drifted copy is kept
 /// and reported: the user edited it, so deleting it would destroy their work.
-fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Vec<SyncOutcome> {
+fn remove_orphans(
+    target: &AnchoredDir,
+    markers: &[Cow<'static, str>],
+    managed: &[String],
+) -> Vec<SyncOutcome> {
     let mut out = Vec::new();
     let Ok(entries) = target.read_dir(Path::new(""), usize::MAX) else {
         return out;
@@ -1389,7 +1433,7 @@ fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Ve
             continue;
         }
         let outcome = |status, message: Option<String>| SyncOutcome {
-            root: root_id.to_string(),
+            root: markers[0].to_string(),
             location: target.path().to_string_lossy().into_owned(),
             directory: name.clone(),
             status,
@@ -1397,7 +1441,7 @@ fn remove_orphans(target: &AnchoredDir, root_id: &str, managed: &[String]) -> Ve
             replaceable: false,
             message,
         };
-        match ownership(target, Path::new(&entry), root_id, &name) {
+        match ownership(target, Path::new(&entry), markers, &name) {
             Ownership::Clean { .. } => match target.remove_staged_dir(Path::new(&entry)) {
                 Ok(()) => out.push(outcome(SyncStatus::Removed, None)),
                 Err(e) => out.push(outcome(SyncStatus::Error, Some(format!("{e:#}")))),
@@ -1482,7 +1526,7 @@ pub fn sync_roots(
         out.extend(match opened.remove(root.id.as_ref()) {
             Some(store) => as_root(
                 root,
-                sync_into(&root.dir, app_dir, &root.marker, options, || Ok(store)),
+                sync_into(&root.dir, app_dir, &root.markers, options, || Ok(store)),
             ),
             None => sync_into_root(root, app_dir, options),
         });
@@ -1508,11 +1552,11 @@ fn sync_into_root(root: &SkillRoot, app_dir: &Path, options: &SyncOptions) -> Ve
     }
     as_root(
         root,
-        sync_skills_into(&root.dir, app_dir, &root.marker, options),
+        sync_skills_into(&root.dir, app_dir, &root.markers, options),
     )
 }
 
-/// Markers carry the root's marker id; outcomes report its id.
+/// Outcomes name `root`, whichever marker its copies carry.
 fn as_root(root: &SkillRoot, mut outcomes: Vec<SyncOutcome>) -> Vec<SyncOutcome> {
     for outcome in &mut outcomes {
         outcome.root = root.id.to_string();
@@ -1898,6 +1942,33 @@ mod tests {
         assert_eq!(discover(&roots, &app).len(), 1, "copies are not listed");
     }
 
+    #[test]
+    fn roots_that_reach_one_directory_through_a_symlink_share_its_copies() {
+        for marked in [None, Some("claude-user"), Some("opencode-user")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (home, app) = (tmp.path().join("home"), tmp.path().join("app"));
+            let work = home.join("work");
+            std::fs::create_dir_all(home.join(".config")).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            std::os::unix::fs::symlink(&work, home.join(".config/opencode")).unwrap();
+            create_skill(&app, "mine", Some("d")).unwrap();
+            let options = SyncOptions::default();
+            if let Some(id) = marked {
+                sync_skills_into(&work.join("skills"), &app, &[id.into()], &options);
+            }
+
+            let declared = |tool: &str| (tool == "claude").then(|| work.clone());
+            let roots = skill_roots(&home, declared, |_| None);
+            let outcomes = sync_all_roots(&roots, &app, &options);
+            let own = [SyncStatus::Created, SyncStatus::Unchanged];
+            assert!(
+                outcomes.iter().all(|o| own.contains(&o.status)),
+                "{marked:?}: {outcomes:?}"
+            );
+            assert_eq!(discover(&roots, &app).len(), 1, "{marked:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_skills_dir_symlinked_to_claudes_default_is_one_readable_root() {
@@ -2067,12 +2138,22 @@ mod tests {
         create_skill(&app, "shared", Some("d")).unwrap();
         let target = home.join(".kimi-code/skills");
 
-        let first = sync_skills_into(&target, &app, "kimi-legacy", &SyncOptions::default());
+        let first = sync_skills_into(
+            &target,
+            &app,
+            &["kimi-legacy".into()],
+            &SyncOptions::default(),
+        );
         assert_eq!(status_of(&first, "shared"), SyncStatus::Created);
         assert!(target.join("shared/SKILL.md").is_file());
         assert!(target.join("shared").join(PROPAGATION_MARKER).is_file());
 
-        let second = sync_skills_into(&target, &app, "kimi-legacy", &SyncOptions::default());
+        let second = sync_skills_into(
+            &target,
+            &app,
+            &["kimi-legacy".into()],
+            &SyncOptions::default(),
+        );
         assert_eq!(status_of(&second, "shared"), SyncStatus::Unchanged);
 
         edit_skill(
@@ -2081,7 +2162,12 @@ mod tests {
             "---\nname: shared\ndescription: d2\n---\n\nnew body\n",
         )
         .unwrap();
-        let third = sync_skills_into(&target, &app, "kimi-legacy", &SyncOptions::default());
+        let third = sync_skills_into(
+            &target,
+            &app,
+            &["kimi-legacy".into()],
+            &SyncOptions::default(),
+        );
         assert_eq!(status_of(&third, "shared"), SyncStatus::Updated);
         assert!(std::fs::read_to_string(target.join("shared/SKILL.md"))
             .unwrap()
@@ -2097,7 +2183,12 @@ mod tests {
         create_skill(&app, "review", Some("d")).unwrap();
 
         write_skill(&target, "review", "review", "the user's own");
-        let out = sync_skills_into(&target, &app, "claude-user", &SyncOptions::default());
+        let out = sync_skills_into(
+            &target,
+            &app,
+            &["claude-user".into()],
+            &SyncOptions::default(),
+        );
         assert_eq!(status_of(&out, "review"), SyncStatus::Conflict);
         assert!(std::fs::read_to_string(target.join("review/SKILL.md"))
             .unwrap()
@@ -2110,7 +2201,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             status_of(
-                &sync_skills_into(&target, &app, "claude-user", &SyncOptions::default()),
+                &sync_skills_into(
+                    &target,
+                    &app,
+                    &["claude-user".into()],
+                    &SyncOptions::default()
+                ),
                 "review"
             ),
             SyncStatus::Conflict
@@ -2119,7 +2215,12 @@ mod tests {
         std::fs::write(target.join("review").join(PROPAGATION_MARKER), "not json").unwrap();
         assert_eq!(
             status_of(
-                &sync_skills_into(&target, &app, "claude-user", &SyncOptions::default()),
+                &sync_skills_into(
+                    &target,
+                    &app,
+                    &["claude-user".into()],
+                    &SyncOptions::default()
+                ),
                 "review"
             ),
             SyncStatus::Conflict
@@ -2127,7 +2228,12 @@ mod tests {
 
         // A copy aoe deployed but the user then edited survives upstream edits and deletion.
         create_skill(&app, "edited", Some("d")).unwrap();
-        sync_skills_into(&target, &app, "claude-user", &SyncOptions::default());
+        sync_skills_into(
+            &target,
+            &app,
+            &["claude-user".into()],
+            &SyncOptions::default(),
+        );
         std::fs::write(
             target.join("edited/SKILL.md"),
             "---\nname: edited\ndescription: d\n---\n\nmy edits\n",
@@ -2141,7 +2247,7 @@ mod tests {
         .unwrap();
         let sync_edited = || {
             let options = SyncOptions::default();
-            let outcomes = sync_skills_into(&target, &app, "claude-user", &options);
+            let outcomes = sync_skills_into(&target, &app, &["claude-user".into()], &options);
             let edited = outcomes.iter().find(|o| o.directory == "edited").unwrap();
             (edited.status, edited.replaceable)
         };
@@ -2183,7 +2289,12 @@ mod tests {
                 .contains("someone else's")
         };
 
-        let out = sync_skills_into(&target, &app, "claude-user", &SyncOptions::default());
+        let out = sync_skills_into(
+            &target,
+            &app,
+            &["claude-user".into()],
+            &SyncOptions::default(),
+        );
         assert_eq!(status_of(&out, "shared"), SyncStatus::Conflict);
         assert!(is_symlink() && untouched());
 
@@ -2191,7 +2302,7 @@ mod tests {
             replace: HashSet::from(["shared".to_string()]),
             ..Default::default()
         };
-        let out = sync_skills_into(&target, &app, "claude-user", &replace);
+        let out = sync_skills_into(&target, &app, &["claude-user".into()], &replace);
         assert_eq!(status_of(&out, "shared"), SyncStatus::Updated);
         assert!(!is_symlink() && untouched());
     }
@@ -2244,7 +2355,9 @@ mod tests {
         std::fs::create_dir(&listed).unwrap();
 
         let options = SyncOptions::default();
-        let outcomes = sync_into(&listed, &app, "claude-user", &options, || Ok(opened));
+        let outcomes = sync_into(&listed, &app, &["claude-user".into()], &options, || {
+            Ok(opened)
+        });
         assert_eq!(status_of(&outcomes, "review"), SyncStatus::Conflict);
         let kept = std::fs::read_to_string(moved.join("review/SKILL.md")).unwrap();
         assert!(kept.contains("the user's own"));
@@ -2281,12 +2394,17 @@ mod tests {
             ..Default::default()
         };
 
-        let out = sync_skills_into(&target, &app, "claude-user", &replace);
+        let out = sync_skills_into(&target, &app, &["claude-user".into()], &replace);
         assert_eq!(status_of(&out, "taken"), SyncStatus::Updated);
         assert!(target.join("taken").join(PROPAGATION_MARKER).is_file());
         assert_eq!(
             status_of(
-                &sync_skills_into(&target, &app, "claude-user", &SyncOptions::default()),
+                &sync_skills_into(
+                    &target,
+                    &app,
+                    &["claude-user".into()],
+                    &SyncOptions::default()
+                ),
                 "taken"
             ),
             SyncStatus::Unchanged
@@ -2349,11 +2467,21 @@ mod tests {
         create_skill(&app, "wanted", Some("d")).unwrap();
         create_skill(&app, "doomed", Some("d")).unwrap();
         write_skill(&target, "mine", "mine", "hand written");
-        sync_skills_into(&target, &app, "gemini-user", &SyncOptions::default());
+        sync_skills_into(
+            &target,
+            &app,
+            &["gemini-user".into()],
+            &SyncOptions::default(),
+        );
         assert!(target.join("doomed/SKILL.md").is_file());
         delete_skill(&app, "doomed").unwrap();
 
-        let out = sync_skills_into(&target, &app, "gemini-user", &SyncOptions::only("wanted"));
+        let out = sync_skills_into(
+            &target,
+            &app,
+            &["gemini-user".into()],
+            &SyncOptions::only("wanted"),
+        );
         assert_eq!(
             out.iter().map(|o| o.directory.as_str()).collect::<Vec<_>>(),
             vec!["wanted"],
@@ -2364,7 +2492,12 @@ mod tests {
             "another skill's orphan is not this skill's business"
         );
 
-        let out = sync_skills_into(&target, &app, "gemini-user", &SyncOptions::default());
+        let out = sync_skills_into(
+            &target,
+            &app,
+            &["gemini-user".into()],
+            &SyncOptions::default(),
+        );
         assert_eq!(status_of(&out, "doomed"), SyncStatus::Removed);
         assert!(!target.join("doomed").exists());
         assert!(target.join("mine/SKILL.md").is_file());
