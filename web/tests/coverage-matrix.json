@@ -5000,7 +5000,7 @@
         "web/src/components/acp/UsageLimitBanner.tsx",
         "web/src/components/acp/SessionConfigControls.tsx"
       ],
-      "notes": "The switch dialog lists agents for the Session (GET /api/acp/agents?session_id=). The dialog, the usage limit banner and the model default name the Session's own agent as its session row does."
+      "notes": "The switch dialog lists agents for the Session (GET /api/acp/agents?session_id=). The dialog and the usage limit banner name the Session's own agent as its session row does."
     },
     {
       "id": "acp.switch-agent-context-menu",
