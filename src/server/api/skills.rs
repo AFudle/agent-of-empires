@@ -478,6 +478,9 @@ mod tests {
         let app_dir = crate::session::get_app_dir().unwrap();
         skills_model::create_skill(&app_dir, "mine", None).unwrap();
         let home = dirs::home_dir().unwrap();
+        for dir in [".claude/skills", ".gemini/skills"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
         skills_model::hang_for_test(&home.join(".claude/skills"));
         let json = |response: Response| async {
             let body = axum::body::to_bytes(response.into_body(), 65536).await;
@@ -488,6 +491,7 @@ mod tests {
         assert_eq!(body["skills"][0]["directory"], "mine");
         for root in body["roots"].as_array().unwrap() {
             assert_eq!(root["unanswered"], root["id"] == "claude-user", "{root}");
+            assert_eq!(root["exists"], root["id"] == "gemini-user", "{root}");
         }
 
         let sync = Json(SyncSkillsBody::default());

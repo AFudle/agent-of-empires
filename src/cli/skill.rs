@@ -490,9 +490,10 @@ fn skill_command(named: Option<&str>) -> String {
     }
 }
 
-/// The ones of `ids` that are a root in `listed`, a `GET /api/skills` answer.
+/// The ones of `ids` whose folder exists in `listed`, a `GET /api/skills` answer.
 fn still_listed<'a>(ids: &[&'a str], listed: &Value) -> Vec<&'a str> {
     let known: Vec<_> = (listed["roots"].as_array().into_iter().flatten())
+        .filter(|root| root["exists"] == true)
         .filter_map(|root| root["id"].as_str())
         .collect();
     (ids.iter().copied())
@@ -587,9 +588,12 @@ mod tests {
 
     #[test]
     fn the_command_that_shows_a_conflict_again_names_only_roots_that_exist() {
-        let listed = serde_json::json!({ "roots": [{ "id": "claude-user" }] });
-        assert!(still_listed(&["opencode-claude"], &listed).is_empty());
-        let left = still_listed(&["opencode-claude", "claude-user"], &listed);
+        let listed = serde_json::json!({ "roots": [
+            { "id": "claude-user", "exists": true },
+            { "id": "gemini-user", "exists": false },
+        ] });
+        assert!(still_listed(&["opencode-claude", "gemini-user"], &listed).is_empty());
+        let left = still_listed(&["opencode-claude", "gemini-user", "claude-user"], &listed);
         let shown = conflict_command(Some("work"), &left, &["my skill".into()]);
         assert_eq!(
             shown,

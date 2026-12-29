@@ -41,6 +41,8 @@ pub struct SkillRoot {
     pub legacy: bool,
     /// The folder did not answer, as one on a hung mount never does, so nothing may touch it.
     pub unanswered: bool,
+    /// The folder is there. False when it did not answer.
+    pub exists: bool,
     #[serde(skip)]
     pub dir: PathBuf,
     /// The ids AoE's copies in `dir` can carry: those of every root that reaches it. New copies
@@ -73,6 +75,7 @@ impl SkillRoot {
             primary_agent,
             legacy: false,
             unanswered: false,
+            exists: false,
             dir,
         }
     }
@@ -365,6 +368,7 @@ pub fn skill_roots(
                 real: super::capture::canonicalize_or_raw(&asked),
                 reached: reached_dir(&asked),
                 symlink: asked.is_symlink(),
+                exists: asked.is_dir(),
             })?;
             Some((dir, place))
         })
@@ -405,7 +409,9 @@ pub fn skill_roots(
         (root.markers).extend(sharing.map(|(_, marker)| marker.clone()));
     }
     for root in &mut roots {
-        root.unanswered = !places.contains_key(&root.dir);
+        let place = places.get(&root.dir);
+        root.unanswered = place.is_none();
+        root.exists = place.is_some_and(|place| place.exists);
         root.location = real(&root.dir).to_string_lossy().into_owned();
     }
     roots
@@ -416,6 +422,7 @@ struct Place {
     real: PathBuf,
     reached: PathBuf,
     symlink: bool,
+    exists: bool,
 }
 
 /// `dir` with the symlinks in the part of it that exists resolved.

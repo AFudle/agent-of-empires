@@ -399,7 +399,8 @@ same directory name remain separate source-qualified entries.
       "consumers": ["claude", "opencode"],
       "primaryAgent": "claude",
       "legacy": false,
-      "unanswered": false
+      "unanswered": false,
+      "exists": true
     }
   ]
 }
@@ -409,6 +410,9 @@ A root whose folder does not answer within five seconds, for example on a hung
 network drive, has `unanswered` true and none of its skills are listed. Reading
 or adopting from it answers `503 skill_root_unavailable`, and a sync reports one
 `error` outcome with an empty `directory` for it and still reaches the others.
+
+`exists` says whether the root's folder is there. It is false when the folder did
+not answer. A sync creates a missing folder.
 
 `location` is the physical directory behind the root, with symlinks resolved. It
 changes when the store moves. Send it back with an adopt or a sync that replaces,

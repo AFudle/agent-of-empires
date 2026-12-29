@@ -63,6 +63,7 @@ const response = (skills: SkillSummary[] = [managed, external], location = "/see
       location,
       consumers: ["claude"],
       legacy: false,
+      exists: true,
     },
   ],
 });

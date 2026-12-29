@@ -4559,6 +4559,8 @@ export interface SkillRoot {
   legacy: boolean;
   /** The folder did not answer in time, so none of its skills are listed. */
   unanswered?: boolean;
+  /** The folder is there. False when it did not answer. */
+  exists: boolean;
 }
 
 export interface SkillsResponse {
