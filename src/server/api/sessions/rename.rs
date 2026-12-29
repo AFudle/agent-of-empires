@@ -370,7 +370,7 @@ fn release_recovered_sandbox(row: &Instance, discard: bool) -> anyhow::Result<bo
             _ => return Err(RecoveredSandboxUnverified.into()),
         }
     };
-    match (&row.sandbox_pin, recorded) {
+    let pinned = match (&row.sandbox_pin, recorded) {
         (Some(pin), Some(id)) if pin.container_id == id => {
             if ambient_present {
                 let same_endpoint =
@@ -381,27 +381,43 @@ fn release_recovered_sandbox(row: &Instance, discard: bool) -> anyhow::Result<bo
                         });
                 anyhow::ensure!(same_endpoint, RecoveredSandboxUnverified);
             }
-            let release = |discard| {
-                pin.runtime
-                    .release_stopped_slot(&container.name, id, discard)
-                    .map_err(|error| {
-                        tracing::warn!(target: "containers.runtime", session = %row.id, %error, "could not release recovered worktree sandbox");
-                        anyhow::Error::from(RenameRefusal::ContainerHoldsWorktree)
-                    })
-            };
-            release(false)?;
-            crate::session::unmounted_store::ensure_pinned_removable(
-                pin,
-                &container.name,
-                &row.id,
-                &row.project_path,
-            )
-            .map_err(RenameRefusal::from)?;
-            Ok(discard && release(true)?)
+            Some(pin.clone())
         }
-        (None, None) => Ok(false),
-        _ => Err(RecoveredSandboxUnverified.into()),
+        (None, None) => None,
+        _ => return Err(RecoveredSandboxUnverified.into()),
+    };
+    // A launch record names an Apple container the pin does not.
+    let mut targets = row.recorded_apple_containers();
+    if let Some(pin) = pinned {
+        targets.retain(|target| target.container_id != pin.container_id);
+        targets.insert(0, pin);
     }
+    let release = |target: &crate::session::SandboxPin, discard| {
+        target
+            .runtime
+            .release_stopped_slot(&container.name, &target.container_id, discard)
+            .map_err(|error| {
+                tracing::warn!(target: "containers.runtime", session = %row.id, %error, "could not release recovered worktree sandbox");
+                anyhow::Error::from(RenameRefusal::ContainerHoldsWorktree)
+            })
+    };
+    for target in &targets {
+        crate::session::unmounted_store::ensure_pinned_removable(
+            target,
+            &container.name,
+            &row.id,
+            &row.project_path,
+        )
+        .map_err(RenameRefusal::from)?;
+        release(target, false)?;
+    }
+    let mut removed = false;
+    if discard {
+        for target in &targets {
+            removed |= release(target, true)?;
+        }
+    }
+    Ok(removed)
 }
 
 fn observe_recovered_worktree(
@@ -916,7 +932,7 @@ async fn edit_session(
             }
         }
         // Before the worker stops: the edit removes the container. `release_recovered_sandbox`
-        // asks the runtime a recovered session pinned.
+        // asks the runtimes a recovered session has on record.
         if recovered.is_none() && moves_workspace && before.is_sandboxed() {
             before
                 .ensure_sandbox_removable()

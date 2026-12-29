@@ -97,6 +97,16 @@ impl RuntimeExecutionSnapshot {
         command
     }
 
+    /// This runtime, run from `/` when its folder is gone: a deleted folder would read as a
+    /// program that is not installed.
+    pub(crate) fn reachable(&self) -> Self {
+        let mut runtime = self.clone();
+        if !runtime.cwd.is_dir() {
+            runtime.cwd = "/".into();
+        }
+        runtime
+    }
+
     /// Stops container `id` on this endpoint; an absent container is already stopped.
     pub(crate) fn stop_container(&self, id: &str) -> anyhow::Result<()> {
         let runtime = self.runtime();

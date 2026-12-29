@@ -9117,55 +9117,80 @@ fn moved_worktree_fixture() -> anyhow::Result<(
     Ok((root, row, moved, original_mount))
 }
 
-/// The edit removes the container of the runtime the session pinned, whatever runtime is
+/// The edit removes the container of the runtime the session has on record, whatever runtime is
 /// configured now, so that is the one to ask about the only copy.
 #[tokio::test]
 #[serial_test::serial]
 #[cfg(unix)]
-async fn a_recovered_worktree_edit_keeps_a_pinned_container_with_the_only_copy(
+async fn a_recovered_worktree_edit_keeps_a_recorded_container_with_the_only_copy(
 ) -> anyhow::Result<()> {
     use crate::session::{test_support, ContainerRuntimeName};
     let _home = test_support::isolate_app_dir();
     let _tie = test_support::TieWorkdirToNameGuard::set(false);
-    let (root, mut row, _moved, original_mount) = moved_worktree_fixture()?;
-    let apple = test_support::FakeAppleContainer::new(root.path());
-    apple.create_old(&row.id, false, false, &[]);
-    let _docker = test_support::install_login_shell_path_command(
-        root.path(),
-        "docker",
-        "#!/bin/sh\necho 'Error: No such container' >&2\nexit 1\n",
-    );
-    crate::session::config::update_config(|config| {
-        config.sandbox.container_runtime = ContainerRuntimeName::Docker;
-    })?;
-    let (mut pin, _) = test_support::fake_sandbox_pin(root.path(), "old-container", 0, "");
-    pin.runtime.kind = ContainerRuntimeName::AppleContainer;
-    pin.runtime.program = root.path().join("bin/container");
-    row.sandbox_pin = Some(pin);
-    let (dev, ino) = crate::process::metadata_identity(&original_mount);
-    row.sandbox_info = Some(serde_json::from_value(serde_json::json!({
-        "enabled": true, "container_id": "old-container", "image": "fixture",
-        "container_name": "fixture", "workspace_root_identity": { "dev": dev, "ino": ino },
-    }))?);
-    row.view = crate::session::View::Structured;
-    let (id, recorded) = (row.id.clone(), row.project_path.clone());
-    let (_storage, state) = build_rename_test_state(vec![row.clone()], vec![row]);
-    crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
-    let body = SetWorktreeNameBody {
-        name: "moved".into(),
-        rename_branch: true,
-        expected_profile: Some("default".into()),
-    };
-    let response = set_worktree_name(State(state), Path(id), Ok(Json(body)))
-        .await
-        .into_response();
-    assert!(apple.calls("delete").is_empty(), "the only copy is gone");
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
-    let body: serde_json::Value = serde_json::from_slice(&body)?;
-    let told = body["message"].as_str().unwrap_or_default();
-    for step in [recorded.as_str(), "container cp ", "container delete "] {
-        assert!(told.contains(step), "{step}: {body}");
+    for (record, only_copy) in [("pin", true), ("launch", true), ("launch", false)] {
+        let case = format!("{record}, only copy: {only_copy}");
+        let (root, mut row, _moved, original_mount) = moved_worktree_fixture()?;
+        let apple = test_support::FakeAppleContainer::new(root.path());
+        apple.create_old(&row.id, false, !only_copy, &[]);
+        let _docker = test_support::install_login_shell_path_command(
+            root.path(),
+            "docker",
+            "#!/bin/sh\necho 'Error: No such container' >&2\nexit 1\n",
+        );
+        crate::session::config::update_config(|config| {
+            config.sandbox.container_runtime = ContainerRuntimeName::Docker;
+        })?;
+        let (mut pin, _) = test_support::fake_sandbox_pin(root.path(), "old-container", 0, "");
+        pin.runtime.kind = ContainerRuntimeName::AppleContainer;
+        pin.runtime.program = root.path().join("bin/container");
+        let (dev, ino) = crate::process::metadata_identity(&original_mount);
+        row.sandbox_info = Some(serde_json::from_value(serde_json::json!({
+            "enabled": true, "container_id": (record == "pin").then_some("old-container"),
+            "image": "fixture", "container_name": "fixture",
+            "workspace_root_identity": { "dev": dev, "ino": ino },
+        }))?);
+        row.view = crate::session::View::Structured;
+        if record == "pin" {
+            row.sandbox_pin = Some(pin);
+        } else {
+            let mut value = serde_json::to_value(&row)?;
+            value["sandbox_launch"] = serde_json::json!({"launch_id": "launch-1", "container": {
+                "runtime": pin.runtime, "name": "old-container", "id": "old-container",
+                "mounts": [], "shadow_mounts": [],
+            }});
+            value["sandbox_launch"]["container"]["runtime"]["cwd"] = "/deleted/since".into();
+            let source_profile = std::mem::take(&mut row.source_profile);
+            row = serde_json::from_value(value)?;
+            row.source_profile = source_profile;
+        }
+        let (id, recorded) = (row.id.clone(), row.project_path.clone());
+        let (_storage, state) = build_rename_test_state(vec![row.clone()], vec![row]);
+        crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+        let body = SetWorktreeNameBody {
+            name: "renamed".into(),
+            rename_branch: true,
+            expected_profile: Some("default".into()),
+        };
+        let response = set_worktree_name(State(state), Path(id), Ok(Json(body)))
+            .await
+            .into_response();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(
+            apple.calls("delete").is_empty(),
+            only_copy,
+            "{case}: {body}"
+        );
+        if !only_copy {
+            assert_eq!(status, StatusCode::OK, "{case}: {body}");
+            continue;
+        }
+        assert_eq!(status, StatusCode::CONFLICT, "{case}: {body}");
+        let told = body["message"].as_str().unwrap_or_default();
+        for step in [recorded.as_str(), "container cp ", "container delete "] {
+            assert!(told.contains(step), "{case}, {step}: {body}");
+        }
     }
     Ok(())
 }

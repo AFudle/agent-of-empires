@@ -527,6 +527,15 @@ impl Instance {
         found
     }
 
+    /// The Apple containers of [`Self::sandbox_containers`] on record, each with the runtime
+    /// that was asked for it.
+    pub fn recorded_apple_containers(&self) -> Vec<super::SandboxPin> {
+        self.sandbox_containers()
+            .iter()
+            .filter_map(DockerContainer::recorded_pin)
+            .collect()
+    }
+
     /// The container to stop, watch or clean up in: the first of [`Self::sandbox_containers`]
     /// on a runtime that is installed. Not for a check of what a container holds.
     pub fn sandbox_container(&self) -> DockerContainer {
@@ -696,12 +705,16 @@ impl Instance {
     }
 
     /// The name is the stable handle; a stored ID goes stale when the
-    /// container is recreated outside this session's launch path.
+    /// container is recreated outside this session's launch path. A launch record of another
+    /// container is older, and that one was checked before this one was picked.
     fn refresh_container_id(&mut self, container: &containers::DockerContainer) -> Result<()> {
         if let Some(sandbox) = self.sandbox_info.as_mut() {
             let id = container.id()?;
             // The container's own record, read by the ID stored beside it.
             sandbox.workspace_root_identity = container.workspace_root_identity(&id)?;
+            self.sandbox_pin = container.pin(&id, self.sandbox_pin.as_ref(), None);
+            self.sandbox_launch
+                .take_if(|launch| launch.container.id != id);
             sandbox.container_id = Some(id);
         }
         Ok(())
@@ -760,16 +773,6 @@ impl Instance {
             }
         };
         self.refresh_container_id(container)?;
-        let id = self
-            .sandbox_info
-            .as_ref()
-            .and_then(|s| s.container_id.clone());
-        if let Some(id) = id {
-            self.sandbox_pin = container.pin(&id, self.sandbox_pin.as_ref(), None);
-            // A record of another container is older, and that one was checked above.
-            self.sandbox_launch
-                .take_if(|launch| launch.container.id != id);
-        }
         self.reconcile_container_workdir(container);
         container_config::ensure_folder_trust_config_for_active_agent(
             &self.tool,
@@ -3595,6 +3598,84 @@ mod tests {
             }
             assert_eq!(made, expected, "{case}");
             runtime.remove();
+        }
+    }
+
+    /// A paired terminal that builds the container on another runtime leaves the row on it, and
+    /// drops the older launch unless its agent may still run there.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_paired_terminal_leaves_the_records_on_the_container_it_built() {
+        use crate::session::{test_support, ContainerRuntimeName};
+        use crate::tmux::test_helpers::TmuxTestSession;
+        for (old, agent_runs) in [
+            (ContainerRuntimeName::Docker, false),
+            (ContainerRuntimeName::Docker, true),
+            (ContainerRuntimeName::AppleContainer, false),
+        ] {
+            let case = format!("{old:?}, agent runs: {agent_runs}");
+            let temp = tempfile::tempdir().unwrap();
+            let _home = test_support::isolate_app_dir_at(temp.path());
+            write_shared_credential(temp.path(), &usable_credential());
+            let absent =
+                "#!/bin/sh\necho 'Error: No such container (container not found)' >&2\nexit 1\n";
+            let _docker =
+                test_support::install_login_shell_path_command(temp.path(), "docker", absent);
+            let _podman = test_support::install_login_shell_path_command(
+                temp.path(),
+                "podman",
+                "#!/bin/sh\ncase \"$*\" in info*) echo false ;; image*) ;; run*) echo podman-id ;;\n\
+                 'exec -it'*) exec sleep 30 ;; exec*) ;;\n\
+                 *) echo 'Error: No such container' >&2; exit 1 ;; esac\n",
+            );
+            crate::session::config::update_config(|config| {
+                config.sandbox.container_runtime = ContainerRuntimeName::Podman;
+            })
+            .unwrap();
+            let mut inst = sandboxed_instance("claude");
+            inst.project_path = test_support::project_dir(temp.path());
+            inst.sandbox_store_generation = container_config::CURRENT_SANDBOX_STORE_GENERATION;
+            super::test_helpers::admit_sandbox_fixture(&inst);
+            let mut launch = test_support::sandbox_launch_record(temp.path(), "older");
+            launch.container.runtime.kind = old;
+            let program = launch.container.runtime.program.clone();
+            std::fs::write(&program, absent).unwrap();
+            inst.sandbox_launch = Some(launch.clone());
+            let store = Storage::new_unwatched(&inst.effective_profile()).unwrap();
+            store
+                .update(|rows, _| {
+                    rows.push(inst.clone());
+                    Ok(())
+                })
+                .unwrap();
+            let agent = agent_runs.then(|| {
+                let name = inst.tmux_session().unwrap().name().to_owned();
+                let session = TmuxTestSession::from_name(name.clone());
+                let args = ["new-session", "-d", "-s", &name, "sleep 30"];
+                assert!(crate::tmux::tmux_command()
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success());
+                session
+            });
+
+            inst.start_container_terminal_with_size(None).expect(&case);
+            inst.kill_container_terminal().unwrap();
+            drop(agent);
+            let row = store.load().unwrap().remove(0);
+            assert_eq!(
+                row.sandbox_container().runtime().kind,
+                containers::RuntimeKind::Podman,
+                "{case}"
+            );
+            assert_eq!(row.sandbox_launch, agent_runs.then_some(launch), "{case}");
+            std::fs::remove_file(program).unwrap();
+            if old == ContainerRuntimeName::AppleContainer {
+                row.ensure_sandbox_removable()
+                    .expect("the older container was checked");
+            }
         }
     }
 

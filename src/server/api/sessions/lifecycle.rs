@@ -4085,7 +4085,8 @@ async fn finish_structured_restart(
             None
         };
         let (started, native, reservation) = tokio::task::spawn_blocking(move || {
-            let sandbox_info = started.sandbox_info.take();
+            let built = started.clone();
+            started.sandbox_info = None;
             let ownership =
                 match started.reacquire_launch_locks_after_hooks(&native, generation, hooks) {
                     Ok(ownership) => ownership,
@@ -4094,7 +4095,7 @@ async fn finish_structured_restart(
                         return Err(error);
                     }
                 };
-            started.sandbox_info = sandbox_info;
+            started.adopt_built_sandbox(&built);
             // The worker starts on the container the hook step left, so nothing checks it again.
             native.publish_sandbox_store_notice(&mut started);
             let prepared = (|| {
@@ -4124,7 +4125,7 @@ async fn finish_structured_restart(
                         row.lifecycle_reservation_is_owned(LifecycleOperation::Launch, generation),
                         crate::session::LifecycleReservationError::Superseded
                     );
-                    row.sandbox_info.clone_from(&started.sandbox_info);
+                    row.adopt_built_sandbox(&started);
                     row.agent_session_binding
                         .clone_from(&started.agent_session_binding);
                     row.resume_binding.clone_from(&started.resume_binding);

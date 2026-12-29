@@ -218,6 +218,15 @@ impl DockerContainer {
     }
 
     /// Best effort: an unpinned container is left running by a structured stop, never failed.
+    /// The record this container was made from, see [`Self::recorded`].
+    pub(crate) fn recorded_pin(&self) -> Option<crate::session::SandboxPin> {
+        let runtime = self.runtime.base.recorded.as_deref()?.reachable();
+        Some(crate::session::SandboxPin {
+            runtime,
+            container_id: self.name.clone(),
+        })
+    }
+
     pub(crate) fn pin(
         &self,
         id: &str,

@@ -444,6 +444,7 @@ impl Instance {
         anyhow::ensure!(!only_if_running, refuse_start(session.name()));
         let generation =
             self.acquire_lifecycle_reservation(store, LifecycleOperation::Launch, None)?;
+        let mut agent_gone = false;
         let result = (|| {
             let (container, _) = self.ensure_container_with_hook_in(
                 store,
@@ -533,6 +534,11 @@ impl Instance {
                 true
             };
             if is_new {
+                // Asked before the terminal is there, because it is marked as an agent session.
+                agent_gone = matches!(
+                    tmux::unique_agent_session_presence(&self.id),
+                    Ok(tmux::SessionExistence::Absent)
+                );
                 let session = tmux::Session::from_name(session.name());
                 session.create_with_size_env_and_container_env(
                     &self.project_path,
@@ -559,7 +565,13 @@ impl Instance {
                         row.lifecycle_reservation_is_owned(LifecycleOperation::Launch, generation),
                         LifecycleReservationError::Superseded
                     );
-                    row.sandbox_info = self.sandbox_info.clone();
+                    let launched = row.sandbox_launch.take();
+                    row.adopt_built_sandbox(self);
+                    // An agent may still run in the older container; its restart stops it by
+                    // this record.
+                    if !agent_gone {
+                        row.sandbox_launch = launched;
+                    }
                     row.release_lifecycle_reservation_if_owned(
                         LifecycleOperation::Launch,
                         generation,

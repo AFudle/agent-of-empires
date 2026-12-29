@@ -846,7 +846,7 @@ pub(crate) async fn spawn_structured_session(
                     .ok_or(crate::session::LifecycleReservationError::Superseded)?;
                 anyhow::ensure!(row.lifecycle_reservation_is_owned(LifecycleOperation::Launch, generation),
                     crate::session::LifecycleReservationError::Superseded);
-                row.sandbox_info = instance.sandbox_info.clone();
+                row.adopt_built_sandbox(&instance);
                 row.status = Status::Stopped;
                 row.release_lifecycle_reservation_if_owned(LifecycleOperation::Launch, generation);
                 instance = row.clone();
@@ -930,7 +930,7 @@ pub(crate) async fn spawn_structured_session(
                         .ok_or(crate::session::LifecycleReservationError::Superseded)?;
                     anyhow::ensure!(row.lifecycle_reservation_is_owned(LifecycleOperation::Launch, generation),
                         crate::session::LifecycleReservationError::Superseded);
-                    row.sandbox_info = instance.sandbox_info.clone();
+                    row.adopt_built_sandbox(&instance);
                     row.status = Status::Starting;
                     row.release_lifecycle_reservation_if_owned(LifecycleOperation::Launch, generation);
                     Ok(())

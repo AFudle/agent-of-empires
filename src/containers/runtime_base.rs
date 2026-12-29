@@ -404,12 +404,7 @@ impl RuntimeBase {
 
     pub fn command(&self) -> Command {
         if let Some(recorded) = &self.recorded {
-            let mut command = recorded.command(&[]);
-            // A deleted folder would read as a program that is not installed.
-            if !recorded.cwd.is_dir() {
-                command.current_dir("/");
-            }
-            return command;
+            return recorded.reachable().command(&[]);
         }
         let mut command = Command::new(self.binary);
         if self.is_podman() {
