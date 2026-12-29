@@ -5336,7 +5336,7 @@ mod tests {
             recorded
                 .join("sessions")
                 .join(crate::session::capture::encode_claude_project_path(
-                    &project,
+                    &std::fs::canonicalize(&project).unwrap().to_string_lossy(),
                 ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{SWITCHED_SID}.jsonl")), b"{}\n").unwrap();
