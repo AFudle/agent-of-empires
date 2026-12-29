@@ -47,6 +47,31 @@ fn visible_rows(capture: &str, height: usize) -> &str {
     }
 }
 
+/// Whether `detection`, read from `clean`, is the agent's live chrome. A plugin rule's region can
+/// reach the scrollback, so it must also match the visible rows alone.
+fn is_live_chrome(
+    plan: &tmux::DetectionPlan<'_>,
+    detection: &tmux::detect::Detection<'_>,
+    (clean, lines): (&str, usize),
+    pane: Option<&str>,
+    observation: &tmux::Observation<'_>,
+) -> bool {
+    let configured = [tmux::CONFIGURED_RULE, tmux::CONFIGURED_NO_MATCH].contains(&detection.rule);
+    if !detection.visible || !plan.reads_plugin_rules() || configured {
+        return detection.visible;
+    }
+    let rows = if lines == 0 {
+        Some(clean)
+    } else {
+        pane.and_then(tmux::utils::pane_height_at)
+            .map(|height| visible_rows(clean, height))
+    };
+    rows.is_some_and(|rows| {
+        let read = plan.detect(rows, observation);
+        read.visible && read.rule == detection.rule
+    })
+}
+
 /// The frame a check before typing reads.
 #[derive(Clone, Copy)]
 enum InputFrame {
@@ -1229,7 +1254,14 @@ impl Instance {
         let observation = tmux::Observation::with_title_read(title.as_deref(), hook);
         let clean = tmux::utils::strip_ansi(content);
         let detection = plan.detect(&clean, &observation);
-        if !for_input && !detection.visible && plan.declared_wait(detection.status) {
+        let lines = match (fresh, reuse) {
+            (None, Some((_, lines))) => lines,
+            _ => policy.scope.lines(),
+        };
+        if !for_input
+            && plan.declared_wait(detection.status)
+            && !is_live_chrome(plan, &detection, (&clean, lines), pane, &observation)
+        {
             if let Some((status, rule)) = self.declared_wait_on_shell(plan, pane, &clean, dead) {
                 return Some((Some(status), rule));
             }
@@ -1621,11 +1653,13 @@ impl Instance {
             .status
             .or((is_dead || kept_on_shell).then_some(Status::Idle));
         // A visible wait is the agent's live chrome, not text left above a shell.
-        let declared_wait = !is_dead && !detection.visible && plan.declared_wait(detection.status);
+        let frame = (clean.as_str(), policy.scope.lines());
+        let visible = is_live_chrome(&plan, &detection, frame, Some(&pane_id), &observation);
+        let declared_wait = !is_dead && !visible && plan.declared_wait(detection.status);
         let shell_stale = kept_on_shell
             || (!declared_wait
                 && (candidate == Some(Status::Idle)
-                    || (candidate == Some(Status::Waiting) && !detection.visible))
+                    || (candidate == Some(Status::Waiting) && !visible))
                 && stale_shell());
         // Only the screen says how an agent left its pane to a shell.
         let Some(candidate) = candidate.filter(|_| capture_ok || !shell_stale) else {
@@ -1666,7 +1700,7 @@ impl Instance {
             (status, detection.rule, shell_stale)
         };
 
-        let confirmed = self.confirm_detection(candidate, detection.visible);
+        let confirmed = self.confirm_detection(candidate, visible);
         if let Some(status) = confirmed {
             self.status = status;
             self.detection.ended = status == Status::Error && (is_dead || shell_stale);
@@ -1710,7 +1744,7 @@ impl Instance {
         self.detection.hook = hook_stamp;
         tracing::trace!(target: "session.store",
             "status '{}': manifest rule={} candidate={:?} visible={} -> {:?}",
-            self.title, rule, candidate, detection.visible, self.status);
+            self.title, rule, candidate, visible, self.status);
         mode_evidence
     }
 
@@ -2022,21 +2056,32 @@ contains = "task failed"
     #[serial_test::serial]
     fn declared_wait_uses_the_fallback_panes_shell() {
         tmux::test_helpers::require_tmux!();
-        // The visible wait sits inside its region, the other one only in the scrollback.
-        for (visible, lines, expected) in [(false, 45, Status::Error), (true, 5, Status::Waiting)] {
+        // Only the on-screen match is live; blank rows keep the other inside `whole_recent`.
+        for (visible, after, expected) in [
+            (false, "seq 45", Status::Error),
+            (true, "seq 5", Status::Waiting),
+            (true, "yes '' | head -45", Status::Error),
+        ] {
             let _home = crate::session::test_support::isolate_app_dir();
             let (_registry, mut inst) = hooked_pane_plugin_with(visible);
             let session = inst.tmux_session().unwrap();
             let _pane = spawn_pane(
                 session.name(),
-                &format!("echo 'proceed?'; seq {lines}; printf 'shell$ '; read last"),
+                &format!("echo 'proceed?'; {after}; printf 'shell$ '; read last"),
             );
             assert!(wait_for_pane(session.name(), "shell$"));
             let other = spawn_pane(&format!("{}_other", session.name()), "exec cat");
             let metadata = live_pane_metadata(other.name(), "cat", Some(100));
             tmux::refresh_session_cache();
             inst.update_status_with_metadata_inner(Some(&metadata), Some(session.name()));
-            assert_eq!(inst.status, expected, "visible {visible}");
+            let (now, _) = inst
+                .detect_pane_now("default", &session, None, None)
+                .unwrap();
+            assert_eq!(
+                (inst.status, now),
+                (expected, Some(expected)),
+                "{visible} {after}"
+            );
         }
     }
 
