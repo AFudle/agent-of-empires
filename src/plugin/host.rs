@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, Mutex, Semaphore};
 use crate::plugin::host_api::{dispatch, HostApiState, PluginRpcContext, CAP_SESSION_READ};
 use crate::plugin::launch::{resolve_launch, OsLaunchResolver};
 use crate::plugin::protocol::{self, codes, RpcResponse};
-use crate::plugin::registry::PluginRegistry;
+use crate::plugin::registry::{PluginRegistry, ValidationState};
 use crate::plugin::sandbox::{NoSandbox, SandboxBackend};
 use crate::plugin::session_rpc::{self, SessionRpc};
 use crate::plugin::worker_logs;
@@ -102,6 +102,9 @@ struct RunningWorker {
     /// The manifest this generation was launched from; requests chosen under another are
     /// not delivered to it. Empty until it is launched.
     manifest_hash: String,
+    /// The version this generation runs; `None` for a dev install, which no withdrawal
+    /// applies to, and until it is launched.
+    version: Option<String>,
     /// Lets teardown retire UI state from this worker generation only.
     ui_generation: Option<u64>,
     /// Hash of the `[suggestions]` spec this worker launched with.
@@ -744,6 +747,9 @@ impl PluginHost {
         }
 
         let registry = crate::plugin::registry();
+        for id in self.withdrawn_workers(&registry).await {
+            self.replace_worker(&id, &registry).await;
+        }
         let desired: HashSet<String> = registry
             .active()
             .filter(|p| p.manifest.runtime.is_some())
@@ -790,6 +796,26 @@ impl PluginHost {
         }
         drop(lifecycle);
         let _ = tokio::task::spawn_blocking(super::page_terminal::stop_undeclared).await;
+    }
+
+    /// Active plugins whose worker still runs a withdrawn version, because its restart after an
+    /// update failed.
+    async fn withdrawn_workers(&self, registry: &PluginRegistry) -> Vec<String> {
+        let featured = match super::featured::FeaturedIndex::load() {
+            Ok(featured) => featured,
+            Err(e) => {
+                tracing::warn!(target: "plugin.host", "could not check workers for withdrawn versions: {e:#}");
+                return Vec::new();
+            }
+        };
+        let table = self.state.lock().await;
+        let running = registry.active().filter_map(|p| {
+            let version = table.running.get(p.id())?.version.as_ref()?;
+            // The installed version itself is left to the reload that applies the withdrawal.
+            (*version != p.manifest.version && featured.is_revoked(p.id(), version))
+                .then(|| p.id().to_string())
+        });
+        running.collect()
     }
 
     /// Clear what a plugin gone from the registry published. Runs after its
@@ -841,12 +867,19 @@ impl PluginHost {
 
     /// Replace one plugin's worker so it runs the build now on disk, clearing its
     /// crash tombstone so an update also retries a crashed worker. Reconcile
-    /// alone keeps a running worker. A placeholder holds the worker's slot
-    /// through teardown, so a shutdown meanwhile is noticed. A plugin the live
-    /// registry does not want running stays stopped.
+    /// alone keeps a running worker, unless its version was withdrawn.
     pub async fn restart_worker(self: &Arc<Self>, plugin_id: &str) {
         let lifecycle = self.lifecycle.lock().await;
-        let registry = crate::plugin::registry();
+        self.replace_worker(plugin_id, &crate::plugin::registry())
+            .await;
+        drop(lifecycle);
+        self.reconcile().await;
+    }
+
+    /// For a caller that holds `lifecycle`. A placeholder holds the worker's slot
+    /// through teardown, so a shutdown meanwhile is noticed. A plugin `registry`
+    /// does not want running stays stopped.
+    async fn replace_worker(self: &Arc<Self>, plugin_id: &str, registry: &PluginRegistry) {
         let replaced = {
             let mut table = self.state.lock().await;
             table.crashed.remove(plugin_id);
@@ -862,6 +895,7 @@ impl PluginHost {
                         inbound: None,
                         request_permits: new_request_permits(),
                         manifest_hash: String::new(),
+                        version: None,
                         ui_generation: None,
                         suggestions_hash: None,
                         events_inbound: None,
@@ -907,8 +941,6 @@ impl PluginHost {
                 }
             }
         }
-        drop(lifecycle);
-        self.reconcile().await;
     }
 
     /// Insert a placeholder entry and spawn its supervisor under the held table
@@ -934,6 +966,7 @@ impl PluginHost {
                 inbound: None,
                 request_permits: new_request_permits(),
                 manifest_hash: String::new(),
+                version: None,
                 ui_generation: None,
                 suggestions_hash: None,
                 events_inbound: None,
@@ -1207,6 +1240,8 @@ impl PluginHost {
                     w.inbound = Some(inbound_tx.clone());
                     w.request_permits = new_request_permits();
                     w.manifest_hash = manifest_hash.clone();
+                    w.version = (plugin.validation != ValidationState::Dev)
+                        .then(|| plugin.manifest.version.clone());
                     w.ui_generation = Some(ui_generation);
                     w.suggestions_hash = plugin
                         .manifest
@@ -1680,6 +1715,7 @@ impl PluginHost {
                 inbound: None,
                 request_permits: new_request_permits(),
                 manifest_hash: String::new(),
+                version: None,
                 ui_generation: None,
                 suggestions_hash: None,
                 events_inbound: event_capacity.map(|_| tx),
@@ -1740,6 +1776,7 @@ impl PluginHost {
                 inbound: Some(tx),
                 request_permits: new_request_permits(),
                 manifest_hash: manifest_hash.to_string(),
+                version: None,
                 ui_generation: None,
                 suggestions_hash: None,
                 events_inbound: None,
@@ -1769,6 +1806,7 @@ impl PluginHost {
                 inbound: Some(tx),
                 request_permits: new_request_permits(),
                 manifest_hash: String::new(),
+                version: None,
                 ui_generation: None,
                 suggestions_hash: None,
                 events_inbound: None,
@@ -4040,6 +4078,61 @@ variables = []
             assert_eq!(worker_pid(&host, "acme.kept").await, kept);
             assert_eq!(applied, Some(1), "the full reload stays due");
         }
+        host.shutdown().await;
+    }
+
+    /// An update whose worker restart failed leaves the old version's worker running.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_withdrawal_replaces_a_worker_that_an_update_left_running() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let home = crate::session::test_support::isolate_app_dir();
+        let id = "acme.sleeper";
+        install_sleeper(id);
+        let host = PluginHost::new(
+            &home.path().join("host"),
+            "default",
+            None,
+            Arc::new(crate::runtime_work::RuntimeWork::default()),
+        )
+        .unwrap();
+        host.start(&crate::plugin::reload_registry()).await;
+        wait_until("the worker", || async {
+            worker_pid(&host, id).await.is_some()
+        })
+        .await;
+        let old = worker_pid(&host, id).await;
+
+        let path = crate::plugin::plugins_dir().unwrap().join(id);
+        let path = path.join("aoe-plugin.toml");
+        let manifest = std::fs::read_to_string(&path).unwrap();
+        let manifest = manifest.replace("1.0.0", "2.0.0");
+        std::fs::write(&path, &manifest).unwrap();
+        crate::session::update_config(|config| {
+            let grant = config.plugins.get_mut(id).unwrap().grant.as_mut().unwrap();
+            grant.manifest_hash = aoe_plugin_api::PluginManifest::hash_bytes(manifest.as_bytes());
+        })
+        .unwrap();
+        crate::plugin::reload_registry();
+        host.reconcile().await;
+        assert_eq!(worker_pid(&host, id).await, old);
+
+        let index = home.path().join("featured.toml");
+        let entry = format!("[plugins.\"{id}\"]\nsource = \"gh:{id}\"\nversions = {{}}\n");
+        std::fs::write(&index, entry + "revoked = [\"1.0.0\"]\n").unwrap();
+        let _featured =
+            crate::session::test_support::EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
+        host.reconcile().await;
+        wait_until("the installed version's worker", || async {
+            worker_pid(&host, id)
+                .await
+                .is_some_and(|pid| Some(pid) != old)
+        })
+        .await;
+        let new = worker_pid(&host, id).await;
+        host.reconcile().await;
+        assert_eq!(worker_pid(&host, id).await, new);
         host.shutdown().await;
     }
 
