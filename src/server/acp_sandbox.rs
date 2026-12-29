@@ -734,14 +734,27 @@ mod tests {
             "alpine:latest"
         );
 
+        // A replacement that cannot remove the fallback container keeps its warning.
         std::fs::write(runtime.path().join("layers-built"), "").unwrap();
-        std::fs::remove_dir_all(runtime.path().join("resources/built-original")).unwrap();
+        let old = runtime.path().join("resources/built-original");
+        std::fs::write(old.join("agent"), "other").unwrap();
+        let deny_remove = runtime.path().join("deny-remove");
+        std::fs::write(&deny_remove, "").unwrap();
+        let refused = refused_construction(store.clone(), instance.clone()).await;
+        assert!(refused.contains("removal refused"), "{refused}");
+        assert!(old.exists());
+        assert_eq!(
+            stored(),
+            Some(aoe_daemon_client::SandboxImageError::BuildFailed)
+        );
+        std::fs::remove_file(deny_remove).unwrap();
+
+        std::fs::remove_dir_all(&old).unwrap();
         let (instance, _container, _) = construct_for_test(store.clone(), instance).await;
         assert_eq!(stored(), None);
 
         // The same refusal keeps the container that was about to be replaced.
         std::fs::remove_file(runtime.path().join("layers-built")).unwrap();
-        let old = runtime.path().join("resources/built-original");
         std::fs::write(old.join("agent"), "other").unwrap();
         let _failing = crate::server::test_support::fail_session_writes_for_test("default");
         let refused = refused_construction(store, instance).await;

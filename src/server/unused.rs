@@ -402,10 +402,19 @@ mod tests {
             let decide = move || still_unused(&state, &id, ArchivedBy::User, &rows, &[]);
             tokio::task::spawn_blocking(decide)
         };
+        let listed = || async {
+            let building = crate::session::sessions_building_sandbox_image();
+            let workers = HashMap::new();
+            crate::server::api::sessions::project_sessions(&state, &workers, &building)
+                .await
+                .remove(0)
+        };
         assert!(unused().await??);
+        assert!(listed().await.unused_since.is_some());
 
         let _build = crate::session::begin_sandbox_image_build(&id);
         assert!(!unused().await??, "started after the last look");
+        assert_eq!(listed().await.unused_since, None);
         look(&state).await;
         assert!(lock(&state.unused.found).is_empty());
         Ok(())

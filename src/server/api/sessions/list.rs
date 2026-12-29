@@ -106,8 +106,11 @@ pub(crate) async fn project_sessions(
             );
             session.acp_worker_start = acp_worker_start;
             session.sandbox_image_building = building_images.contains(&inst.id);
-            let unused_since = state.unused.since(inst, &pinned);
-            session.unused_since = unused_since.map(|at| at.to_rfc3339());
+            // The last look may be older than the build, which counts as use.
+            if !session.sandbox_image_building {
+                let unused_since = state.unused.since(inst, &pinned);
+                session.unused_since = unused_since.map(|at| at.to_rfc3339());
+            }
             session.access_request = state.access_requests.get(&inst.id).map(Box::new);
             session.plugin_prompts = state.plugin_prompts.for_session(&inst.id);
             // Archived and trashed rows render stopped; skip the resume check.

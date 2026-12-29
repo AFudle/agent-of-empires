@@ -912,26 +912,41 @@ impl Instance {
         if let Some(sandbox) = self.sandbox_info.as_mut() {
             sandbox.image = used_image;
         }
-        self.store_sandbox_image_error(store, layered.error)?;
         // Only now, so a failed image step or a refusal above keeps the old container's files.
         if let Some((id, force)) = replaced {
             checkpoint()?;
+            let previous = self.sandbox_image_error;
             // The hook ran without the launch locks.
             let removed = (|| -> Result<()> {
                 anyhow::ensure!(
                     container.id()? == id,
                     "This Session's sandbox changed while it was starting, so the start was stopped. Start the Session again."
                 );
+                // Last before the removal, so a refused write keeps the old container.
+                self.store_sandbox_image_error(store, layered.error)?;
                 Ok(container.remove(force)?)
             })();
             // A container that is already gone needs no removal. Asked with `exists`, because
             // Apple Container's `inspect` can succeed for a missing one.
             if let Err(error) = removed {
-                if container.exists()? {
+                let exists = container.exists();
+                if !matches!(exists, Ok(false)) {
+                    // The stored error describes the container that is still there.
+                    if let Err(restore) = self.store_sandbox_image_error(store, previous) {
+                        tracing::warn!(
+                            target: "containers.runtime",
+                            session = %self.id,
+                            error = %format_args!("{restore:#}"),
+                            "could not restore the sandbox image error of the kept container"
+                        );
+                    }
+                    exists?;
                     return Err(error);
                 }
             }
         }
+        // Without a removal above, nothing is stored yet.
+        self.store_sandbox_image_error(store, layered.error)?;
         // No earlier container is left to mount a trust record this launch cannot clear.
         container_config::discard_staged_declared_trust(
             &self.tool,
