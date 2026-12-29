@@ -26,8 +26,8 @@ use crate::tmux::{
 /// a view may be running, at first from an earlier Daemon, so that cleanup asks tmux only then.
 static PANES: Mutex<bool> = Mutex::new(true);
 
-/// The last cleanup left a view that it could not check or stop.
-static CLEANUP_FAILED: AtomicBool = AtomicBool::new(false);
+/// The last cleanup left a view that it could not check or stop, or whose plugin is being updated.
+static CLEANUP_DUE: AtomicBool = AtomicBool::new(false);
 
 fn lock() -> MutexGuard<'static, bool> {
     PANES.lock().unwrap_or_else(|error| error.into_inner())
@@ -215,11 +215,11 @@ pub fn stop_undeclared() {
     if !*may_run {
         return;
     }
-    CLEANUP_FAILED.store(true, Ordering::Relaxed);
+    CLEANUP_DUE.store(true, Ordering::Relaxed);
     match try_stop_undeclared() {
         Ok(Some(found)) => {
             *may_run = found;
-            CLEANUP_FAILED.store(false, Ordering::Relaxed);
+            CLEANUP_DUE.store(false, Ordering::Relaxed);
         }
         Ok(None) => {}
         Err(error) => {
@@ -229,8 +229,8 @@ pub fn stop_undeclared() {
 }
 
 /// For the followers, which look every minute: no caller of a cleanup tries it again itself.
-pub(super) fn retry_failed_cleanup() {
-    if CLEANUP_FAILED.load(Ordering::Relaxed) {
+pub(super) fn retry_due_cleanup() {
+    if CLEANUP_DUE.load(Ordering::Relaxed) {
         stop_undeclared();
     }
 }
@@ -248,8 +248,9 @@ fn try_stop_undeclared() -> Result<Option<bool>> {
     }
     // Asked twice: an update that ends while the config and the plugins are read can make an active
     // plugin look unapproved.
-    let stale = undeclared(&prefix, &running)
-        .and_then(|names| undeclared(&prefix, &names))
+    let mut updating = false;
+    let stale = undeclared(&prefix, &running, &mut updating)
+        .and_then(|names| undeclared(&prefix, &names, &mut updating))
         .or_else(|error| {
             // An unreadable config must not keep the views of a withdrawn plugin. Read from the
             // lockfile, because a registry loaded without the config doesn't know its source.
@@ -271,24 +272,26 @@ fn try_stop_undeclared() -> Result<Option<bool>> {
                 Ok(names)
             }
         })?;
-    let mut stopped = true;
+    // An update that is rolled back runs no cleanup of its own.
+    let mut done = !updating;
     for name in stale {
         match stop(name) {
             Ok(()) => {
                 tracing::info!(target: "plugin.host", session = name, "stopped plugin terminal view")
             }
             Err(error) => {
-                stopped = false;
+                done = false;
                 tracing::warn!(target: "plugin.host", session = name, "could not stop plugin terminal view: {error:#}")
             }
         }
     }
     crate::tmux::refresh_session_cache();
-    Ok(stopped.then_some(true))
+    Ok(done.then_some(true))
 }
 
-/// The views among `running` whose page no active plugin declares.
-fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
+/// The views among `running` whose page no active plugin declares. Leaves out those of a plugin
+/// being updated, and then sets `skipped`.
+fn undeclared<'a>(prefix: &str, running: &[&'a str], skipped: &mut bool) -> Result<Vec<&'a str>> {
     // The plugins read during an update don't tell whether the one it replaces still has its view.
     let mut updating = super::install::plugins_being_updated()?;
     let (config, registry) = plugins_on_disk()?;
@@ -309,11 +312,13 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
     Ok(running
         .iter()
         .copied()
+        .filter(|name| !declared.contains(*name))
         .filter(|name| {
-            !declared.contains(*name)
-                && !name
-                    .rsplit_once('_')
-                    .is_some_and(|(plugin, _)| updating.iter().any(|id| id == plugin))
+            let updates = name
+                .rsplit_once('_')
+                .is_some_and(|(plugin, _)| updating.iter().any(|id| id == plugin));
+            *skipped |= updates;
+            !updates
         })
         .collect())
 }
@@ -534,7 +539,7 @@ mod tests {
         let old = crate::plugin::plugins_dir()
             .unwrap()
             .join(format!("{updating}.bak"));
-        std::fs::create_dir(old).unwrap();
+        std::fs::create_dir(&old).unwrap();
         install_as(off, &["v"], false, true);
         // Not being updated: the other one is a plugin of its own.
         install_as(ID, &["v"], true, false);
@@ -615,6 +620,12 @@ mod tests {
         assert!(!runtime.block_on(apply(&mut applied)));
         assert_eq!(probe_pane(left.name()), PaneProbe::Missing);
 
+        // So does it once an update that kept a view is rolled back.
+        assert_eq!(probe_pane(updating.name()), PaneProbe::Alive);
+        std::fs::remove_dir(&old).unwrap();
+        assert!(!runtime.block_on(apply(&mut applied)));
+        assert_eq!(probe_pane(updating.name()), PaneProbe::Missing);
+
         // A withdrawal ends only its own view while the config cannot be read, also without a
         // worker host and when a reload already took the plugin out of the registry.
         let index = home.path().join("featured.toml");
@@ -628,9 +639,10 @@ mod tests {
         let app_dir = crate::session::get_app_dir().unwrap();
         std::fs::write(app_dir.join("plugins.lock"), lock).unwrap();
         crate::plugin::reload_registry();
+        let other = view("acme.gone");
         std::fs::write(app_dir.join("config.toml"), "not toml").unwrap();
         assert!(runtime.block_on(apply(&mut Some(1))));
         assert_eq!(probe_pane(updated.name()), PaneProbe::Missing);
-        assert_eq!(probe_pane(updating.name()), PaneProbe::Alive);
+        assert_eq!(probe_pane(other.name()), PaneProbe::Alive);
     }
 }
