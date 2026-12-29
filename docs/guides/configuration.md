@@ -261,8 +261,9 @@ creates and mounts at the resolved built-in config path. Do not mount the
 `extra_volumes`: a shared manual mount bypasses per-instance isolation.
 The wrapper must read the resolved built-in config path inside the container.
 Once a host conversation has recorded a store (Claude, or a plugin agent that declares one), repointing the entry moves new
-sessions only: the folder-trust record still lands in the directory named here, and a
-host terminal launch logs a warning naming both stores. See [Native Session
+sessions only: the recorded conversation keeps its store, its folder-trust record goes there
+too where the store variable moves the trust file, and a host terminal launch logs a warning
+naming both stores. See [Native Session
 Resume](session-resume.md#swapping-the-engine-on-a-restart) for the account swap that carries
 a conversation across.
 Host sessions still need `pre_trust_agent_folders`. Sandboxed sessions seed
