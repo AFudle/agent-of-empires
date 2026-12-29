@@ -786,9 +786,7 @@ host_only = true
     );
 }
 
-/// Installs the approved plugin `aoe.zeta`, providing ACP agent `zeta` for tool `zeta`, with
-/// `extra` TOML appended to its manifest. Bind an isolated app directory and
-/// `crate::plugin::ReloadRegistryOnDrop` around the caller.
+/// [`install_acp_plugin`] for `zeta`.
 #[cfg(test)]
 pub(crate) fn install_zeta_acp_plugin(extra: &str) {
     install_acp_plugin("zeta", extra);
@@ -812,7 +810,9 @@ pub fn observe_host_store(row: &mut crate::session::Instance, sid: &str, store: 
     });
 }
 
-/// As [`install_zeta_acp_plugin`], for the plugin `aoe.<tool>`; a bundled `tool` is taken over.
+/// Installs the approved plugin `aoe.<tool>`, providing ACP agent `<tool>` for that tool, with
+/// `extra` TOML appended to its manifest; a bundled `tool` is taken over. Bind an isolated app
+/// directory and `crate::plugin::ReloadRegistryOnDrop` around the caller.
 pub fn install_acp_plugin(tool: &str, extra: &str) {
     let id = format!("aoe.{tool}");
     let dir = crate::plugin::plugins_dir().unwrap().join(&id);
