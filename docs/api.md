@@ -409,7 +409,13 @@ same directory name remain separate source-qualified entries.
 A root whose folder does not answer within five seconds, for example on a hung
 network drive, has `unanswered` true and none of its skills are listed. Reading
 or adopting from it answers `503 skill_root_unavailable`, and a sync reports one
-`error` outcome with an empty `directory` for it and still reaches the others.
+`error` outcome with an empty `directory` for it and still reaches the others,
+unless the sync names the root in `locations`: AoE cannot compare a silent folder
+with the one you reviewed, so it refuses the whole sync with the same `503` and
+writes nothing. A folder that answers while a read or copy inside it makes no
+progress for ten seconds is treated the same way until that work ends. Work that
+was given up changes nothing more, except to finish a skill it was already
+swapping in.
 
 `exists` says whether the root's folder is there. It is false when the folder did
 not answer. A sync creates a missing folder.
@@ -488,8 +494,11 @@ entry moves the link aside and leaves whatever it pointed at alone, so a skill
 managed by another tool keeps its own store.
 
 `locations` maps a root id to the `location` you reviewed, taken from the
-conflict's outcome. When one has moved, the whole sync is refused and nothing
-is written.
+conflict's outcome. When one has moved, or does not answer
+(`503 skill_root_unavailable`), the whole sync is refused and nothing is written.
+
+One sync at a time writes to a folder. Another waits up to five seconds, then
+reports an `error` outcome for each skill and changes nothing there.
 
 A sync and an adopt also take an optional `profile`: when the daemon serves
 another one, the request is refused with `409 profile_not_served`.
