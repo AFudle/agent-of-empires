@@ -115,14 +115,25 @@ const ANSWER_WAIT: Duration = Duration::from_secs(5);
 /// How long work on a folder that answers may go without progress, as on a hung mount below it.
 const STALL_WAIT: Duration = Duration::from_secs(10);
 
-/// The folders asked and not heard from yet, with when they were asked. One with work that was
-/// given up counts as silent until that work ends.
+/// The folders asked and not heard from yet, with when they were asked.
 static ASKED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 static ANSWERED: Condvar = Condvar::new();
 
+/// The folder of each work that was given up and has not ended.
+static STUCK: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The ones of `dirs` that new work must stay out of: those that are silent, and those where
+/// earlier work is stuck.
+fn unanswered(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
+    let stuck = STUCK.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let (mut out, rest): (HashSet<_>, _) = dirs.into_iter().partition(|dir| stuck.contains(dir));
+    out.extend(silent(rest));
+    out
+}
+
 /// The ones of `dirs` that do not answer within [`ANSWER_WAIT`]. A thread blocked on a hung mount
 /// cannot be stopped, so each folder has at most one, which later calls find still waiting.
-fn unanswered(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
+fn silent(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
     let mut unasked = HashSet::new();
     let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
     for dir in &dirs {
@@ -199,15 +210,16 @@ impl Work {
     }
 }
 
-/// Lets a folder answer again when the work that was given up on it ends.
+/// Takes work that was given up off [`STUCK`] when it ends.
 struct WorkEnd(Arc<Work>);
 
 impl Drop for WorkEnd {
     fn drop(&mut self) {
-        let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stuck = STUCK.lock().unwrap_or_else(PoisonError::into_inner);
         if self.0.given_up.load(Ordering::SeqCst) {
-            asked.remove(&self.0.dir);
-            ANSWERED.notify_all();
+            if let Some(own) = stuck.iter().position(|dir| *dir == self.0.dir) {
+                stuck.swap_remove(own);
+            }
         }
     }
 }
@@ -257,20 +269,19 @@ fn while_answering<T: Send + 'static>(
         match result.recv_timeout(ASK_EVERY) {
             Ok(value) => return Some(value),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let silent = !unanswered(HashSet::from([dir.to_path_buf()])).is_empty();
+                // Other work that is stuck here says nothing about this one.
+                let silent = !silent(HashSet::from([dir.to_path_buf()])).is_empty();
                 if !silent && !shared.stalled() {
                     continue;
                 }
-                let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut stuck = STUCK.lock().unwrap_or_else(PoisonError::into_inner);
                 match result.try_recv() {
                     Ok(value) => return Some(value),
                     Err(mpsc::TryRecvError::Disconnected) => continue,
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
                 shared.given_up.store(true, Ordering::SeqCst);
-                let now = Instant::now();
-                (asked.entry(dir.to_path_buf()))
-                    .or_insert(now.checked_sub(ANSWER_WAIT).unwrap_or(now));
+                stuck.push(dir.to_path_buf());
                 return None;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
@@ -1420,6 +1431,10 @@ fn sync_into(
                 replaceable: false,
                 message: Some(message.clone()),
             };
+            if managed.is_empty() && !scoped {
+                // Copies whose source is gone can still be there.
+                return vec![failed(&String::new())];
+            }
             return managed.iter().filter(in_scope).map(failed).collect();
         }
     };
@@ -1430,6 +1445,9 @@ fn sync_into(
     let managed = list_managed(&managed_root);
     recover_abandoned(&target, ABANDONED_AFTER);
     for skill in managed.iter().filter(in_scope) {
+        if Work::given_up() {
+            return out;
+        }
         out.push(sync_one(
             &managed_root,
             &target,
@@ -1547,6 +1565,10 @@ fn install(
     digest: &str,
     replace: bool,
 ) -> Result<(), SkillError> {
+    let given_up = || SkillError::Unanswered("given up".to_string());
+    if Work::given_up() {
+        return Err(given_up());
+    }
     validate_skill_md_at(src, directory)?;
     let (staging, dest) = (
         PathBuf::from(format!("{STAGING_PREFIX}{}", Uuid::new_v4())),
@@ -1572,12 +1594,12 @@ fn install(
         Ok(())
     })();
     if let Err(e) = build {
-        let _ = target.remove_staged_dir(&staging);
+        let _ = remove_dir(target, &staging);
         return Err(SkillError::Io(e));
     }
     if Work::given_up() {
-        let _ = target.remove_staged_dir(&staging);
-        return Err(SkillError::Unanswered("given up".to_string()));
+        let _ = remove_dir(target, &staging);
+        return Err(given_up());
     }
 
     let backup = target
@@ -1586,7 +1608,7 @@ fn install(
         .map(|_| PathBuf::from(format!("{BACKUP_PREFIX}{}.{directory}", Uuid::new_v4())));
     if let Some(backup) = &backup {
         if let Err(e) = rename_in(target, dest, backup) {
-            let _ = target.remove_staged_dir(&staging);
+            let _ = remove_dir(target, &staging);
             return Err(e.into());
         }
     }
@@ -1607,12 +1629,12 @@ fn install(
     match swapped {
         Ok(()) => {
             if let Some(backup) = &backup {
-                let _ = target.remove_staged_dir(backup);
+                let _ = remove_dir(target, backup);
             }
             Ok(())
         }
         Err(e) => {
-            let _ = target.remove_staged_dir(&staging);
+            let _ = remove_dir(target, &staging);
             if let Some(backup) = &backup {
                 // Put the user's directory back before surfacing the failure.
                 if let Err(error) = rename_in(target, backup, dest) {
@@ -1624,6 +1646,10 @@ fn install(
             Err(e)
         }
     }
+}
+
+fn remove_dir(target: &AnchoredDir, dir: impl AsRef<Path>) -> Result<()> {
+    target.remove_staged_dir_with(dir.as_ref(), &Work::progressed)
 }
 
 fn rename_in(dir: &AnchoredDir, from: &Path, to: &Path) -> std::io::Result<()> {
@@ -1647,6 +1673,7 @@ fn remove_orphans(
         return out;
     };
     for entry in entries {
+        Work::progressed();
         let name = entry.to_string_lossy().to_string();
         if name.starts_with('.') || managed.contains(&name) {
             continue;
@@ -1662,7 +1689,7 @@ fn remove_orphans(
         };
         match ownership(target, Path::new(&entry), markers, &name) {
             Ownership::Clean { .. } if Work::given_up() => break,
-            Ownership::Clean { .. } => match target.remove_staged_dir(Path::new(&entry)) {
+            Ownership::Clean { .. } => match remove_dir(target, Path::new(&entry)) {
                 Ok(()) => out.push(outcome(SyncStatus::Removed, None)),
                 Err(e) => out.push(outcome(SyncStatus::Error, Some(format!("{e:#}")))),
             },
@@ -1936,6 +1963,10 @@ fn recover_abandoned(target: &AnchoredDir, abandoned_after: std::time::Duration)
         return;
     };
     for entry in entries {
+        if Work::given_up() {
+            return;
+        }
+        Work::progressed();
         let name = entry.to_string_lossy().to_string();
         let is_stage = name.starts_with(STAGING_PREFIX);
         let is_backup = name.starts_with(BACKUP_PREFIX);
@@ -1952,7 +1983,7 @@ fn recover_abandoned(target: &AnchoredDir, abandoned_after: std::time::Duration)
             continue;
         }
         if is_stage {
-            let _ = target.remove_staged_dir(Path::new(&name));
+            let _ = remove_dir(target, Path::new(&name));
             continue;
         }
         // `.tmp-backup-<uuid>.<directory>`: recover the name it was moved from.
@@ -1965,7 +1996,7 @@ fn recover_abandoned(target: &AnchoredDir, abandoned_after: std::time::Duration)
         };
         if matches!(target.entry_stat(Path::new(directory)), Ok(Some(_))) {
             // The swap landed and only the cleanup was lost.
-            let _ = target.remove_staged_dir(Path::new(&name));
+            let _ = remove_dir(target, Path::new(&name));
         } else if rename_in(target, Path::new(&name), Path::new(directory)).is_ok() {
             warn!(
                 target: "session.skills",
@@ -2308,11 +2339,24 @@ mod tests {
         // The folder itself answers, but what the work reads in it does not.
         let folder = tempfile::tempdir().unwrap();
         let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let (marked, other_marked) = std::sync::mpsc::channel::<()>();
+        let dir = folder.path().to_path_buf();
+        let healthy = std::thread::spawn(move || {
+            while_answering(&dir, move || {
+                other_marked.recv().unwrap();
+                let until = Instant::now() + Duration::from_millis(700);
+                while Instant::now() < until {
+                    std::thread::yield_now();
+                }
+            })
+        });
         let given_up = while_answering(folder.path(), move || {
             stall_for_test();
             blocked.recv()
         });
         assert!(given_up.is_none());
+        marked.send(()).unwrap();
+        assert!(healthy.join().unwrap().is_some());
         let silent = || !unanswered(HashSet::from([folder.path().to_path_buf()])).is_empty();
         assert!(silent(), "no second thread may get stuck there");
         drop(release);
@@ -2336,6 +2380,27 @@ mod tests {
     fn stall_for_test() {
         let long_ago = Instant::now().checked_sub(STALL_WAIT).unwrap();
         WORK.with_borrow(|work| *work.as_ref().unwrap().progress.lock().unwrap() = long_ago);
+    }
+
+    #[test]
+    fn scanning_and_deleting_count_as_progress() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("own")).unwrap();
+        std::fs::write(tmp.path().join("own/file"), "").unwrap();
+        let target = open_located(tmp.path()).unwrap();
+        let work = Arc::new(Work {
+            dir: tmp.path().to_path_buf(),
+            given_up: AtomicBool::new(false),
+            progress: Mutex::new(Instant::now()),
+        });
+        WORK.set(Some(work.clone()));
+
+        stall_for_test();
+        assert!(remove_orphans(&target, &["claude-user".into()], &[]).is_empty());
+        assert!(!work.stalled());
+        stall_for_test();
+        remove_dir(&target, "own").unwrap();
+        assert!(!work.stalled());
     }
 
     #[test]
@@ -2380,10 +2445,11 @@ mod tests {
         // One that is past its last check keeps the folder until it ends.
         let folder = std::fs::canonicalize(&target).unwrap();
         let held = lock_folder(&app, &folder).unwrap().unwrap();
-        assert_eq!(status_of(&sync(&app, &target), "s"), SyncStatus::Error);
+        delete_skill(&app, "s").unwrap();
+        assert_eq!(status_of(&sync(&app, &target), ""), SyncStatus::Error);
         assert_eq!(deployed(), body("second"));
         drop(held);
-        assert_eq!(status_of(&sync(&app, &target), "s"), SyncStatus::Updated);
+        assert_eq!(status_of(&sync(&app, &target), "s"), SyncStatus::Removed);
     }
 
     #[test]

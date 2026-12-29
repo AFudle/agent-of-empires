@@ -1360,24 +1360,38 @@ impl AnchoredDir {
 
     /// Remove only a caller-owned staging tree, without following its links.
     pub(crate) fn remove_staged_dir(&self, relative: &Path) -> Result<()> {
+        self.remove_staged_dir_with(relative, &|| {})
+    }
+
+    /// [`Self::remove_staged_dir`], calling `progressed` before each entry in the tree.
+    pub(crate) fn remove_staged_dir_with(
+        &self,
+        relative: &Path,
+        progressed: &dyn Fn(),
+    ) -> Result<()> {
         let (parent, leaf) = self.open_parent(relative)?;
         let child = match self.child(relative) {
             Ok(child) => child,
             Err(error) if missing_or_hostile(&error) => return self.remove_file(relative),
             Err(error) => return Err(error),
         };
-        child.remove_contents()?;
+        child.remove_contents_with(progressed)?;
         unlinkat(&parent, leaf.as_os_str(), UnlinkatFlags::RemoveDir)
             .context("removing anchored staging directory")
     }
 
     /// Empty the pinned directory, never reopening its replaceable root path.
     pub(crate) fn remove_contents(&self) -> Result<()> {
+        self.remove_contents_with(&|| {})
+    }
+
+    fn remove_contents_with(&self, progressed: &dyn Fn()) -> Result<()> {
         for name in self.read_dir(Path::new(""), usize::MAX)? {
+            progressed();
             let path = Path::new(&name);
             match self.child(path) {
                 Ok(child) => {
-                    child.remove_contents()?;
+                    child.remove_contents_with(progressed)?;
                     unlinkat(&self.fd, name.as_os_str(), UnlinkatFlags::RemoveDir)
                         .context("removing emptied anchored child")?;
                 }

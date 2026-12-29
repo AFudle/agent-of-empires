@@ -413,9 +413,9 @@ or adopting from it answers `503 skill_root_unavailable`, and a sync reports one
 unless the sync names the root in `locations`: AoE cannot compare a silent folder
 with the one you reviewed, so it refuses the whole sync with the same `503` and
 writes nothing. A folder that answers while a read or copy inside it makes no
-progress for ten seconds is treated the same way until that work ends. Work that
-was given up changes nothing more, except to finish a skill it was already
-swapping in.
+progress for ten seconds is treated the same way until that work ends. A sync that
+was given up starts no other skill: it removes its unfinished copy, or finishes
+the skill it was already swapping in.
 
 `exists` says whether the root's folder is there. It is false when the folder did
 not answer. A sync creates a missing folder.
@@ -498,7 +498,8 @@ conflict's outcome. When one has moved, or does not answer
 (`503 skill_root_unavailable`), the whole sync is refused and nothing is written.
 
 One sync at a time writes to a folder. Another waits up to five seconds, then
-reports an `error` outcome for each skill and changes nothing there.
+reports an `error` outcome for each skill, or one with an empty `directory` when
+AoE manages none, and changes nothing there.
 
 A sync and an adopt also take an optional `profile`: when the daemon serves
 another one, the request is refused with `409 profile_not_served`.
