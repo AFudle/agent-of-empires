@@ -1763,18 +1763,17 @@ pub(crate) async fn create_session_with(
         let guard = lock.lock_owned().await;
         let existing = {
             let instances = state.instances.read().await;
-            find_by_idempotency_key(&instances, key).map(|inst| {
-                (
-                    inst.id.clone(),
-                    inst.status == crate::session::Status::Creating,
-                )
-            })
+            find_by_idempotency_key(&instances, key).map(|inst| (inst.id.clone(), inst.status))
         };
-        if let Some((id, unfinished)) = existing {
-            if unfinished {
+        if let Some((id, status)) = existing {
+            use crate::session::Status;
+            // A failed create whose rollback is unconfirmed keeps its row, in `Error`.
+            if matches!(status, Status::Creating | Status::Error) {
                 if let Some(failure) = state.create_progress.recent_failure(key) {
                     return create_failure_response(failure);
                 }
+            }
+            if status == Status::Creating {
                 return crate::server::api::api_error_with_code_header(crate::daemon::ApiErrorCode::CreateOutcomeUnknown,
                     "The prior creation is not finalized. Check its outcome before launching it again.");
             }
@@ -2799,10 +2798,13 @@ pub(super) async fn run_create_task<T>(
     result
 }
 
-/// A create whose image pull was cancelled for everyone, or whose store is linked, provisioned
-/// nothing. A same-key retry may run again once the image can be pulled or the link is fixed.
+/// A create whose image pull was cancelled for everyone, or whose store is linked, and that left
+/// nothing behind. A same-key retry may run again once the image can be pulled or the link is fixed.
 fn may_run_again(e: &anyhow::Error) -> bool {
     use crate::containers::error::DockerError;
+    if e.is::<crate::server::session_spawn::RollbackUnconfirmed>() {
+        return false;
+    }
     create_cause(e).0.chain().any(|cause| {
         cause.is::<crate::session::SandboxStoreLinked>()
             || cause
@@ -2876,16 +2878,18 @@ pub(super) fn create_failure(
     // A refusal the caller corrects and resends under the same idempotency key must not
     // be frozen into the replay map: recording it would make every later attempt on that
     // key short-circuit on the first refusal for a whole FAILURE_TTL. `HooksNeedTrust` is
-    // the same contract, and so is each refusal this branch added.
-    if e.downcast_ref::<HooksNeedTrust>().is_some()
-        || e.downcast_ref::<CreationTrustChanged>().is_some()
-        || sandbox_refusal(e).is_some()
-        || e.downcast_ref::<crate::server::session_service::CreationCancelled>()
-            .is_some()
-        || e.downcast_ref::<crate::session::NativeStoreUnavailable>()
-            .is_some()
-        || e.downcast_ref::<crate::session::LaunchFinalizationPending>()
-            .is_some()
+    // the same contract, and so is each refusal this branch added. One whose rollback is
+    // unconfirmed is kept, so its retry isn't answered from the row left behind.
+    if !e.is::<crate::server::session_spawn::RollbackUnconfirmed>()
+        && (e.downcast_ref::<HooksNeedTrust>().is_some()
+            || e.downcast_ref::<CreationTrustChanged>().is_some()
+            || sandbox_refusal(e).is_some()
+            || e.downcast_ref::<crate::server::session_service::CreationCancelled>()
+                .is_some()
+            || e.downcast_ref::<crate::session::NativeStoreUnavailable>()
+                .is_some()
+            || e.downcast_ref::<crate::session::LaunchFinalizationPending>()
+                .is_some())
     {
         return None;
     }

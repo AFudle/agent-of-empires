@@ -6569,9 +6569,17 @@ async fn a_linked_store_refusal_is_not_replayed() {
     let failure = create_failure(&in_hook(), stage, "ref").unwrap();
     assert_eq!(failure.status, StatusCode::CONFLICT);
     let registry = crate::server::create_progress::CreateProgressRegistry::default();
+    let left_behind = in_hook().context(crate::server::session_spawn::RollbackUnconfirmed);
     for (key, error, replayed) in [
         ("linked", linked.clone().into(), false),
         ("in a hook", in_hook(), false),
+        ("left behind", left_behind, true),
+        (
+            "cancelled and left behind",
+            anyhow::Error::new(crate::server::session_service::CreationCancelled)
+                .context(crate::server::session_spawn::RollbackUnconfirmed),
+            true,
+        ),
         ("other", anyhow::anyhow!("boom"), true),
     ] {
         let create = async { Err::<(), _>(error) };
