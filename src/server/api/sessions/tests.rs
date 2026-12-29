@@ -5230,15 +5230,18 @@ fn reloaded_with_apple_evidence(
     reloaded
 }
 
-/// Leaves only the test's own commands and the system's on the `PATH`, without `container`.
+/// Leaves only the test's own commands and the system's on the `PATH`, also for a login shell,
+/// so the host's `container` is not found either. A host may keep tmux beside it.
 #[cfg(unix)]
 fn uninstall_apple_container(root: &std::path::Path) -> crate::session::test_support::EnvGuard {
     let bin = root.join("bin");
     std::fs::remove_file(bin.join("container")).unwrap();
-    crate::session::test_support::EnvGuard::set(&[(
-        "PATH",
-        format!("{}:/usr/bin:/bin", bin.display()),
-    )])
+    if let Ok(tmux) = which::which("tmux") {
+        std::os::unix::fs::symlink(tmux, bin.join("tmux")).unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    std::fs::write(root.join(".profile"), format!("export PATH='{path}'\n")).unwrap();
+    crate::session::test_support::EnvGuard::set(&[("PATH", path)])
 }
 
 #[cfg(unix)]
