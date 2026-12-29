@@ -8303,6 +8303,7 @@ contains = "transcript"
             "Claude Code\n{rule}\n\u{276f} \x1b[2mTry \"fix lint\"\x1b[0m\n{rule}\n{footer}"
         );
         let quoted = format!("What's new\nFixed \"esc to interrupt\" hint\n{welcome}");
+        let working = format!("\u{2736} Working\u{2026} (4s \u{b7} \u{2193} 88 tokens)\n{quoted}");
         let viewer = format!("Showing detailed transcript\nctrl+o to toggle\n{footer}");
         let opencode = include_str!("../../tests/fixtures/opencode/idle/002_mini.txt")
             .lines()
@@ -8346,7 +8347,8 @@ contains = "transcript"
             ),
             // Claude's drawn box outranks a waiting hook.
             ("welcome", "claude", "", &welcome, [yes, yes, hold, yes]),
-            ("quoted", "claude", "", &quoted, [yes, hold, hold, hold]),
+            ("quoted", "claude", "", &quoted, [yes, yes, hold, hold]),
+            ("working", "claude", "", &working, [yes, hold, hold, hold]),
             (
                 "welcome",
                 "opencode",

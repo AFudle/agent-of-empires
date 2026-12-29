@@ -1334,9 +1334,11 @@ impl Instance {
             }
             // A launch clears the hook and a turn writes it, so without a write a busy core rule
             // matched text the welcome screen or a resumed transcript quotes, which never clears.
+            // A startup hook may write `idle`, which frees only the free-text hint rule.
             Some((Some(Status::Running), rule))
-                if hook.is_none()
-                    && rule != tmux::CONFIGURED_RULE
+                if hook.is_none_or(|hook| {
+                    hook.status == Status::Idle && rule == "interrupt_hint_wrapped"
+                }) && rule != tmux::CONFIGURED_RULE
                     && crate::agents::native_definition(&self.tool)
                         .is_some_and(|agent| agent.hook_config.is_some())
                     && !self.plugin_rules_read_pane() =>
