@@ -265,25 +265,52 @@ pub fn discard_sandbox_container_after_move(instance: &super::Instance) {
     }
 }
 
-/// Stop, but retain, the container. Run outside UI threads and publication locks.
+/// Stop, but retain, every container of the session: the agent may still run in an older one.
+/// Each is tried. A failure is reported when that container runs, is the one in use, or is where
+/// the agent last ran. Run outside UI threads and publication locks.
 pub fn stop_sandbox_container(instance: &super::Instance) -> anyhow::Result<()> {
+    use crate::containers::error::DockerError;
+
     if !instance.is_sandboxed() {
         return Ok(());
     }
     let session_id = &instance.id;
-    let container = instance.sandbox_container();
-    match container.probe_running() {
-        Probe::NotRunning => return Ok(()),
-        Probe::Running => {}
-        Probe::Unknown(error) => {
-            tracing::warn!(target: "containers.runtime", session = %session_id,
-                "container state is unknown; attempting stop: {error}");
+    let in_use = instance.sandbox_container().runtime().kind;
+    let agent = instance.agent_container_runtime();
+    let mut containers = instance.sandbox_containers();
+    if let Some(runtime) = &agent {
+        if !containers
+            .iter()
+            .any(|container| container.runtime().kind == runtime.kind)
+        {
+            containers.push(DockerContainer::new(session_id, "", runtime.clone()));
         }
     }
-    match container.stop() {
-        Ok(()) | Err(crate::containers::error::DockerError::ContainerNotFound(_)) => Ok(()),
-        Err(error) => Err(error.into()),
+    let mut failure = None;
+    for container in &containers {
+        let kind = container.runtime().kind;
+        let running = match container.probe_running() {
+            Probe::NotRunning => continue,
+            Probe::Running => true,
+            Probe::Unknown(error) => {
+                tracing::warn!(target: "containers.runtime", session = %session_id, ?kind,
+                    "container state is unknown; attempting stop: {error}");
+                false
+            }
+        };
+        let error = match container.stop() {
+            Ok(()) | Err(DockerError::ContainerNotFound(_)) => continue,
+            Err(error) => error,
+        };
+        tracing::warn!(target: "containers.runtime", session = %session_id, ?kind, %error,
+            "could not stop a sandbox container");
+        let agent_ran_here = agent.as_ref().is_some_and(|runtime| runtime.kind == kind)
+            && !matches!(error, DockerError::NotInstalled);
+        if running || kind == in_use || agent_ran_here {
+            failure.get_or_insert(error);
+        }
     }
+    failure.map_or(Ok(()), |error| Err(error.into()))
 }
 
 /// Stop, but retain, the container this row pinned. Unpinned or replaced containers are

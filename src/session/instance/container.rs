@@ -555,6 +555,16 @@ impl Instance {
         containers.swap_remove(reachable.unwrap_or(0))
     }
 
+    /// The runtime the agent's last launch ran in. A native launch leaves it only in its
+    /// execution, which [`Self::sandbox_containers`] does not read.
+    pub(crate) fn agent_container_runtime(&self) -> Option<containers::ContainerRuntime> {
+        let container = match (&self.active_execution, &self.sandbox_launch) {
+            (Some(active), _) => active.container.as_ref(),
+            (None, launch) => launch.as_ref().map(|launch| &launch.container),
+        };
+        container.map(|container| container.runtime.runtime())
+    }
+
     /// Refuses when removing the session's containers would delete the only copy of its
     /// conversation. Returns the containers it checked: an automatic removal removes only those,
     /// because the runtime setting may change before the next [`Self::sandbox_containers`].
