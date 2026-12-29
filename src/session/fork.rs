@@ -302,6 +302,19 @@ fn builtin_forks(name: &str) -> bool {
     builtin_acp_registry().get(name).is_some() && native_structured_fork(name)
 }
 
+/// Whether `agent_detect_as` sends `name` to another row than its own. Another spelling of
+/// its own row launches the same adapter.
+fn inherits_another_row(
+    registry: &crate::acp::AgentRegistry,
+    name: &str,
+    session: &crate::session::config::SessionConfig,
+) -> bool {
+    let row = |name: &str| registry.resolved(name).map(|row| &row.id);
+    registry
+        .inherited_base(name, &session.agent_detect_as)
+        .is_some_and(|base| row(&base) != row(name))
+}
+
 /// The built-in tool behind adapter `name`: its own, or the one the registry row it launches
 /// takes over under another id.
 fn adapter_native_tool(
@@ -312,10 +325,7 @@ fn adapter_native_tool(
     use crate::agents::terminal_tool_for_acp_agent;
     terminal_tool_for_acp_agent(name).or_else(|| {
         // `agent_detect_as` proves nothing about what a custom agent runs.
-        if registry
-            .inherited_base(name, &session.agent_detect_as)
-            .is_some()
-        {
+        if inherits_another_row(registry, name, session) {
             return None;
         }
         let row = registry.launched_row(name, session)?;
@@ -412,15 +422,10 @@ pub fn configured_structured_fork_capable(
     {
         return false;
     }
-    if !session.agent_acp_cmd.contains_key(resolved) {
-        match registry.inherited_base(resolved, &session.agent_detect_as) {
-            None => return structured_fork_capable(registry, tool, Some(resolved)),
-            // Redirected to another name of its own row, which runs the same adapter.
-            Some(base) if row(&base).map(|r| &r.id) == row(resolved).map(|r| &r.id) => {
-                return structured_fork_capable(registry, tool, Some(&base));
-            }
-            Some(_) => {}
-        }
+    if !session.agent_acp_cmd.contains_key(resolved)
+        && !inherits_another_row(registry, resolved, session)
+    {
+        return structured_fork_capable(registry, tool, Some(resolved));
     }
     session
         .agent_acp_cmd
@@ -1131,6 +1136,18 @@ mod tests {
             let aliased = rename(registry("claude", extra), "claude", "claude-acp");
             let reason = sandbox_fork_refusal_for(&aliased, tool, Some("claude-acp"), &plain);
             assert_eq!(reason.is_none(), forks, "{tool} {extra}: {reason:?}");
+        }
+        // A takeover's alias that inherits a base is judged by the row that base launches.
+        let takeover = registry("claude", "aliases = [\"claude-work\"]\n");
+        for (base, forks) in [("claude", true), ("codex", false)] {
+            let mut inherited = crate::session::config::SessionConfig::default();
+            inherited
+                .agent_detect_as
+                .insert("claude-work".into(), base.into());
+            for (tool, agent_name) in [("claude", Some("claude-work")), ("claude-work", None)] {
+                let reason = sandbox_fork_refusal_for(&takeover, tool, agent_name, &inherited);
+                assert_eq!(reason.is_none(), forks, "{tool} as {base}: {reason:?}");
+            }
         }
         let renamed = rename(registry("zzzeta", ""), "zzzeta", "zeta-acp");
         let mut by_id = crate::session::config::SessionConfig::default();
