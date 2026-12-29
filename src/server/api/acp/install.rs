@@ -143,10 +143,11 @@ pub(super) async fn container_running(session_id: &str) -> bool {
 /// PATH entries are first made absolute, without a repeated or trailing slash or a `.` step. Shells
 /// disagree on how `command -v` spells a relative one, a link's target or a later `cd` would read it
 /// from another directory, and the `bin` checks compare the text. `..` stays, as it can follow a link.
+/// The `:` appended to `f` keeps a last empty entry, which field splitting would drop.
 macro_rules! container_prefix {
     () => {
         concat!(
-            r#"IFS=:; set -f; q=; for e in $PATH; do case $e in /*) ;; ""|.) e=$PWD;; "#,
+            r#"f=$PATH:; IFS=:; set -f; q=; for e in $f; do case $e in /*) ;; ""|.) e=$PWD;; "#,
             r#"*) e=$PWD/${e#./};; esac; while :; do case $e in *//*) e=${e%%//*}/${e#*//};; "#,
             r#"*/./*) e=${e%%/./*}/${e#*/./};; */.) e=${e%.};; ?*/) e=${e%/};; *) break;; esac; done; "#,
             r#"q=$q${q:+:}$e; done; unset IFS; set +f; PATH=$q; "#,
@@ -1515,6 +1516,15 @@ allowlist = ["ZZ_KEY"]
                 &["./bin", "usr/bin"],
                 ".",
             ),
+            // The copy is in the launch directory, which a last empty entry names.
+            (
+                "trailing colon",
+                "asdf/node",
+                "shims/npm",
+                "local/bin/zeta",
+                &["shims", "usr/bin"],
+                "local",
+            ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let at = |rel: &str| root.path().join(rel);
@@ -1541,7 +1551,7 @@ allowlist = ["ZZ_KEY"]
                     std::fs::set_permissions(at(rel), mode).unwrap();
                 }
             }
-            let path = std::env::join_paths(
+            let mut path = std::env::join_paths(
                 path.iter()
                     // A relative entry stays as a sandbox environment would spell it.
                     .map(|dir| match dir.starts_with('.') {
@@ -1551,6 +1561,13 @@ allowlist = ["ZZ_KEY"]
                     .chain(["/usr/bin".into(), "/bin".into()]),
             )
             .unwrap();
+            let cwd = match layout {
+                "trailing colon" => {
+                    path.push(":");
+                    at("local/bin")
+                }
+                _ => root.path().to_path_buf(),
+            };
             // The shim's own bin dir is off PATH, so a plain link there can't be found.
             let found = want != "asdf/node";
             // npm can't replace a copy outside a `bin` dir, so a core install reports it.
@@ -1566,9 +1583,9 @@ allowlist = ["ZZ_KEY"]
                 let output = std::process::Command::new("/bin/sh")
                     .args(args)
                     .env("PATH", &path)
-                    .current_dir(root.path())
+                    .current_dir(&cwd)
                     // bash as `sh` names a symlinked directory the way `PWD` does.
-                    .env("PWD", root.path())
+                    .env("PWD", &cwd)
                     .stdin(input)
                     .output()
                     .unwrap();
@@ -1615,7 +1632,7 @@ allowlist = ["ZZ_KEY"]
             // Shells spell a hit under a relative entry differently.
             let ran = run(&find, b"", true);
             match want {
-                _ if want == "." || layout == "untidy entry" => {
+                _ if want == "." || matches!(layout, "untidy entry" | "trailing colon") => {
                     assert!(ran.ends_with("own-zeta\nran\n"), "{layout}: {ran}")
                 }
                 _ => assert_eq!(
