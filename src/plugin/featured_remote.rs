@@ -104,11 +104,13 @@ pub const FOLLOW_INTERVAL: Duration = Duration::from_secs(60);
 /// Reloads the registry when the stored list is not the one `applied` names. Any aoe process
 /// may have stored it, also before this one loaded its registry, so start with `None`.
 /// While the config cannot be read, only the withdrawals apply, and the reload stays due.
+/// Without a due list it retries a failed cleanup of terminal views, whoever ran it.
 /// Returns whether a list was due. The caller then reconciles its workers, even when another
 /// reload already took the withdrawn plugin out of the registry.
 pub async fn apply_stored(applied: &mut Option<u64>) -> bool {
     let stored = cached_serial();
     if stored == *applied {
+        let _ = tokio::task::spawn_blocking(super::page_terminal::retry_failed_cleanup).await;
         return false;
     }
     let reloaded = reload().await.is_some();

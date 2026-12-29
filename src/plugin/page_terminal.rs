@@ -2,6 +2,7 @@
 //! kept until the plugin no longer provides it.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{bail, Context, Result};
@@ -24,6 +25,9 @@ use crate::tmux::{
 /// Keeps a start from landing between a cleanup's read of the plugins and its kills. Holds whether
 /// a view may be running, at first from an earlier Daemon, so that cleanup asks tmux only then.
 static PANES: Mutex<bool> = Mutex::new(true);
+
+/// The last cleanup left a view that it could not check or stop.
+static CLEANUP_FAILED: AtomicBool = AtomicBool::new(false);
 
 fn lock() -> MutexGuard<'static, bool> {
     PANES.lock().unwrap_or_else(|error| error.into_inner())
@@ -211,24 +215,36 @@ pub fn stop_undeclared() {
     if !*may_run {
         return;
     }
+    CLEANUP_FAILED.store(true, Ordering::Relaxed);
     match try_stop_undeclared() {
-        Ok(found) => *may_run = found,
+        Ok(Some(found)) => {
+            *may_run = found;
+            CLEANUP_FAILED.store(false, Ordering::Relaxed);
+        }
+        Ok(None) => {}
         Err(error) => {
             tracing::warn!(target: "plugin.host", "could not clean up plugin terminal views: {error:#}")
         }
     }
 }
 
-/// Whether a view may be running. They are listed before the plugins are read, so one whose plugin
-/// was turned on in between isn't taken for undeclared.
-fn try_stop_undeclared() -> Result<bool> {
+/// For the followers, which look every minute: no caller of a cleanup tries it again itself.
+pub(super) fn retry_failed_cleanup() {
+    if CLEANUP_FAILED.load(Ordering::Relaxed) {
+        stop_undeclared();
+    }
+}
+
+/// Whether a view may be running, or `None` when this has to be tried again. They are listed before
+/// the plugins are read, so one whose plugin was turned on in between isn't taken for undeclared.
+fn try_stop_undeclared() -> Result<Option<bool>> {
     let prefix = name_prefix()?;
     let Some(running) = running_by_kind(SessionKind::Page, &prefix)? else {
-        return Ok(true);
+        return Ok(None);
     };
     let running: Vec<&str> = running.keys().map(String::as_str).collect();
     if running.is_empty() {
-        return Ok(false);
+        return Ok(Some(false));
     }
     // Asked twice: an update that ends while the config and the plugins are read can make an active
     // plugin look unapproved.
@@ -255,18 +271,20 @@ fn try_stop_undeclared() -> Result<bool> {
                 Ok(names)
             }
         })?;
+    let mut stopped = true;
     for name in stale {
         match stop(name) {
             Ok(()) => {
                 tracing::info!(target: "plugin.host", session = name, "stopped plugin terminal view")
             }
             Err(error) => {
+                stopped = false;
                 tracing::warn!(target: "plugin.host", session = name, "could not stop plugin terminal view: {error:#}")
             }
         }
     }
     crate::tmux::refresh_session_cache();
-    Ok(true)
+    Ok(stopped.then_some(true))
 }
 
 /// The views among `running` whose page no active plugin declares.
@@ -575,9 +593,30 @@ mod tests {
         cleanup.join().unwrap();
         assert_eq!(probe_pane(updated.name()), PaneProbe::Alive);
 
+        // The follower stops a view that tmux errors kept, although its list already applies.
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let apply = crate::plugin::featured_remote::apply_stored;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let left = view("acme.gone");
+        let mut applied = Some(1);
+        let tmux = home.path().join("tmux");
+        let path = std::env::var("PATH").unwrap();
+        for (failing, due) in [("list-panes", true), ("kill-session", false)] {
+            let script = format!(
+                "#!/bin/sh\ncase \"$*\" in *{failing}*) exit 1;; esac\nPATH='{path}' exec tmux \"$@\"\n"
+            );
+            std::fs::write(&tmux, script).unwrap();
+            std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let shadowed = format!("{}:{path}", home.path().display());
+            let _path = EnvGuard::set(&[("PATH", &shadowed)]);
+            assert_eq!(runtime.block_on(apply(&mut applied)), due, "{failing}");
+            assert_ne!(probe_pane(left.name()), PaneProbe::Missing, "{failing}");
+        }
+        assert!(!runtime.block_on(apply(&mut applied)));
+        assert_eq!(probe_pane(left.name()), PaneProbe::Missing);
+
         // A withdrawal ends only its own view while the config cannot be read, also without a
         // worker host and when a reload already took the plugin out of the registry.
-        let _reload = crate::plugin::ReloadRegistryOnDrop;
         let index = home.path().join("featured.toml");
         let entry = format!("[plugins.\"{ID}\"]\nsource = \"gh:acme/board\"\nversions = {{}}\n");
         std::fs::write(&index, entry + "revoked = [\"1.0.0\"]\n").unwrap();
@@ -590,8 +629,6 @@ mod tests {
         std::fs::write(app_dir.join("plugins.lock"), lock).unwrap();
         crate::plugin::reload_registry();
         std::fs::write(app_dir.join("config.toml"), "not toml").unwrap();
-        let apply = crate::plugin::featured_remote::apply_stored;
-        let runtime = tokio::runtime::Runtime::new().unwrap();
         assert!(runtime.block_on(apply(&mut Some(1))));
         assert_eq!(probe_pane(updated.name()), PaneProbe::Missing);
         assert_eq!(probe_pane(updating.name()), PaneProbe::Alive);
