@@ -1,5 +1,6 @@
 //! Update-availability checks for installed external plugins.
 
+use anyhow::{Context, Result};
 use serde::Serialize;
 
 use super::featured::{FeaturedIndex, Withdrawn};
@@ -7,6 +8,7 @@ use super::fetch::FetchedPlugin;
 use super::install::ReservedNamespaceRefusal;
 use super::lockfile::{LockedPlugin, Lockfile};
 use super::source::PluginSource;
+use crate::session::Config;
 use crate::update::is_newer_version;
 
 #[derive(Debug, Clone, Serialize)]
@@ -30,15 +32,19 @@ struct Target {
 }
 
 /// Downloads the featured list first, so only for a check that the user asked for.
-pub async fn outdated() -> Vec<UpdateStatus> {
-    let sources = crate::session::Config::load_or_warn().plugins;
-    if sources
+/// Fails without a readable config, which names the installed plugins.
+pub async fn outdated() -> Result<Vec<UpdateStatus>> {
+    let config = Config::load().context(
+        "Could not check for updates, because the AoE configuration could not be read. Your plugins did not change. Fix it, then check again.",
+    )?;
+    if config
+        .plugins
         .values()
         .any(|p| p.source.as_deref().is_some_and(|s| s.starts_with("gh:")))
     {
         super::featured_remote::refresh().await;
     }
-    let statuses = check_installed().await;
+    let statuses = check_installed(&config).await;
     // Clients show this beside the registry, which may not have the new list yet.
     let registry = super::registry();
     if statuses
@@ -47,19 +53,19 @@ pub async fn outdated() -> Vec<UpdateStatus> {
     {
         super::featured_remote::reload().await;
     }
-    statuses
+    Ok(statuses)
 }
 
 /// [`outdated`] against the featured list already on this host.
-pub(super) async fn check_installed() -> Vec<UpdateStatus> {
+pub(super) async fn check_installed(config: &Config) -> Vec<UpdateStatus> {
     // Not from the registry, which leaves out a withdrawn plugin.
-    let targets: Vec<Target> = crate::session::Config::load_or_warn()
+    let targets: Vec<Target> = config
         .plugins
-        .into_iter()
+        .iter()
         .filter_map(|(id, plugin)| {
             Some(Target {
-                id,
-                source: plugin.source?,
+                id: id.clone(),
+                source: plugin.source.clone()?,
                 dev: plugin.dev,
             })
         })

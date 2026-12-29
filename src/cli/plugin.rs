@@ -563,7 +563,7 @@ async fn run_discover(query: Option<&str>) -> Result<()> {
 }
 
 async fn run_outdated() -> Result<()> {
-    let statuses = crate::plugin::update_check::outdated().await;
+    let statuses = crate::plugin::update_check::outdated().await?;
     if statuses.is_empty() {
         println!("No external plugins installed.");
         return Ok(());
@@ -604,6 +604,15 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn outdated_fails_when_the_config_cannot_be_read() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        let config = crate::session::get_app_dir().unwrap().join("config.toml");
+        std::fs::write(config, "not toml").unwrap();
+        assert!(run_outdated().await.is_err());
+    }
 
     #[cfg(unix)]
     #[tokio::test]

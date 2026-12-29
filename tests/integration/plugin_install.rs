@@ -197,6 +197,7 @@ api_version = 2
     let needs_update = || async {
         update_check::outdated()
             .await
+            .unwrap()
             .into_iter()
             .find(|s| s.id == "acme.local")
             .expect("present")
@@ -421,6 +422,7 @@ async fn unverified_github_sources_require_confirmation_without_yes() {
 async fn status_of(id: &str) -> agent_of_empires::plugin::update_check::UpdateStatus {
     update_check::outdated()
         .await
+        .unwrap()
         .into_iter()
         .find(|s| s.id == id)
         .unwrap_or_else(|| panic!("{id} is present"))
@@ -555,7 +557,7 @@ async fn outdated_advertises_only_featured_pinned_releases() {
     std::fs::write(&index, &revoked).unwrap();
 
     // Automatic updates replace it without asking.
-    let sweep = agent_of_empires::plugin::auto_update::sweep(None).await;
+    let sweep = agent_of_empires::plugin::auto_update::sweep(&Config::load().unwrap(), None).await;
     assert_eq!(sweep.applied, [id], "{sweep:?}");
     assert!(load_registry().get(id).is_some());
 
@@ -1188,7 +1190,7 @@ async fn auto_update_applies_clean_github_update() {
     install::install("gh:acme/upd@main", true, false)
         .await
         .unwrap();
-    let before = update_check::outdated().await;
+    let before = update_check::outdated().await.unwrap();
     let s = before.iter().find(|s| s.id == "acme.upd").expect("present");
     assert!(
         !s.needs_update && s.error.is_none(),
@@ -1197,12 +1199,12 @@ async fn auto_update_applies_clean_github_update() {
 
     // A clean (no consent change) newer version on the remote.
     push_new_commit(base.path(), "acme", "upd", &[("aoe-plugin.toml", &v2)]);
-    let after = update_check::outdated().await;
+    let after = update_check::outdated().await.unwrap();
     let s = after.iter().find(|s| s.id == "acme.upd").expect("present");
     assert!(s.needs_update, "new commit detected: {s:?}");
     let rec = std::sync::Arc::new(RecordingNotifier::default());
     let notifier: std::sync::Arc<dyn auto_update::UpdateNotifier> = rec.clone();
-    let summary = auto_update::sweep(Some(&notifier)).await;
+    let summary = auto_update::sweep(&Config::load().unwrap(), Some(&notifier)).await;
     assert_eq!(summary.applied, vec!["acme.upd".to_string()], "{summary:?}");
     assert_eq!(
         rec.applied.lock().unwrap().as_slice(),
@@ -1328,6 +1330,25 @@ impl auto_update::UpdateNotifier for RecordingNotifier {
     }
 }
 
+/// A sweep that lost the config midway reports a failure, so that the Daemon tries again.
+#[tokio::test]
+#[serial]
+async fn a_sweep_fails_when_the_config_becomes_unreadable() {
+    let _home = isolate();
+    let src = tempfile::tempdir().unwrap();
+    let manifest = "id = \"acme.local\"\nname = \"Local\"\nversion = \"0.1.0\"\napi_version = 2\n";
+    let dir = write_plugin_dir(src.path(), manifest);
+    install::install(dir.to_str().unwrap(), true, false)
+        .await
+        .unwrap();
+    std::fs::write(dir.join("added.txt"), "changed").unwrap();
+    let mut config = Config::load().unwrap();
+    config.updates.auto_update_plugins = true;
+    let path = agent_of_empires::session::get_app_dir().unwrap();
+    std::fs::write(path.join("config.toml"), "not toml").unwrap();
+    assert!(!auto_update::run_if_enabled(&config, None).await);
+}
+
 #[tokio::test]
 #[serial]
 async fn sweep_notifies_then_respects_a_dismissal() {
@@ -1342,7 +1363,7 @@ async fn sweep_notifies_then_respects_a_dismissal() {
     // First sweep: not dismissed, so the consent-needed skip notifies.
     let rec = std::sync::Arc::new(RecordingNotifier::default());
     let notifier: std::sync::Arc<dyn auto_update::UpdateNotifier> = rec.clone();
-    auto_update::sweep(Some(&notifier)).await;
+    auto_update::sweep(&Config::load().unwrap(), Some(&notifier)).await;
     assert_eq!(
         rec.needs_approval.lock().unwrap().as_slice(),
         ["acme.upd".to_string()],
@@ -1362,7 +1383,7 @@ async fn sweep_notifies_then_respects_a_dismissal() {
     install::dismiss_update("acme.upd", &fingerprint).unwrap();
     let rec2 = std::sync::Arc::new(RecordingNotifier::default());
     let notifier2: std::sync::Arc<dyn auto_update::UpdateNotifier> = rec2.clone();
-    auto_update::sweep(Some(&notifier2)).await;
+    auto_update::sweep(&Config::load().unwrap(), Some(&notifier2)).await;
     assert!(
         rec2.needs_approval.lock().unwrap().is_empty(),
         "a dismissed version does not re-notify",

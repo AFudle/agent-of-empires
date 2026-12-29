@@ -828,7 +828,18 @@ pub async fn plugin_updates(State(state): State<std::sync::Arc<AppState>>) -> Re
     if let Some(resp) = super::cityhall_block(&state) {
         return resp;
     }
-    Json(json!({ "updates": plugin::update_check::outdated().await })).into_response()
+    match plugin::update_check::outdated().await {
+        Ok(updates) => Json(json!({ "updates": updates })).into_response(),
+        Err(e) => {
+            tracing::warn!(target: "plugin.host", "plugin update check failed: {e:#}");
+            // Without the cause, which can quote the config.
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "config_unreadable",
+                e.to_string(),
+            )
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1947,6 +1958,19 @@ mod tests {
     use crate::plugin::install::UpdatePreview;
     use crate::session::{update_config, CapabilityGrant, Config, PluginConfig};
     use aoe_plugin_api::{PluginManifest, UiSlot};
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_update_check_without_a_readable_config_is_an_error() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        let state = crate::server::test_support::build_test_app_state(Vec::new());
+        let config = crate::session::get_app_dir().unwrap().join("config.toml");
+        std::fs::write(config, "secret = not toml").unwrap();
+        let response = plugin_updates(State(state)).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+        assert!(!String::from_utf8_lossy(&body.unwrap()).contains("secret"));
+    }
 
     #[cfg(unix)]
     #[tokio::test]

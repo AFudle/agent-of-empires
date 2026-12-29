@@ -58,7 +58,7 @@ pub struct SweepSummary {
     pub errors: Vec<(String, String)>,
 }
 
-/// Check outdated external plugins and apply only the clean updates. Logs each
+/// Check the external plugins in `config` and apply only the clean updates. Logs each
 /// outcome. Safe to call regardless of the setting; callers gate on it via
 /// [`run_if_enabled`].
 ///
@@ -68,9 +68,9 @@ pub struct SweepSummary {
 /// instead of only logging a CLI instruction, unless the user already dismissed
 /// that exact version. Without one, a running daemon is asked to reload each
 /// applied update.
-pub async fn sweep(notifier: Option<&Arc<dyn UpdateNotifier>>) -> SweepSummary {
+pub async fn sweep(config: &Config, notifier: Option<&Arc<dyn UpdateNotifier>>) -> SweepSummary {
     let mut summary = SweepSummary::default();
-    for status in update_check::check_installed().await {
+    for status in update_check::check_installed(config).await {
         if let Some(error) = &status.error {
             tracing::warn!(
                 target: "plugin.auto_update",
@@ -158,7 +158,7 @@ pub async fn run_if_enabled(config: &Config, notifier: Option<Arc<dyn UpdateNoti
     if !config.updates.auto_update_plugins {
         return true;
     }
-    let summary = sweep(notifier.as_ref()).await;
+    let summary = sweep(config, notifier.as_ref()).await;
     tracing::info!(
         target: "plugin.auto_update",
         applied = summary.applied.len(),

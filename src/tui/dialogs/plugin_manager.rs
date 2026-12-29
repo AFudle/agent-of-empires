@@ -90,7 +90,7 @@ enum Mode {
 /// A network task polled by [`PluginManagerDialog::tick`], spawned so a dead
 /// remote cannot freeze the UI.
 enum Pending {
-    Updates(oneshot::Receiver<Vec<UpdateStatus>>),
+    Updates(oneshot::Receiver<anyhow::Result<Vec<UpdateStatus>>>),
     Discover(oneshot::Receiver<Result<Vec<DiscoveryResult>, String>>),
     Preview(oneshot::Receiver<Result<(crate::acp::client::HttpClient, UpdatePreview), String>>),
     Apply(tokio::sync::watch::Receiver<UpdateObservation>),
@@ -1055,6 +1055,8 @@ impl PluginManagerDialog {
         if self.pending.is_some() {
             return;
         }
+        // The last results stay if this check fails, and no longer match the old `checked`.
+        self.drop_stale_updates();
         self.checked = Lockfile::load().unwrap_or_default();
         let (tx, rx) = oneshot::channel();
         tokio::spawn(async move {
@@ -1268,7 +1270,14 @@ impl PluginManagerDialog {
         };
         match pending {
             Pending::Updates(rx) => match rx.try_recv() {
-                Ok(statuses) => {
+                Ok(Err(e)) => {
+                    tracing::warn!(target: "plugin.host", "plugin update check failed: {e:#}");
+                    self.error = Some(e.to_string());
+                    self.pending = None;
+                    self.loading = None;
+                    true
+                }
+                Ok(Ok(statuses)) => {
                     // outdated() skips builtins, so an empty result means no
                     // external plugins; "all up to date" would read as if the
                     // builtin rows had been checked.
@@ -2588,7 +2597,7 @@ mod mouse_tests {
         assert_eq!(dialog.info, None);
 
         let (tx, rx) = oneshot::channel();
-        tx.send(vec![status.clone()]).ok();
+        tx.send(Ok(vec![status.clone()])).ok();
         dialog.pending = Some(Pending::Updates(rx));
         assert!(dialog.tick());
         assert!(
@@ -2612,6 +2621,36 @@ mod mouse_tests {
         crate::plugin::reload_registry();
         assert!(dialog.tick());
         assert!(dialog.updates.is_empty());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_update_check_without_a_readable_config_keeps_the_last_result() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        let mut dialog = PluginManagerDialog::embedded();
+        let status = UpdateStatus {
+            id: "acme.widget".into(),
+            source: "gh:acme/widget".into(),
+            current: "1.0.0".into(),
+            available: Some("1.1.0".into()),
+            needs_update: true,
+            withdrawn: None,
+            featured_revision: None,
+            error: None,
+        };
+        dialog.updates.insert(status.id.clone(), status);
+        let config = crate::session::get_app_dir().unwrap().join("config.toml");
+        std::fs::write(config, "not toml").unwrap();
+
+        dialog.start_update_check();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while dialog.pending.is_some() {
+            assert!(std::time::Instant::now() < deadline, "no result");
+            tokio::task::yield_now().await;
+            dialog.tick();
+        }
+        assert!(dialog.updates.contains_key("acme.widget"));
+        assert!(dialog.error.is_some() && dialog.info.is_none());
     }
 
     #[tokio::test]
