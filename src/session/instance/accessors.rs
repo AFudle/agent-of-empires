@@ -1458,6 +1458,10 @@ impl Instance {
             );
         }
         let pin = self.selected_claude_store_pin();
+        // A plugin agent loads a conversation with no recorded store without `agent_config_dir`.
+        let declared =
+            crate::agents::native_definition(crate::session::capture::store::native_name(agent))
+                .and_then(|_| self.declared_agent_config_dir_for(&self.tool));
         crate::session::capture::store::host_transcript_lookup(
             agent,
             &self.project_path,
