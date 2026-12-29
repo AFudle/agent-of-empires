@@ -783,8 +783,8 @@ mod tests {
         let mut unsynced = instance.clone();
         let profile_dir = crate::session::get_profile_dir("default").unwrap();
         let refused = tokio::task::spawn_blocking(move || {
-            crate::session::anchored_fs::FAIL_SYNC_ONCE
-                .set(Some(profile_dir.canonicalize().unwrap()));
+            // Compared as the store opened it: resolving `/tmp` on macOS would never match.
+            crate::session::anchored_fs::FAIL_SYNC_ONCE.set(Some(profile_dir));
             refused_start(&*store, &mut unsynced)
         })
         .await
