@@ -338,6 +338,19 @@ pub(super) struct EnvKeys {
     host: Vec<String>,
 }
 
+/// A plugin agent's store variable as the Daemon has it. The store lookup reads it, so the
+/// adapter gets it whether or not the plugin allowlists it. Sandboxed agents get none.
+fn plugin_store_env_pair(config: &SpawnConfig) -> Option<(String, String)> {
+    let native = crate::session::capture::store::native_name(config.store_agent()?);
+    if config.sandbox_info.is_some() || crate::agents::native_definition(native).is_some() {
+        return None;
+    }
+    let variable = config.launch_store()?.config_dir_env;
+    allowlisted_env_pairs_for(Some(std::slice::from_ref(&variable)))
+        .pop()
+        .filter(|(_, value)| !value.is_empty())
+}
+
 /// The env layers both spawn paths share, in precedence order, lowest first.
 /// `extra_path_dirs` are prepended to PATH so the adapter's own `node` lookups
 /// match its install. Neither `env_clear` nor the layers unique to one path
@@ -368,7 +381,10 @@ pub(super) fn apply_env_filter(
         cmd.env(name, value);
         keys.forwarded.push(name.to_string());
     }
-    for (key, value) in allowlisted_env_pairs(config) {
+    for (key, value) in allowlisted_env_pairs(config)
+        .into_iter()
+        .chain(plugin_store_env_pair(config))
+    {
         cmd.env(&key, value);
         keys.forwarded.push(key);
     }
@@ -1142,6 +1158,7 @@ mod tests {
     /// The installed plugins no longer name this agent's store: the launch still records under
     /// the declaration it was admitted with, which its environment was routed by.
     #[test]
+    #[serial_test::serial]
     fn native_snapshot_records_by_the_admitted_store() {
         use crate::acp::resolved_agent::ResolvedAcpAgent;
         let home = tempfile::tempdir().unwrap();
@@ -1161,6 +1178,15 @@ mod tests {
         let command = std::process::Command::new("/bin/true");
         let snapshot = native_store_snapshot(&config, &command, &environment).unwrap();
         assert_eq!(snapshot.stores, [home.join("work")]);
+
+        // A variable only the Daemon has reaches the adapter, allowlisted or not.
+        let _app_dir = crate::session::test_support::isolate_app_dir_at(&home);
+        let daemon = home.join("daemon");
+        let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", daemon.as_path())]);
+        let mut command = std::process::Command::new("/bin/true");
+        apply_env_filter(&mut command, &config, &[]);
+        let snapshot = native_store_snapshot(&config, &command, &[]).unwrap();
+        assert_eq!(snapshot.stores, [daemon]);
     }
 
     #[test]
