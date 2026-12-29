@@ -1471,6 +1471,16 @@ impl DaemonClient {
             .await
     }
 
+    pub async fn archive_unused(
+        &self,
+        body: &ArchiveUnusedBody,
+        epoch: &str,
+    ) -> Result<MutationReceipt<ArchiveUnusedOutcome>, DaemonClientError> {
+        let url = format!("{}/archive-unused", self.sessions_url);
+        let request = self.http.post(url).json(body).timeout(PURGE_DEADLINE);
+        self.request_mutation_with_outcome(request, epoch).await
+    }
+
     pub async fn mutate_profile(
         &self,
         mutation: &ProfileMutation,
@@ -1928,7 +1938,8 @@ async fn read_bounded_body(
     limit: usize,
 ) -> Result<Vec<u8>, DaemonClientError> {
     let limit = limit.min(isize::MAX as usize);
-    tokio::time::timeout_at(transport::response_deadline(response), async {
+    let deadline = transport::response_deadline(response);
+    tokio::time::timeout_at(deadline, async {
         if response
             .content_length()
             .is_some_and(|length| length > limit as u64)
@@ -1953,7 +1964,14 @@ async fn read_bounded_body(
         Ok(bytes)
     })
     .await
-    .map_err(|_| DaemonClientError::Timeout)?
+    .map_err(|_| {
+        tracing::debug!(
+            target: "daemon.client",
+            ?deadline,
+            "daemon response body deadline passed"
+        );
+        DaemonClientError::Timeout
+    })?
 }
 
 pub fn native_http_client(

@@ -725,11 +725,11 @@ Set the resume target for a session; an agent whose exact native resume AoE cann
 ###### **Arguments:**
 
 * `<IDENTIFIER>` — Session ID or title
-* `<SESSION_ID>` — Conversation to resume. An empty string requests a one-shot fresh start, which only a terminal session can take: a structured session keeps its ACP conversation and needs the native ID plus an explicit `--store` and a bound Claude conversation
+* `<SESSION_ID>` — Conversation to resume. An empty string requests a one-shot fresh start, which only a terminal session can take: a structured session keeps its ACP conversation and needs the native ID plus an explicit `--store`, for an agent that supports it (Claude Code does)
 
 ###### **Options:**
 
-* `--store <STORE>` — Assert the native store: the Claude config root (the directory containing `projects/`), or a Pi/OMP transcript file
+* `--store <STORE>` — Where the agent saved the conversation: its settings folder (for Claude, the one that contains `projects/`), or a Pi/OMP transcript file
 
 
 
@@ -1582,13 +1582,13 @@ Inspect resolved settings and their provenance
 
 ###### **Subcommands:**
 
-* `explain` — Explain where a setting's effective value comes from. KEY is a core `section.field` (e.g. `acp.default_agent`) or a plugin `plugin:<id>.<field>` (e.g. `plugin:acme.kit.retries`)
+* `explain` — Explain where a setting's effective value comes from. KEY is a core `section.field` (e.g. `acp.default_agent`) or a plugin `plugin:<id>.<field>` (e.g. `plugin:acme.kit.retries`). Answers for the profile that `-p` or `AGENT_OF_EMPIRES_PROFILE` names, and from the global config alone without one
 
 
 
 ## `aoe settings explain`
 
-Explain where a setting's effective value comes from. KEY is a core `section.field` (e.g. `acp.default_agent`) or a plugin `plugin:<id>.<field>` (e.g. `plugin:acme.kit.retries`)
+Explain where a setting's effective value comes from. KEY is a core `section.field` (e.g. `acp.default_agent`) or a plugin `plugin:<id>.<field>` (e.g. `plugin:acme.kit.retries`). Answers for the profile that `-p` or `AGENT_OF_EMPIRES_PROFILE` names, and from the global config alone without one
 
 **Usage:** `aoe settings explain <KEY>`
 
