@@ -784,10 +784,10 @@ pub(crate) const CAPTURE_EXISTS_API_VERSION: u32 = 75;
 /// Presence promotes the row's reserved binding so the conversation can be forked and
 /// resumed as known. Absence, for an id no report has confirmed that the launch the row last
 /// ran minted, once that launch has ended, makes the next launch start that id fresh instead
-/// of resuming it. Both need the row's reserved
-/// binding (reserved, or published by the sidecar), or a last launch that resolved no execution to
-/// bind, and the `launch_id` it last ran, and neither applies while a start is in progress; a
-/// report that does not fit is refused with `applied = false` and a reason.
+/// of resuming it. Both need the row to hold that id under a binding of an execution, or a last
+/// launch that resolved no execution to bind, and the `launch_id` it last ran, and neither
+/// applies while a start is in progress; a report that does not fit is refused with
+/// `applied = false` and a reason.
 fn session_capture_exists(
     state: &HostApiState,
     ctx: &PluginRpcContext,
@@ -856,16 +856,9 @@ fn session_capture_exists(
                 .as_ref()
                 .filter(|binding| binding.session_id == sid && binding.execution.is_some())
                 .map(|binding| &binding.provenance);
-            // A sidecar poll can publish the minted id as Observed before any conversation
-            // exists, so absence must also apply to that.
+            // The minted-launch check below is what guards absence.
             let accepted = match provenance {
-                Some(&ConversationProvenance::Preallocated | &ConversationProvenance::Observed) => {
-                    true
-                }
-                Some(&ConversationProvenance::Asserted | &ConversationProvenance::Imported) => {
-                    exists
-                }
-                Some(&ConversationProvenance::Unknown) => false,
+                Some(provenance) => *provenance != ConversationProvenance::Unknown,
                 // A launch that resolved no execution binds nothing; its own record stands in.
                 None => row.unresolved_launch.is_some(),
             };
@@ -3056,8 +3049,10 @@ method = "{tool}.session_id"
         );
         assert_eq!(
             report(&state, &asserted, "launch-1", false).unwrap(),
-            json!({ "applied": false, "reason": "unbound" })
+            json!({ "applied": true }),
+            "asserted, minted again by this launch"
         );
+        assert!(row(&asserted).unwritten_pin.is_some());
         assert_eq!(
             report(&state, &unbound, "launch-1", false).unwrap(),
             json!({ "applied": false, "reason": "unbound" })
