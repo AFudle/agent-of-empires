@@ -1192,6 +1192,15 @@ impl AgentPaneRuleDeclaration {
         }
     }
 
+    /// Whether the rule or a clause in it reads the terminal title.
+    pub fn reads_title(&self) -> bool {
+        self.region.as_deref() == Some("osc_title")
+            || [&self.any, &self.all, &self.not]
+                .into_iter()
+                .flatten()
+                .any(Self::reads_title)
+    }
+
     /// The hook decides alone, whatever is on screen.
     pub fn is_hook_only(&self) -> bool {
         self.hook.is_some() && self.region.is_none() && !self.has_matcher()

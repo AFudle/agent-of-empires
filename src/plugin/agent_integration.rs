@@ -1595,11 +1595,12 @@ pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution
                 .id
                 .as_ref()
                 .map_or_else(String::new, |id| format!(" {}", display_command(id)));
+            let shown = rule.visible && !rule.reads_title();
             let visible = match rule.status {
-                Some(AgentIntegrationStatus::Waiting) if rule.visible => {
+                Some(AgentIntegrationStatus::Waiting) if shown => {
                     ", shown at once and without checking whether the agent exited to a shell,"
                 }
-                Some(_) if rule.visible => ", shown at once,",
+                Some(_) if shown => ", shown at once,",
                 _ => "",
             };
             lines.push(format!("    pane rule{id}: {status}{visible} when:"));
@@ -3405,6 +3406,11 @@ hook = { status = "idle", max_age_secs = 30 }
                 "    pane marker menu: contains all of \"pick\", joining up to 2 lines",
             ]
         );
+        let mut titled = integration.clone();
+        let pane = titled.detection.as_mut().unwrap().pane.as_mut().unwrap();
+        pane[0].not[0].region = Some("osc_title".into());
+        let titled = consent_lines("acme.panes", &titled).join("\n");
+        assert!(!titled.contains("shown at once"), "{titled}");
     }
 
     #[test]

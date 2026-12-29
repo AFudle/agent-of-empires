@@ -469,6 +469,8 @@ impl RawRule {
         }
         .to_string();
         let hook = rule.hook.clone();
+        // A title can outlive its agent, so it is never proof of live chrome.
+        let visible = rule.visible && !rule.reads_title();
         Self {
             id: rule
                 .id
@@ -478,7 +480,7 @@ impl RawRule {
             state: rule.status,
             priority: (count - index) as i32,
             region: Some(region),
-            visible: rule.visible,
+            visible,
             skip_state_update: rule.keep_status,
             // ADR 0008: a `running` write never counts past the legacy bound.
             max_age_secs: hook.as_ref().and_then(|hook| {
@@ -875,14 +877,7 @@ impl Manifest {
             mode: None,
             rules,
         };
-        let mut manifest = Self::compile(raw, &[])?;
-        // A title can outlive its agent, so it is never proof of live chrome.
-        for rule in &mut manifest.rules {
-            if rule.region.is_title() || rule.matcher.reads(Region::is_title) {
-                rule.visible = false;
-            }
-        }
-        Ok(manifest)
+        Self::compile(raw, &[])
     }
 
     #[cfg(test)]
