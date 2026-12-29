@@ -28,6 +28,7 @@ INDEX = "plugins/featured.toml"
 KEYS = Path("src/plugin/featured_remote.rs")
 RELEASE = "featured-index"
 ASSET = "featured-index-v1.json"
+MAX_BYTES = 1024 * 1024  # Hosts refuse a larger download (featured_remote.rs).
 # The syntax `semver::Version::parse` accepts, or no install would pick the version.
 _NUMBER = r"(0|[1-9]\d*)"
 _PRE = r"(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
@@ -86,7 +87,10 @@ def sign(payload, key, trusted):
         else:
             raise SystemExit(f"::error::FEATURED_INDEX_KEY matches no public key in {KEYS}")
     encode = lambda data: base64.b64encode(data).decode()
-    return json.dumps({"payload": encode(payload), "signature": encode(signature)})
+    envelope = json.dumps({"payload": encode(payload), "signature": encode(signature)})
+    if len(envelope) > MAX_BYTES:
+        raise SystemExit(f"::error::the signed list is {len(envelope)} bytes, above the {MAX_BYTES} that hosts accept")
+    return envelope
 
 
 def published(repo):
@@ -162,6 +166,11 @@ def self_test():
     try:
         sign(b"{}", key, PEM.findall(KEYS.read_text()))
         bad.append("a key that no build trusts signed a list")
+    except SystemExit:
+        pass
+    try:
+        sign(b"x" * MAX_BYTES, key, [public])
+        bad.append("a list too large for hosts was signed")
     except SystemExit:
         pass
     print("\n".join(bad) or "ok")
