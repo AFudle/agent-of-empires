@@ -1753,7 +1753,8 @@ fn owed_since_older_build(
 
 /// Whether an older build logged the only conversation `row` ever had, through seq `last`, but did
 /// not save it. A tool swap, an agent switch, a terminal and the sandbox migration can empty a row
-/// without logging it, so a row with a trace of one does not count.
+/// without logging it, so a row with a trace of one does not count. A swap of an empty row leaves
+/// no trace and the log names no tool, so the row's own agent must hold the transcript.
 fn lost_first_assignment(
     store: &crate::acp::event_store::EventStore,
     row: &Instance,
@@ -1775,9 +1776,12 @@ fn lost_first_assignment(
     }
     let changes = logged_changes(store, &row.id, 0, false, &[])?;
     let logged = &changes[..changes.partition_point(|(seq, _)| *seq <= last)];
-    let one_id = matches!(logged.first(), Some((_, AcpSessionChange::Assigned(_))))
-        && logged.iter().all(|(_, change)| *change == logged[0].1);
-    Ok(one_id && !store.agent_switched(&row.id)?)
+    let Some((_, AcpSessionChange::Assigned(id))) = logged.first() else {
+        return Ok(false);
+    };
+    Ok(logged.iter().all(|(_, change)| *change == logged[0].1)
+        && !store.agent_switched(&row.id)?
+        && row.agent_holds_transcript(id))
 }
 
 /// [`UnstoredSessionChanges::store`] off the async runtime.
@@ -6212,8 +6216,8 @@ mod tests {
     }
 
     /// A row an older build saved without a sequence keeps what it holds whatever that build
-    /// logged, except that an empty one takes the only id ever logged for it. A change logged
-    /// later still lands when the channel drops it.
+    /// logged, except that an empty one takes the only id ever logged for it when its agent holds
+    /// that transcript. A change logged later still lands when the channel drops it.
     #[tokio::test]
     #[serial_test::serial]
     async fn a_row_from_an_older_build_keeps_its_id_and_lands_later_changes() {
@@ -6225,14 +6229,21 @@ mod tests {
             (old, true, "", old),
             (None, true, "", new),
             (None, true, "tool swap", None),
+            (None, true, "tool swap after a lost save", None),
             (None, true, "agent switch", None),
+            (None, true, "unproven", None),
         ] {
             let case = format!("{held:?} {only_new} {emptied_by}");
             let _home = crate::session::test_support::isolate_app_dir();
             let mut row = Instance::new("legacy", "/tmp");
-            if emptied_by == "tool swap" {
-                row.acp_session_id = Some("new".into());
+            if emptied_by.starts_with("tool swap") {
+                row.acp_session_id = (emptied_by == "tool swap").then(|| "new".into());
                 row.swap_tool("codex");
+            }
+            if emptied_by != "unproven" {
+                let moved_from = dirs::home_dir().unwrap().join(".claude/projects/-moved");
+                std::fs::create_dir_all(&moved_from).unwrap();
+                std::fs::write(moved_from.join("new.jsonl"), "{}\n").unwrap();
             }
             row.view = crate::session::View::Structured;
             row.acp_session_id = held.map(Into::into);

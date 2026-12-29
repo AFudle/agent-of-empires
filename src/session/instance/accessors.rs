@@ -1427,6 +1427,34 @@ impl Instance {
         )
     }
 
+    /// Whether the store this host row's structured agent reads holds a transcript of `sid`, in
+    /// any working directory: a trashed worktree no longer has the one the agent ran in. `false`
+    /// when that can't be told, as for an agent that declares no transcript.
+    pub fn agent_holds_transcript(&self, sid: &str) -> bool {
+        use crate::session::capture::store;
+        if self.is_sandboxed() {
+            return false;
+        }
+        let agent = self.effective_acp_agent();
+        let Some(layout) = store::transcript_layout(&agent) else {
+            return false;
+        };
+        let lookup = || -> Result<bool> {
+            let root = store::host_store(
+                &agent,
+                self.declared_agent_config_dir_for(&self.tool).as_deref(),
+                &self.resolved_host_environment(),
+            )?;
+            let root = crate::session::AnchoredDir::open(&root)?;
+            let (found, _) = store::transcripts_by_id(layout, &root, sid)?;
+            Ok(!store::regular_transcripts(found).0.is_empty())
+        };
+        lookup().unwrap_or_else(|error| {
+            tracing::warn!(target: "session.store", session = %self.id, error = %format_args!("{error:#}"), "could not look for a logged conversation in the agent's store");
+            false
+        })
+    }
+
     /// Attest the store route an observed launch applied onto both bindings
     /// this session persists (#4127). A resume carries whichever of them its
     /// intent adopted, and a sandboxed session routes to an isolated store the
