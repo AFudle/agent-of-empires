@@ -1756,7 +1756,8 @@ fn status_before_retry(origin: RetryOrigin) -> Status {
 /// A Retry's `Starting`, held until the launch succeeds. Dropped armed (an error return, a
 /// panic or a cancelled handler), it restores the prior status unless a newer frame moved the
 /// row or a later attempt owns it. A resumed stop's launch failure is new instead: it is
-/// published as the Agent's startup error.
+/// published as the Agent's startup error. A linked-store refusal is also published on a
+/// retry from Error, so the dashboard shows the new repair instructions.
 pub(crate) struct RetryStartingGuard {
     state: Arc<AppState>,
     id: String,
@@ -1767,7 +1768,7 @@ pub(crate) struct RetryStartingGuard {
     armed: bool,
 }
 
-/// A resumed stop's launch failure, published as the Agent's startup error.
+/// A launch failure to consider for publication as the Agent's startup error.
 struct RetryFailure {
     message: String,
     cause: Option<crate::acp::state::StartupCause>,
@@ -1924,12 +1925,13 @@ impl RetryStartingGuard {
     /// The launch failed with `error`: for a resumed stop, the Agent's startup error when the Agent
     /// failed to start. A refusal the handler answers itself rolls back quietly, as does a failure
     /// the supervisor already reported: it parks a rate-limited session, and publishes an
-    /// incompatible Agent's own startup error.
+    /// incompatible Agent's own startup error. A linked-store refusal needs both the HTTP
+    /// response and the durable startup cause.
     pub(crate) fn fail(mut self, agent: &str, error: &crate::acp::supervisor::SupervisorError) {
         use crate::acp::{acp_client::AcpError, supervisor::SupervisorError as E};
         let agent_failed = match error {
             E::Acp(AcpError::RateLimited(_) | AcpError::IncompatibleAgent(_)) => false,
-            E::Acp(_) | E::InvalidAgentCommand(_) => true,
+            E::Acp(_) | E::InvalidAgentCommand(_) | E::SandboxStoreLinked(_) => true,
             E::UnknownSession(_)
             | E::UnknownAgent(_)
             | E::AgentRetired(_)
@@ -2012,7 +2014,13 @@ async fn revert_retry_starting(
         }
     }
     let mut instances = state.instances.write().await;
-    let failure = failure.filter(|_| origin == RetryOrigin::ResumedStop);
+    let failure = failure.filter(|failure| {
+        origin == RetryOrigin::ResumedStop
+            || matches!(
+                failure.cause,
+                Some(crate::acp::state::StartupCause::SandboxStoreLinked { .. })
+            )
+    });
     {
         let mut owners = state
             .retry_starting

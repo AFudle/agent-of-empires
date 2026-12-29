@@ -151,7 +151,7 @@ fn worker_not_ready_response(body: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// Plain-text status mapping for a `SupervisorError`. The dashboard matches
+/// Status mapping for a `SupervisorError`. For plain-text errors the dashboard matches
 /// body prefixes (`worker_not_ready`, `rate_limited`, `spawn_cancelled`).
 fn supervisor_error_response(context: &str, err: &SupervisorError) -> Response {
     let (status, body) = match err {
@@ -204,6 +204,9 @@ fn supervisor_error_response(context: &str, err: &SupervisorError) -> Response {
         }
         SupervisorError::SandboxRequired(required) => {
             return crate::server::api::sandbox_required_response(required)
+        }
+        SupervisorError::SandboxStoreLinked(linked) => {
+            return crate::server::api::sandbox_store_linked_response(linked)
         }
         SupervisorError::SessionGone(_) => return session_not_found(),
         SupervisorError::Acp(_) | SupervisorError::InvalidAgentCommand(_) => (
@@ -457,6 +460,35 @@ mod tests {
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&bytes).starts_with("worker_not_ready"));
+    }
+
+    #[tokio::test]
+    async fn supervisor_linked_store_refusal_maps_to_the_spawn_conflict() {
+        let linked = crate::session::SandboxStoreLinked(crate::session::LinkedStore {
+            link: "/home/user/parent-store".into(),
+            target: "/home/user/project/claude".into(),
+            folder: "/home/user/project".into(),
+            link_in_folder: false,
+            agent_config_link: false,
+            session: None,
+            trashed_container: None,
+        });
+        let message = linked.to_string();
+        let response =
+            supervisor_error_response("spawn failed", &SupervisorError::SandboxStoreLinked(linked));
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.headers()[crate::daemon::ERROR_CODE_HEADER],
+            "sandbox_store_linked"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"error": "sandbox_store_linked", "message": message})
+        );
     }
 
     /// #4116: a peer can archive or purge the stored row after the handler's memory check; the

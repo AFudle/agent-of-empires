@@ -316,6 +316,9 @@ pub async fn spawn_acp(
         }
         (None, _) => None,
     };
+    // Without a Retry guard, only publish the refusal if no newer event took ownership.
+    let unguarded_seq =
+        (reservation.is_some() && starting.is_none()).then(|| state.acp_supervisor.latest_seq(&id));
     drop(exclusion);
     if let Some(reservation) = reservation {
         // A launch the user asked for may start over, as it could before an MCP reload.
@@ -323,6 +326,31 @@ pub async fn spawn_acp(
         if let Err(e) = state.acp_supervisor.spawn_inner(request, reservation).await {
             if let Some(starting) = starting {
                 starting.fail(&agent, &e);
+            } else if let (SupervisorError::SandboxStoreLinked(_), Some(seq)) = (&e, unguarded_seq)
+            {
+                if let Some(_admission) = super::view::admit_startup_error(
+                    &state,
+                    &id,
+                    &instance.source_profile,
+                    instance.lifecycle_generation,
+                )
+                .await
+                {
+                    if !spawn_request.cancellation().is_cancelled()
+                        && state.acp_supervisor.worker_state(&id).await
+                            == crate::daemon::AcpWorkerState::Absent
+                    {
+                        state.acp_supervisor.publish_if_seq(
+                            &id,
+                            &crate::acp::Event::AgentStartupError {
+                                message: structured_spawn_error_message(&e, &agent),
+                                cause: e.startup_cause(),
+                                scheduled_wake: false,
+                            },
+                            seq,
+                        );
+                    }
+                }
             }
             return supervisor_error_response("spawn failed", &e);
         }

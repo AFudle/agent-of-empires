@@ -1611,7 +1611,17 @@ pub(crate) fn lifecycle_rejection(
             unsupported,
         ));
     }
-    if let Some(linked) = error.downcast_ref::<crate::session::SandboxStoreLinked>() {
+    if let Some(linked) = error
+        .downcast_ref::<crate::session::SandboxStoreLinked>()
+        .or_else(
+            || match error.downcast_ref::<crate::acp::supervisor::SupervisorError>() {
+                Some(crate::acp::supervisor::SupervisorError::SandboxStoreLinked(linked)) => {
+                    Some(linked)
+                }
+                _ => None,
+            },
+        )
+    {
         return Some(crate::server::api::sandbox_store_linked_response(linked));
     }
     if let Some(hook) = error.downcast_ref::<crate::session::BeforeStartHookError>() {

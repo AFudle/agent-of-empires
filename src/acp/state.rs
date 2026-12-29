@@ -474,10 +474,7 @@ impl StartupCause {
             return Some(Self::SandboxLoginUnsupported);
         }
         if let Some(linked) = error.downcast_ref::<crate::session::SandboxStoreLinked>() {
-            return Some(Self::SandboxStoreLinked {
-                problem: linked.0.problem(),
-                fix: linked.0.fix(),
-            });
+            return Some(Self::sandbox_store_linked(linked));
         }
         error
             .downcast_ref::<crate::session::SandboxConfigUnreadable>()
@@ -485,6 +482,13 @@ impl StartupCause {
                 path: unreadable.path.to_string_lossy().into_owned(),
                 repair: unreadable.repair.clone(),
             })
+    }
+
+    pub(crate) fn sandbox_store_linked(linked: &crate::session::SandboxStoreLinked) -> Self {
+        Self::SandboxStoreLinked {
+            problem: linked.0.problem(),
+            fix: linked.0.fix(),
+        }
     }
 
     /// How to fix this cause, usually a command, if aoe knows one.

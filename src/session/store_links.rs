@@ -309,7 +309,28 @@ pub(crate) fn ensure_safe_agent_stores(
     let home = dirs::home_dir().context("Could not find home directory")?;
     let declared = session.agent_config_dir_for(tool, &home);
     let stores = sandbox_store_dirs(agent.name, &home, declared.as_deref(), instance_id)?;
-    ensure_safe_links(&stores, Some(instance_id), own)
+    ensure_safe_links(&stores, Some(instance_id), own).map_err(|error| {
+        // A custom config directory may be shared. Only suggest replacing a known agent entry.
+        if declared.is_some() {
+            return error;
+        }
+        match error.downcast::<SandboxStoreLinked>() {
+            Ok(mut linked) => {
+                linked.0.agent_config_link = stores.iter().any(|store| {
+                    store.parent().and_then(Path::parent).is_some_and(|dir| {
+                        dir.parent()
+                            .zip(dir.file_name())
+                            .is_some_and(|(parent, leaf)| {
+                                resolve(PathBuf::from("/"), parent, &mut Vec::new())
+                                    .is_ok_and(|parent| parent.join(leaf) == linked.0.link)
+                            })
+                    })
+                });
+                linked.into()
+            }
+            Err(error) => error,
+        }
+    })
 }
 
 /// [`ensure_safe_agent_stores`] for `instance`; a session without a sandbox has none.
