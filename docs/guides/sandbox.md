@@ -229,15 +229,18 @@ leads to, a folder that a sandboxed session mounts writable (its project, its re
 `extra_volumes`, or a folder AoE keeps for it, such as its store). A session in the trash counts
 only while its container still runs, or while AoE cannot ask the container runtime about it. Stop
 that container in the runtime it was created with. Make sure that the runtime answers, or both
-runtimes if you changed the setting since. If the symlink is itself in such a folder, move the
-session that mounts it to the trash or take it out of `extra_volumes`. If it only leads there, stop
-the agent's sandboxed sessions, make the symlink a real folder and move the files of the old folder
-into it, `sandbox-v2` included; symlinks to single files in it are fine. You can also move the files
-to a folder no sandboxed session mounts and point the symlink at it. AoE then prepares each store
-again on the next start and carries over the conversations it can, as described below. An
-empty folder starts every sandboxed session of that agent without its conversations. The container mounts the
-store at the agent's usual config path, so credentials, hooks and conversation
-history belong to one session and `aoe` can resume the right conversation.
+runtimes if you changed the setting since. For an ancestor link (such as `$HOME`, `/tmp`, or
+`~/.config`), leave the link and its contents alone. Use a project or repository folder that does
+not expose the affected path, or remove or narrow the matching `extra_volumes` entry. If a session
+owns writable sandbox files there, move that session to the trash and make sure its container stops.
+
+Only replace a link at the agent's own default config directory (such as `~/.claude`) when the link
+itself is outside the writable mount and both the link and target are dedicated to that agent.
+Stop the agent's sandboxed sessions, back up the target, replace just that link with a real
+directory, and copy the agent's files into it, including `sandbox-v2`. An empty folder starts the
+sessions without their conversations. The container mounts the store at the agent's usual config
+path, so credentials, hooks and conversation history belong to one session and `aoe` can resume
+the right conversation.
 Publication is certified only after that declared projection has been staged,
 synced and atomically installed. The resulting physical-root certificate binds
 the store to its instance; an unproven store is never treated as disposable.

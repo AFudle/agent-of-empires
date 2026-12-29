@@ -4501,6 +4501,11 @@ mod tests {
                 assert_eq!(linked.0.session.as_deref(), named, "{case}");
                 assert_eq!(linked.0.trashed_container.is_some(), runs, "{case}");
                 assert_eq!(linked.0.link_in_folder, other == "home/.claude", "{case}");
+                assert_eq!(linked.0.agent_config_link, link == ".claude", "{case}");
+                if !runs && link == ".claude" {
+                    assert!(linked.0.fix().contains("replace only"), "{case}");
+                    assert!(linked.0.fix().contains("including sandbox-v2"), "{case}");
+                }
                 assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{case}");
                 // A restart is refused before it stops the agent or discards its container.
                 for refusal in [launch.test_launchable_strict(), launch.test_launchable()] {

@@ -29,6 +29,8 @@ pub struct LinkedStore {
     pub folder: PathBuf,
     /// Whether `link` is itself in `folder`, not only its target.
     pub link_in_folder: bool,
+    /// This is the agent's default config directory entry, not an ancestor or an indirect link.
+    pub agent_config_link: bool,
     /// The session that can write to `folder`, quoted; `None` is the one being started.
     pub session: Option<String>,
     /// The container that still runs when that session is in the trash.
@@ -61,24 +63,27 @@ impl LinkedStore {
             );
         }
         let (link, folder) = (self.link.display(), self.folder.display());
-        // A real folder does not help where the sandbox can write around it.
-        if self.link_in_folder {
-            let session = match self.session {
-                Some(_) => "Move that Session to the trash",
-                None => {
-                    "Move this Session to the trash if it is in your list and start one on another \
-                     folder"
-                }
-            };
+        // Replacing a link cannot help if the sandbox can still write where it lives.
+        if self.agent_config_link && !self.link_in_folder {
             return format!(
-                "{session}, or take {folder} out of extra_volumes if it is there, then try again."
+                "If both the link and its target ({}) are dedicated to this agent, stop its \
+                 sandboxed Sessions, back up the target, then replace only {link} with a real \
+                 folder and copy the agent's files, including sandbox-v2, into it. If either is \
+                 shared, leave the link alone and remove or narrow the writable mount of {folder} \
+                 instead. An empty config folder would start the Sessions without their conversations.",
+                self.target.display()
             );
         }
+        let session = if self.session.is_some() {
+            "that Session"
+        } else {
+            "this Session"
+        };
         format!(
-            "Stop this agent's sandboxed Sessions, make {link} a real folder and move the files \
-             of {} into it (symlinks to single files are fine), then try again. An empty folder \
-             would start the Sessions without their conversations.",
-            self.target.display()
+            "Leave {link} alone. Use a project or repository folder that does not expose {folder}, \
+             or remove or narrow the extra_volumes entry that exposes it. If {session} has its \
+             own writable sandbox files there, move {session} to the trash and make sure its \
+             container stops before trying again."
         )
     }
 }
@@ -278,6 +283,7 @@ pub(crate) fn ensure_safe_links(
                 link: link.path.clone(),
                 target: link.target.clone(),
                 link_in_folder: holds(link),
+                agent_config_link: false,
                 folder,
                 trashed_container: owner.as_ref().and_then(MountOwner::trashed_container),
                 session: owner.map(|owner| owner.name),
@@ -428,12 +434,12 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn a_home_below_a_symlink_is_safe_unless_a_sandbox_holds_the_folder_it_leads_to() {
-        let _app = crate::session::test_support::isolate_app_dir();
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("real/user/project")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("home")).unwrap();
-        let store = root.join("home/user/.claude/sandbox-v2");
+        let _app = crate::session::test_support::isolate_app_dir_at(&root.join("home/user"));
+        let session = crate::session::config::SessionConfig::default();
         for (project, refused) in [
             ("home/user/project", false),
             ("real/user/project", false),
@@ -441,8 +447,17 @@ mod tests {
         ] {
             let project = root.join(project);
             let own = || planned_mounts(project.to_str().unwrap(), None, &SandboxConfig::default());
-            let checked = ensure_safe_links(std::slice::from_ref(&store), None, own);
-            assert_eq!(checked.is_err(), refused, "{project:?}: {checked:?}");
+            let checked = ensure_safe_agent_stores("claude", None, &session, "test-id", own);
+            if refused {
+                let error = checked.unwrap_err();
+                let linked = error.downcast_ref::<SandboxStoreLinked>().unwrap();
+                assert_eq!(linked.0.link, root.join("home"));
+                let fix = linked.0.fix();
+                assert!(fix.starts_with("Leave "), "{fix}");
+                assert!(fix.contains("remove or narrow the extra_volumes"), "{fix}");
+            } else {
+                checked.unwrap();
+            }
         }
     }
 
