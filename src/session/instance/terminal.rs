@@ -445,6 +445,8 @@ impl Instance {
         let generation =
             self.acquire_lifecycle_reservation(store, LifecycleOperation::Launch, None)?;
         let mut agent_gone = false;
+        let mut older = self.older_sandbox_pins.clone();
+        older.extend(self.current_sandbox_pin().cloned());
         let result = (|| {
             let (container, _) = self.ensure_container_with_hook_in(
                 store,
@@ -556,6 +558,14 @@ impl Instance {
         })();
         match result {
             Ok(outcome) => {
+                // The agent, or another terminal, may still run in the container this one replaced.
+                older.retain(|pin| {
+                    self.sandbox_pin.as_ref().is_none_or(|current| {
+                        current.container_id != pin.container_id
+                            || current.runtime.kind != pin.runtime.kind
+                    }) && pin.runtime.may_run(&pin.container_id)
+                });
+                self.older_sandbox_pins = older;
                 self.sandbox_launch = store.update(|rows, _| {
                     let row = rows
                         .iter_mut()
@@ -567,6 +577,7 @@ impl Instance {
                     );
                     let launched = row.sandbox_launch.take();
                     row.adopt_built_sandbox(self);
+                    row.older_sandbox_pins.clone_from(&self.older_sandbox_pins);
                     // An agent may still run in the older container; its restart stops it by
                     // this record.
                     if !agent_gone {

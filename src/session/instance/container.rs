@@ -476,7 +476,11 @@ impl Instance {
             .into_iter()
             .flatten()
             .map(|launch| (&launch.container.runtime, launch.container.id.as_str()));
-        pinned.into_iter().chain(launched).collect()
+        let older = self
+            .older_sandbox_pins
+            .iter()
+            .map(|pin| (&pin.runtime, pin.container_id.as_str()));
+        pinned.into_iter().chain(launched).chain(older).collect()
     }
 
     /// Every container this session may have, the recorded ones first, then the session's name
@@ -631,6 +635,7 @@ impl Instance {
     /// that are only missing or disagree keep counting, see [`Self::recorded_containers`].
     pub(crate) fn forget_sandbox_container(&mut self) {
         self.sandbox_pin = None;
+        self.older_sandbox_pins.clear();
         self.sandbox_launch = None;
         if let Some(checkpoint) = self.native_birth_checkpoint.as_mut() {
             checkpoint.sandbox_launch = None;
@@ -673,10 +678,19 @@ impl Instance {
         }
     }
 
+    /// The pin of the container this row names, if it has one.
+    pub(crate) fn current_sandbox_pin(&self) -> Option<&super::SandboxPin> {
+        let id = self.sandbox_info.as_ref()?.container_id.as_deref();
+        self.sandbox_pin
+            .as_ref()
+            .filter(|pin| id == Some(pin.container_id.as_str()))
+    }
+
     /// Takes the container `built` launches in. Its launch checked every older one.
     pub fn adopt_built_sandbox(&mut self, built: &Self) {
         self.sandbox_info.clone_from(&built.sandbox_info);
         self.sandbox_pin.clone_from(&built.sandbox_pin);
+        self.older_sandbox_pins.clear();
         self.sandbox_launch.clone_from(&built.sandbox_launch);
     }
 
@@ -3620,6 +3634,95 @@ mod tests {
         }
     }
 
+    /// Podman configured and answering, Docker without a container, and a row for `root`.
+    #[cfg(unix)]
+    fn podman_target(root: &Path) -> (impl Sized, Instance) {
+        use crate::session::test_support::{self, install_login_shell_path_command};
+        let home = test_support::isolate_app_dir_at(root);
+        write_shared_credential(root, &usable_credential());
+        let docker = install_login_shell_path_command(root, "docker", NO_CONTAINER);
+        let podman = install_login_shell_path_command(
+            root,
+            "podman",
+            "#!/bin/sh\ncase \"$*\" in info*) echo false ;; image*) ;; run*) echo podman-id ;;\n\
+             'exec -it'*) exec sleep 30 ;; exec*) ;;\n\
+             *) echo 'Error: No such container' >&2; exit 1 ;; esac\n",
+        );
+        crate::session::config::update_config(|config| {
+            config.sandbox.container_runtime = crate::session::ContainerRuntimeName::Podman;
+        })
+        .unwrap();
+        let mut inst = sandboxed_instance("claude");
+        inst.project_path = test_support::project_dir(root);
+        inst.sandbox_store_generation = container_config::CURRENT_SANDBOX_STORE_GENERATION;
+        super::test_helpers::admit_sandbox_fixture(&inst);
+        ((podman, docker, home), inst)
+    }
+
+    #[cfg(unix)]
+    const NO_CONTAINER: &str =
+        "#!/bin/sh\necho 'Error: No such container (container not found)' >&2\nexit 1\n";
+
+    /// A Structured session leaves only its pin as the record of the container its worker runs
+    /// in, so a paired terminal on another runtime must not make Stop lose it.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn a_structured_stop_reaches_the_container_a_paired_terminal_replaced() {
+        use crate::session::{test_support, ContainerRuntimeName as Name};
+        for (old, running) in [
+            (Name::Docker, true),
+            (Name::Docker, false),
+            (Name::AppleContainer, true),
+        ] {
+            let case = format!("{old:?}, running: {running}");
+            let temp = tempfile::tempdir().unwrap();
+            let (_guards, mut inst) = podman_target(temp.path());
+            inst.view = crate::session::View::Structured;
+            let (mut pin, calls) = test_support::fake_sandbox_pin(temp.path(), "old-id", 0, "");
+            pin.runtime.kind = old;
+            let answer = if old == Name::AppleContainer {
+                r#"[{"id":"old-id","status":"running","configuration":{"mounts":[]}}]"#.to_owned()
+            } else {
+                running.to_string()
+            };
+            let script = format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\necho '{answer}'\n",
+                calls.display()
+            );
+            std::fs::write(&pin.runtime.program, script).unwrap();
+            inst.sandbox_pin = Some(pin);
+            inst.sandbox_info.as_mut().unwrap().container_id = Some("old-id".into());
+            let store = Storage::new_unwatched(&inst.effective_profile()).unwrap();
+            store
+                .update(|rows, _| {
+                    rows.push(inst.clone());
+                    Ok(())
+                })
+                .unwrap();
+
+            inst.start_container_terminal_with_size(None).expect(&case);
+            inst.kill_container_terminal().unwrap();
+            let row = store.load().unwrap().remove(0);
+            assert_eq!(
+                row.sandbox_pin.as_ref().unwrap().container_id,
+                "podman-id",
+                "{case}"
+            );
+            let kinds: Vec<_> = row
+                .sandbox_containers()
+                .iter()
+                .map(|container| container.runtime().kind)
+                .collect();
+            assert_eq!(kinds[0], containers::RuntimeKind::Podman, "{case}");
+            assert_eq!(kinds.len(), 1 + usize::from(running), "{case}: {kinds:?}");
+            crate::session::worktree_edit::stop_pinned_sandbox_container(&row).expect(&case);
+            let log = std::fs::read_to_string(&calls).unwrap();
+            let stopped = log.lines().any(|call| call == "stop old-id");
+            assert_eq!(stopped, running, "{case}: {log}");
+        }
+    }
+
     /// A paired terminal that builds the container on another runtime leaves the row on it, and
     /// drops the older launch unless its agent may still run there.
     #[cfg(unix)]
@@ -3636,31 +3739,11 @@ mod tests {
         ] {
             let case = format!("{old:?}, agent runs: {agent_runs}");
             let temp = tempfile::tempdir().unwrap();
-            let _home = test_support::isolate_app_dir_at(temp.path());
-            write_shared_credential(temp.path(), &usable_credential());
-            let absent =
-                "#!/bin/sh\necho 'Error: No such container (container not found)' >&2\nexit 1\n";
-            let _docker =
-                test_support::install_login_shell_path_command(temp.path(), "docker", absent);
-            let _podman = test_support::install_login_shell_path_command(
-                temp.path(),
-                "podman",
-                "#!/bin/sh\ncase \"$*\" in info*) echo false ;; image*) ;; run*) echo podman-id ;;\n\
-                 'exec -it'*) exec sleep 30 ;; exec*) ;;\n\
-                 *) echo 'Error: No such container' >&2; exit 1 ;; esac\n",
-            );
-            crate::session::config::update_config(|config| {
-                config.sandbox.container_runtime = ContainerRuntimeName::Podman;
-            })
-            .unwrap();
-            let mut inst = sandboxed_instance("claude");
-            inst.project_path = test_support::project_dir(temp.path());
-            inst.sandbox_store_generation = container_config::CURRENT_SANDBOX_STORE_GENERATION;
-            super::test_helpers::admit_sandbox_fixture(&inst);
+            let (_guards, mut inst) = podman_target(temp.path());
             let mut launch = test_support::sandbox_launch_record(temp.path(), "older");
             launch.container.runtime.kind = old;
             let program = launch.container.runtime.program.clone();
-            std::fs::write(&program, absent).unwrap();
+            std::fs::write(&program, NO_CONTAINER).unwrap();
             inst.sandbox_launch = Some(launch.clone());
             let store = Storage::new_unwatched(&inst.effective_profile()).unwrap();
             store

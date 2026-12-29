@@ -142,6 +142,7 @@ impl Instance {
         self.host_terminal_takeover_owner
             .clone_from(&src.host_terminal_takeover_owner);
         self.sandbox_launch.clone_from(&src.sandbox_launch);
+        self.older_sandbox_pins.clone_from(&src.older_sandbox_pins);
     }
 
     /// Same fields as `merge_post_start`. Resume-probe failure markers are

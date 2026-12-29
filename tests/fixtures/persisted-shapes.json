@@ -924,6 +924,26 @@
       "notify_on_error": "boolean",
       "notify_on_idle": "boolean",
       "notify_on_waiting": "boolean",
+      "older_sandbox_pins": [
+        {
+          "container_id": "string",
+          "runtime": {
+            "cwd": "string",
+            "endpoint": "string",
+            "global_arguments": [
+              "string"
+            ],
+            "kind": "string",
+            "local_mounts": "boolean",
+            "program": "string",
+            "routing": [
+              [
+                "string"
+              ]
+            ]
+          }
+        }
+      ],
       "omp_capture_generation": "string",
       "parent_session_id": "string",
       "pending_attach_move": {

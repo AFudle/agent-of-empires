@@ -336,6 +336,7 @@ impl Instance {
             stored.active_execution = self.active_execution.clone();
             stored.unresolved_launch.clone_from(&self.unresolved_launch);
             stored.sandbox_launch.clone_from(&self.sandbox_launch);
+            stored.older_sandbox_pins.clear();
             if restart && stored.agent_session_id == self.agent_session_id {
                 stored.set_resume_failure(self.resume_failure());
             }
@@ -346,6 +347,7 @@ impl Instance {
             Ok(true)
         })?;
         anyhow::ensure!(committed, LifecycleReservationError::Superseded);
+        self.older_sandbox_pins.clear();
         self.lifecycle_reservation = None;
         self.unproven_native_birth_generation = None;
         self.native_birth_checkpoint = None;

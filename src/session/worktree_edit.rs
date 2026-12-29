@@ -313,26 +313,27 @@ pub fn stop_sandbox_container(instance: &super::Instance) -> anyhow::Result<()> 
     failure.map_or(Ok(()), |error| Err(error.into()))
 }
 
-/// Stop, but retain, the container this row pinned. Unpinned or replaced containers are
-/// left running rather than guessed from the current runtime configuration.
+/// Stop, but retain, the containers this row pinned: the current one, and those a paired terminal
+/// replaced. Each is tried. Unpinned containers are left running rather than guessed from the
+/// current runtime configuration.
 pub fn stop_pinned_sandbox_container(row: &super::Instance) -> anyhow::Result<()> {
     if !row.is_sandboxed() {
         return Ok(());
     }
-    let recorded = row
-        .sandbox_info
-        .as_ref()
-        .and_then(|s| s.container_id.as_deref());
-    match &row.sandbox_pin {
-        Some(pin) if recorded == Some(pin.container_id.as_str()) => {
-            pin.runtime.stop_container(&pin.container_id)
-        }
-        _ => {
-            tracing::warn!(target: "containers.runtime", session = %row.id,
-                "sandbox container target is not pinned; leaving it running");
-            Ok(())
+    let current = row.current_sandbox_pin();
+    if current.is_none() {
+        tracing::warn!(target: "containers.runtime", session = %row.id,
+            "sandbox container target is not pinned; leaving it running");
+    }
+    let mut stopped = Ok(());
+    for pin in current.into_iter().chain(&row.older_sandbox_pins) {
+        if let Err(error) = pin.runtime.stop_container(&pin.container_id) {
+            tracing::warn!(target: "containers.runtime", session = %row.id, id = %pin.container_id,
+                %error, "could not stop a pinned sandbox container");
+            stopped = stopped.and(Err(error));
         }
     }
+    stopped
 }
 
 /// Inputs for an in-place worktree workdir edit.

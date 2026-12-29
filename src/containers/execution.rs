@@ -107,6 +107,15 @@ impl RuntimeExecutionSnapshot {
         runtime
     }
 
+    /// Whether container `id` runs, or may: an endpoint that does not answer proves nothing.
+    pub(crate) fn may_run(&self, id: &str) -> bool {
+        !matches!(
+            self.runtime()
+                .is_container_running_with_command(id, &mut self.reachable().command(&[])),
+            Ok(false)
+        )
+    }
+
     /// Stops container `id` on this endpoint; an absent container is already stopped.
     pub(crate) fn stop_container(&self, id: &str) -> anyhow::Result<()> {
         let runtime = self.runtime();
