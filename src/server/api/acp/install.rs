@@ -140,13 +140,16 @@ pub(super) async fn container_running(session_id: &str) -> bool {
 /// Sets `p` to the prefix whose `bin` PATH finds first for `$1`, or for `$4`, the image's copy,
 /// before a plugin's first install. npm's own prefix stands unless that copy shadows it (the sandbox image links its adapters in /usr/local/bin) or it is
 /// off PATH (the dev image's nvm): then the `bin` dir of that copy, else of `npm`, takes the install.
-/// Relative PATH entries are made absolute first: shells disagree on how `command -v` spells them,
-/// and a link's target or a later `cd` would read them from another directory.
+/// PATH entries are first made absolute, without a repeated or trailing slash or a `.` step. Shells
+/// disagree on how `command -v` spells a relative one, a link's target or a later `cd` would read it
+/// from another directory, and the `bin` checks compare the text. `..` stays, as it can follow a link.
 macro_rules! container_prefix {
     () => {
         concat!(
             r#"IFS=:; set -f; q=; for e in $PATH; do case $e in /*) ;; ""|.) e=$PWD;; "#,
-            r#"*) e=$PWD/${e#./};; esac; q=$q${q:+:}$e; done; unset IFS; set +f; PATH=$q; "#,
+            r#"*) e=$PWD/${e#./};; esac; while :; do case $e in *//*) e=${e%%//*}/${e#*//};; "#,
+            r#"*/./*) e=${e%%/./*}/${e#*/./};; */.) e=${e%.};; ?*/) e=${e%/};; *) break;; esac; done; "#,
+            r#"q=$q${q:+:}$e; done; unset IFS; set +f; PATH=$q; "#,
             r#"b=$(command -v "$1" || command -v "$4"); d=${b%/*}; p=$(npm prefix -g); s=":$PATH:"; "#,
             r#"case "${s%%":$d:"*}:$d:" in *":$p/bin:"*) ;; "#,
             r#"*) [ "$b" ] || { b=$(command -v npm); d=${b%/*}; }; "#,
@@ -1497,6 +1500,14 @@ allowlist = ["ZZ_KEY"]
                 "asdf/node",
             ),
             (
+                "untidy entry",
+                "usr",
+                "usr/bin/npm",
+                "local/bin/zeta",
+                &["local//./bin/././/", "usr/bin"],
+                "local",
+            ),
+            (
                 "relative bin",
                 "usr",
                 "usr/bin/npm",
@@ -1604,7 +1615,9 @@ allowlist = ["ZZ_KEY"]
             // Shells spell a hit under a relative entry differently.
             let ran = run(&find, b"", true);
             match want {
-                "." => assert!(ran.ends_with("bin/own-zeta\nran\n"), "{layout}: {ran}"),
+                _ if want == "." || layout == "untidy entry" => {
+                    assert!(ran.ends_with("own-zeta\nran\n"), "{layout}: {ran}")
+                }
                 _ => assert_eq!(
                     ran,
                     format!("{}\nran\n", shown.join("bin/own-zeta").display()),
