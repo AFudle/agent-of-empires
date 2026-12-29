@@ -6219,8 +6219,8 @@ mod tests {
 
     /// A row an older build saved without a sequence keeps what it holds whatever that build
     /// logged, except that an empty one takes the only id ever logged for it when the store its
-    /// worker reads holds that transcript; the Daemon's own store proves nothing. A change logged
-    /// later still lands when the channel drops it.
+    /// worker reads is known and holds that transcript; the Daemon's own store proves nothing. A
+    /// change logged later still lands when the channel drops it.
     #[tokio::test]
     #[serial_test::serial]
     async fn a_row_from_an_older_build_keeps_its_id_and_lands_later_changes() {
@@ -6238,8 +6238,10 @@ mod tests {
             (None, true, "linked store", new),
             (None, true, "profile HOME, in the worker's store", new),
             (None, true, "profile HOME, in the Daemon's store", None),
-            (None, true, "adapter store, in the worker's store", new),
-            (None, true, "adapter store, in the Daemon's store", None),
+            (None, true, "takeover, in the default store", None),
+            (None, true, "takeover, in the store it declares", None),
+            (None, true, "configured agent CLI", None),
+            (None, true, "session command, which no adapter runs", new),
             (None, true, "before_session hook", None),
         ] {
             let case = format!("{held:?} {only_new} {emptied_by}");
@@ -6250,16 +6252,21 @@ mod tests {
             crate::session::config::update_config(|config| {
                 if emptied_by.starts_with("profile HOME") {
                     config.environment = vec![format!("HOME={}", worker_home.display())];
+                } else if emptied_by == "configured agent CLI" {
+                    config.environment = vec!["CLAUDE_CODE_EXECUTABLE=/opt/claude".into()];
                 } else if emptied_by == "before_session hook" {
                     config.host_hooks.before_session = vec!["true".into()];
                 }
             })
             .unwrap();
-            if emptied_by.starts_with("adapter store") {
-                let env = format!(
-                    "[agent_integrations.acp.env]\ndefaults = {{ CLAUDE_CONFIG_DIR = \"{}\" }}\n",
-                    worker_store.display()
-                );
+            if emptied_by.starts_with("takeover") {
+                let (key, value) = if emptied_by.ends_with("it declares") {
+                    ("CLAUDE_CONFIG_DIR", worker_store.to_str().unwrap())
+                } else {
+                    ("ZZ_REGION", "eu")
+                };
+                let env =
+                    format!("[agent_integrations.acp.env]\ndefaults = {{ {key} = \"{value}\" }}\n");
                 crate::session::test_support::install_acp_plugin("claude", &env);
             }
             if emptied_by == "linked store" {
@@ -6275,7 +6282,9 @@ mod tests {
                 row.swap_tool("codex");
             }
             if emptied_by != "unproven" {
-                let store = if emptied_by.ends_with("in the worker's store") {
+                let store = if emptied_by.ends_with("in the worker's store")
+                    || emptied_by.ends_with("it declares")
+                {
                     worker_store
                 } else {
                     home.path().join(".claude")
@@ -6283,6 +6292,9 @@ mod tests {
                 let moved_from = store.join("projects/-moved");
                 std::fs::create_dir_all(&moved_from).unwrap();
                 std::fs::write(moved_from.join("new.jsonl"), "{}\n").unwrap();
+            }
+            if emptied_by.starts_with("session command") {
+                row.command = "/opt/claude".into();
             }
             row.view = crate::session::View::Structured;
             row.acp_session_id = held.map(Into::into);

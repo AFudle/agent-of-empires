@@ -1525,7 +1525,7 @@ type ForkRosterSlot = Arc<std::sync::Mutex<Option<Vec<crate::acp::state::Subagen
 /// The blocking read of the `parent` row's children for a fork of `from`, which stores them
 /// on the fork's row, so a retry or an adopted runner can use the same ones. A fork on the
 /// host passes its `host` launch, whose agent resolves the transcript itself: it gets no
-/// children unless that launch reads the store the parent row proves holds `from`.
+/// children unless that launch is known to read the store the parent row records for `from`.
 async fn fork_capture<S: BroadcastSink>(
     sink: Arc<S>,
     admission: Option<super::LaunchAdmission>,
@@ -7258,12 +7258,12 @@ time.sleep(60)
         }
     }
 
-    /// Each start of one host fork launch reads the parent's children for the store that start
-    /// names: after a plugin update of its env alone, and after a neutral boot, which drops the
-    /// plugin's env. The row keeps the last roster, and one it refuses fails the launch.
+    /// No start of a takeover copies children, even when its environment or its neutral boot names
+    /// the parent's store: the plugin can have moved the parent's conversation. The row keeps the
+    /// last roster, and one it refuses fails the launch.
     #[tokio::test]
     #[serial_test::serial]
-    async fn each_start_of_a_host_fork_copies_children_only_from_its_own_store() {
+    async fn a_host_fork_copies_children_only_without_a_takeover() {
         use crate::session::test_support::install_acp_plugin;
         let version = |store: &std::path::Path| {
             let store = store.display();
@@ -7274,16 +7274,19 @@ time.sleep(60)
         let (c1, none) = (&["c1"][..], &[][..]);
         // (the parent's store, the plugin's first one, what the first start meets, rosters)
         for (parent, first, meets, expected) in [
-            ("main", "main", "update", vec![c1, none]),
-            ("work", "main", "update", vec![none, c1]),
-            ("main", "main", "bad hello", vec![c1, none]),
-            ("main", "main", "refused row", vec![c1]),
+            (".claude", None, "nothing", vec![c1]),
+            ("main", Some("main"), "update", vec![none, none]),
+            ("work", Some("main"), "update", vec![none, none]),
+            (".claude", Some("main"), "bad hello", vec![none, none]),
+            ("main", Some("main"), "refused row", vec![none]),
         ] {
             let case = format!("{parent} {meets}");
             let _reload = crate::plugin::ReloadRegistryOnDrop;
             let (_home, temp) = isolate_home();
             let store_of = |name: &str| temp.path().join(name);
-            install_acp_plugin("claude", &version(&store_of(first)));
+            if let Some(first) = first {
+                install_acp_plugin("claude", &version(&store_of(first)));
+            }
             let mut fork = crate::session::Instance::new("fork", "/tmp");
             fork.view = crate::session::View::Structured;
             fork.fork_pending = Some("forked".into());
@@ -7308,7 +7311,7 @@ time.sleep(60)
                     let mut seen = seen.lock().unwrap();
                     seen.push(children.collect());
                     let first = seen.len() == 1;
-                    if first && meets != "bad hello" {
+                    if first && matches!(meets, "update" | "refused row") {
                         install_acp_plugin("claude", &updated);
                     }
                     if first && meets == "refused row" {

@@ -419,12 +419,25 @@ fn apply_stdio_env(
 }
 
 /// The native store a runner started from `config` reads on the host, when its agent declares one.
+/// `None` unless core's own adapter runs, unproxied, with the agent CLI it looks up: a plugin's
+/// takeover, another command or a configured CLI can read a store its environment does not name.
 pub fn host_store(config: &SpawnConfig) -> Option<PathBuf> {
+    let registry = crate::acp::AgentRegistry::with_defaults();
+    let core = &registry.builtin_row(&config.agent_key)?.spec;
+    if config.proxy.is_some() || config.spec != *core {
+        return None;
+    }
     let mut cmd = std::process::Command::new(&config.spec.command);
     cmd.env_clear();
     apply_env_filter(&mut cmd, config, &[]);
     apply_claude_store_route(&mut cmd, config);
     let agent_environment = super::runner::carrier_environment(config, false);
+    if let Some(cli) = core.adapter_ref().and_then(|adapter| adapter.agent_cli()) {
+        let configured = agent_environment.iter().any(|(key, _)| *key == cli.env);
+        if configured || effective_env_value(&cmd, &cli.env).is_some() {
+            return None;
+        }
+    }
     let mut stores = native_store_snapshot(config, &cmd, &agent_environment)?.stores;
     stores.pop()
 }
@@ -1120,6 +1133,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(snapshot.exported_default_store, Some(false));
+    }
+
+    /// Only core's own launch proves the store its environment names.
+    #[test]
+    #[serial_test::serial]
+    fn host_store_is_unknown_unless_core_launches_its_own_adapter() {
+        let _home = crate::session::test_support::isolate_app_dir();
+        let home = dirs::home_dir().unwrap().canonicalize().unwrap();
+        let registry = crate::acp::AgentRegistry::with_defaults();
+        let core = SpawnConfig {
+            agent_key: "claude".into(),
+            spec: registry.get("claude").unwrap().clone(),
+            cwd: home.clone(),
+            ..Default::default()
+        };
+        assert_eq!(host_store(&core), Some(home.join(".claude")));
+
+        let mut overridden = core.clone();
+        overridden.spec.command = "/opt/wrapper".into();
+        assert_eq!(host_store(&overridden), None, "command override");
+        let mut proxied = core.clone();
+        proxied.proxy = Some(ProxySpec {
+            plugin_id: "aoe.proxy".into(),
+            command: "/opt/proxy".into(),
+            args: Vec::new(),
+            failure_policy: ProxyFailurePolicy::Refuse,
+            display_name: "Proxy".into(),
+            compat: Default::default(),
+            adapter: None,
+            bundled: None,
+        });
+        assert_eq!(host_store(&proxied), None, "proxy");
+        let cli = ("CLAUDE_CODE_EXECUTABLE".to_string(), "/opt/cli".to_string());
+        let mut configured = core.clone();
+        configured.host_environment = vec![cli.clone()];
+        assert_eq!(host_store(&configured), None, "configured CLI");
+        let mut requested = core;
+        requested.provider_env = vec![cli];
+        assert_eq!(host_store(&requested), None, "CLI from the request");
     }
 
     #[test]
