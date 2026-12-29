@@ -1099,15 +1099,25 @@ package_dir = "adapter"
             };
             let move_session_path = || set_session_env(Some(vec!["PATH=/opt/own/bin".into()]));
             let restore_session_path = || set_session_env(None);
-            let changes: [(&str, &dyn Fn(), &dyn Fn()); 5] = [
-                ("plugin", &turn_off, &turn_on),
-                ("plugin", &take_over, &give_back),
-                ("plugin", &move_path, &restore_path),
-                ("plugin", &move_session_path, &restore_session_path),
+            let nothing = || {};
+            let conflict = StatusCode::CONFLICT;
+            let changes: [(&str, &dyn Fn(), &dyn Fn(), StatusCode); 7] = [
+                ("plugin", &turn_off, &turn_on, conflict),
+                ("plugin", &take_over, &give_back, conflict),
+                ("plugin", &move_path, &restore_path, conflict),
+                (
+                    "plugin",
+                    &move_session_path,
+                    &restore_session_path,
+                    conflict,
+                ),
                 // A bundled connector has no staged step, but its install is refused alike.
-                ("sandboxed", &move_path, &restore_path),
+                ("sandboxed", &move_path, &restore_path, conflict),
+                // An unchanged Session is not refused.
+                ("plugin", &nothing, &nothing, StatusCode::OK),
+                ("sandboxed", &nothing, &nothing, StatusCode::OK),
             ];
-            for (case, (id, change, undo)) in changes.into_iter().enumerate() {
+            for (case, (id, change, undo, expected)) in changes.into_iter().enumerate() {
                 for file in ["staging", "go", "after"] {
                     let _ = std::fs::remove_file(dir.join(file));
                 }
@@ -1122,9 +1132,14 @@ package_dir = "adapter"
                 change();
                 std::fs::write(dir.join("go"), "").unwrap();
                 let response = installing.await.unwrap().into_response();
-                assert_eq!(response.status(), StatusCode::CONFLICT, "{id}");
+                assert_eq!(response.status(), expected, "case {case}: {id}");
                 let after = std::fs::read_to_string(dir.join("after")).unwrap_or_default();
-                assert!(!after.contains(" timeout 30 "), "published: {after}");
+                let published = after.contains(" timeout 30 ");
+                assert_eq!(
+                    published,
+                    expected == StatusCode::OK && id == "plugin",
+                    "case {case}: {after}"
+                );
                 undo();
             }
             crate::session::config::update_config(|c| c.acp.allow_agent_install = false).unwrap();
