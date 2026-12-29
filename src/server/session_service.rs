@@ -1278,13 +1278,15 @@ impl SessionService {
         let work = state.runtime.work.clone();
         let service = state.session_service.clone();
         let id = id.to_owned();
-        work.run("server.prompt_touch", async move {
+        // Boxed here: moved by value down to the spawn, this future overflows a 2 MiB stack.
+        let touch = Box::pin(async move {
             service
                 .touch_and_wake_on_prompt_inner(&id, no_revive, refuse_if_ignored)
                 .await
-        })
-        .await
-        .unwrap_or(PromptTouch::WorkerNotReady)
+        });
+        work.run("server.prompt_touch", touch)
+            .await
+            .unwrap_or(PromptTouch::WorkerNotReady)
     }
 
     async fn touch_and_wake_on_prompt_inner(
