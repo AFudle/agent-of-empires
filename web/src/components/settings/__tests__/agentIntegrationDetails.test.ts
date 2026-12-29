@@ -166,7 +166,7 @@ describe("agentIntegrationDetails", () => {
       'pane rule: running when it matches contains "Working"',
       "pane rule: waiting when it matches regex ^proceed\\?",
       "pane rule: running when it matches regex a\\u{202e}b",
-      "pane rule menu_open: waiting, shown at once and without checking whether the agent exited to a shell, when:",
+      "pane rule menu_open: waiting, shown at once and without checking whether the agent exited to a shell while on screen, when:",
       "  region after(menu)",
       "  none of:",
       "    - any of:",
