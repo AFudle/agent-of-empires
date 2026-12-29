@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -105,7 +104,7 @@ impl SkillRoot {
         work: impl FnOnce(&Self) -> Result<T, SkillError> + Send + 'static,
     ) -> Result<T, SkillError> {
         let root = self.answered()?.clone();
-        while_answering(&self.dir, move || work(&root)).unwrap_or_else(|| Err(self.silent()))
+        while_answering(&self.dir, move || work(&root)).unwrap_or_else(|_| Err(self.silent()))
     }
 }
 
@@ -180,8 +179,24 @@ fn silent(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
 /// What [`while_answering`] and the thread it waits for tell each other.
 struct Work {
     dir: PathBuf,
-    given_up: AtomicBool,
+    phase: Mutex<Phase>,
     progress: Mutex<Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Reading,
+    /// In [`Work::change`].
+    Changing,
+    /// The caller was told that this work failed, so it may start no change.
+    GivenUp,
+}
+
+/// The work did not end in time.
+#[derive(Debug)]
+struct GivenUp {
+    /// It was in the middle of a change, which can still land.
+    changing: bool,
 }
 
 thread_local! {
@@ -197,11 +212,52 @@ impl Work {
         });
     }
 
-    /// Whether the caller was told that this work failed, so it may change nothing more.
-    fn given_up() -> bool {
-        WORK.with_borrow(|work| {
-            (work.as_ref()).is_some_and(|work| work.given_up.load(Ordering::SeqCst))
+    fn new(dir: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            dir: dir.to_path_buf(),
+            phase: Mutex::new(Phase::Reading),
+            progress: Mutex::new(Instant::now()),
         })
+    }
+
+    fn phase(&self) -> MutexGuard<'_, Phase> {
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn given_up() -> bool {
+        WORK.with_borrow(|work| (work.as_ref()).is_some_and(|w| *w.phase() == Phase::GivenUp))
+    }
+
+    /// Counts as progress, and fails once the work was given up.
+    fn proceed() -> std::io::Result<()> {
+        if Self::given_up() {
+            return Err(std::io::Error::other("given up"));
+        }
+        Self::progressed();
+        Ok(())
+    }
+
+    /// Runs `change` on what the user sees, or returns `None` when the work was given up. Whoever
+    /// gives up meanwhile learns that a change had started, so keep slow reads out of `change`.
+    fn change<T>(change: impl FnOnce() -> T) -> Option<T> {
+        let Some(work) = WORK.with_borrow(Clone::clone) else {
+            return Some(change());
+        };
+        {
+            let mut phase = work.phase();
+            if *phase == Phase::GivenUp {
+                return None;
+            }
+            *phase = Phase::Changing;
+        }
+        Self::progressed();
+        let changed = change();
+        Self::progressed();
+        let mut phase = work.phase();
+        if *phase == Phase::Changing {
+            *phase = Phase::Reading;
+        }
+        Some(changed)
     }
 
     fn stalled(&self) -> bool {
@@ -216,7 +272,7 @@ struct WorkEnd(Arc<Work>);
 impl Drop for WorkEnd {
     fn drop(&mut self) {
         let mut stuck = STUCK.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.0.given_up.load(Ordering::SeqCst) {
+        if *self.0.phase() == Phase::GivenUp {
             if let Some(own) = stuck.iter().position(|dir| *dir == self.0.dir) {
                 stuck.swap_remove(own);
             }
@@ -224,31 +280,27 @@ impl Drop for WorkEnd {
     }
 }
 
-/// Counts every read as progress.
+/// Counts every read as progress, and fails once the work was given up.
 struct Progressing<R>(R);
 
 impl<R: Read> Read for Progressing<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let read = self.0.read(buf)?;
-        Work::progressed();
+        Work::proceed()?;
         Ok(read)
     }
 }
 
-/// Runs `work` on `dir` on a thread of its own, however long it takes, but gives up on it (`None`)
-/// once `dir` no longer answers or the work makes no progress. The thread cannot be stopped, so
-/// `work` checks [`Work::given_up`] before each change.
+/// Runs `work` on `dir` on a thread of its own, however long it takes, but gives up on it once
+/// `dir` no longer answers or the work makes no progress. The thread cannot be stopped, so `work`
+/// makes each change through [`Work::change`].
 fn while_answering<T: Send + 'static>(
     dir: &Path,
     work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
+) -> Result<T, GivenUp> {
     const ASK_EVERY: Duration = Duration::from_millis(500);
     let (done, result) = mpsc::channel();
-    let shared = Arc::new(Work {
-        dir: dir.to_path_buf(),
-        given_up: AtomicBool::new(false),
-        progress: Mutex::new(Instant::now()),
-    });
+    let shared = Work::new(dir);
     let own = shared.clone();
     let work = move || {
         WORK.set(Some(own.clone()));
@@ -262,12 +314,12 @@ fn while_answering<T: Send + 'static>(
         Ok(thread) => thread,
         Err(error) => {
             warn!(target: "session.skills", dir = %dir.display(), %error, "could not open a skills folder");
-            return None;
+            return Err(GivenUp { changing: false });
         }
     };
     loop {
         match result.recv_timeout(ASK_EVERY) {
-            Ok(value) => return Some(value),
+            Ok(value) => return Ok(value),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Other work that is stuck here says nothing about this one.
                 let silent = !silent(HashSet::from([dir.to_path_buf()])).is_empty();
@@ -276,17 +328,19 @@ fn while_answering<T: Send + 'static>(
                 }
                 let mut stuck = STUCK.lock().unwrap_or_else(PoisonError::into_inner);
                 match result.try_recv() {
-                    Ok(value) => return Some(value),
+                    Ok(value) => return Ok(value),
                     Err(mpsc::TryRecvError::Disconnected) => continue,
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
-                shared.given_up.store(true, Ordering::SeqCst);
+                let last = std::mem::replace(&mut *shared.phase(), Phase::GivenUp);
                 stuck.push(dir.to_path_buf());
-                return None;
+                return Err(GivenUp {
+                    changing: last == Phase::Changing,
+                });
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
                 Err(panic) => std::panic::resume_unwind(panic),
-                Ok(()) => return None,
+                Ok(()) => return Err(GivenUp { changing: false }),
             },
         }
     }
@@ -466,7 +520,8 @@ pub fn skill_roots(
                 reached: reached_dir(&asked),
                 symlink: asked.is_symlink(),
                 exists: asked.is_dir(),
-            })?;
+            })
+            .ok()?;
             Some((dir, place))
         })
         .collect();
@@ -787,8 +842,8 @@ pub fn discover(roots: &mut [SkillRoot], app_dir: &Path) -> Vec<DiscoveredSkill>
             found
         });
         match found {
-            Some(found) => out.extend(found),
-            None => root.unanswered = true,
+            Ok(found) => out.extend(found),
+            Err(_) => root.unanswered = true,
         }
     }
     collect_from_dir(
@@ -1100,6 +1155,8 @@ enum Ownership {
 /// Deterministic `sha256:<hex>` over a skill package, excluding the propagation marker so a
 /// deployed copy hashes equal to the source it came from.
 fn package_digest(dir: &AnchoredDir) -> Result<String, SkillError> {
+    #[cfg(test)]
+    tests::on_digest(dir.path());
     let mut entries = Vec::new();
     collect_digest_entries(dir, Path::new(""), 0, &mut entries)?;
     entries.sort();
@@ -1238,7 +1295,7 @@ fn entries_in(dir: &AnchoredDir) -> Result<Vec<(std::ffi::OsString, EntryKind)>,
     }
     let mut entries = Vec::with_capacity(names.len());
     for name in names {
-        Work::progressed();
+        Work::proceed()?;
         if let Some(kind) = entry_kind(dir, Path::new(&name))? {
             entries.push((name, kind));
         }
@@ -1301,7 +1358,7 @@ pub fn sync_skills_into(
     options: &SyncOptions,
 ) -> Vec<SyncOutcome> {
     sync_into(target_dir, app_dir, markers, options, || {
-        std::fs::create_dir_all(target_dir)?;
+        Work::change(|| std::fs::create_dir_all(target_dir)).context("given up")??;
         open_located(target_dir)
     })
 }
@@ -1443,7 +1500,7 @@ fn sync_into(
     }
     // The sync that held the lock can have copied a skill created since.
     let managed = list_managed(&managed_root);
-    recover_abandoned(&target, ABANDONED_AFTER);
+    recover_abandoned(&target, markers, ABANDONED_AFTER);
     for skill in managed.iter().filter(in_scope) {
         if Work::given_up() {
             return out;
@@ -1556,7 +1613,7 @@ fn sync_one(
 }
 
 /// Stage a copy of `src` beside `dest`, stamp the marker, then swap it in. Without `replace`, an
-/// entry that is not AoE's own unedited copy is put back.
+/// entry that is not AoE's own unedited copy is kept or put back.
 fn install(
     src: &AnchoredDir,
     target: &AnchoredDir,
@@ -1570,11 +1627,9 @@ fn install(
         return Err(given_up());
     }
     validate_skill_md_at(src, directory)?;
-    let (staging, dest) = (
-        PathBuf::from(format!("{STAGING_PREFIX}{}", Uuid::new_v4())),
-        Path::new(directory),
-    );
+    let (staging, dest) = (staging_name(), Path::new(directory));
     let build = (|| -> Result<()> {
+        Work::proceed()?;
         let staged = target.create_child(&staging)?;
         copy_tree_no_symlinks(src, &staged)?;
         let marker = PropagationMarker {
@@ -1597,59 +1652,84 @@ fn install(
         let _ = remove_dir(target, &staging);
         return Err(SkillError::Io(e));
     }
-    if Work::given_up() {
-        let _ = remove_dir(target, &staging);
-        return Err(given_up());
-    }
-
+    let changed = || {
+        SkillError::Collision("the skill here changed during the sync; preserving it".to_string())
+    };
+    let clean = |entry: &Path| {
+        matches!(
+            ownership(target, entry, markers, directory),
+            Ownership::Clean { .. }
+        )
+    };
     let backup = target
         .entry_stat(dest)
         .map_err(SkillError::Io)?
         .map(|_| PathBuf::from(format!("{BACKUP_PREFIX}{}.{directory}", Uuid::new_v4())));
-    if let Some(backup) = &backup {
-        if let Err(e) = rename_in(target, dest, backup) {
-            let _ = remove_dir(target, &staging);
-            return Err(e.into());
-        }
+    if backup.is_some() && !replace && !clean(dest) {
+        let _ = remove_dir(target, &staging);
+        return Err(changed());
     }
-    let swapped = match &backup {
-        Some(backup)
-            if !replace
-                && !matches!(
-                    ownership(target, backup, markers, directory),
-                    Ownership::Clean { .. }
-                ) =>
-        {
-            Err(SkillError::Collision(
-                "the skill here changed during the sync; preserving it".to_string(),
-            ))
+    let swapped = Work::change(|| -> std::io::Result<()> {
+        if let Some(backup) = &backup {
+            rename_in(target, dest, backup)?;
         }
-        _ => rename_in(target, &staging, dest).map_err(SkillError::from),
-    };
+        rename_in(target, &staging, dest).inspect_err(|_| {
+            if let Some(backup) = &backup {
+                restore(target, backup, dest);
+            }
+        })
+    });
     match swapped {
-        Ok(()) => {
-            if let Some(backup) = &backup {
-                let _ = remove_dir(target, backup);
-            }
-            Ok(())
-        }
-        Err(e) => {
+        None => return Err(given_up()),
+        Some(Err(error)) => {
             let _ = remove_dir(target, &staging);
-            if let Some(backup) = &backup {
-                // Put the user's directory back before surfacing the failure.
-                if let Err(error) = rename_in(target, backup, dest) {
-                    tracing::error!(target: "session.skills", dest = %dest.display(), backup = %backup.display(), %error,
-                        "failed to restore user skill dir from backup"
-                    );
-                }
-            }
-            Err(e)
+            return Err(error.into());
         }
+        Some(Ok(())) => {}
+    }
+    let Some(backup) = backup else {
+        return Ok(());
+    };
+    // The check above can have missed an edit made just before the swap.
+    if replace || clean(&backup) {
+        let _ = discard(target, &backup);
+        return Ok(());
+    }
+    Work::change(|| {
+        if rename_in(target, dest, &staging).is_ok() {
+            restore(target, &backup, dest);
+        }
+    })
+    .ok_or_else(given_up)?;
+    let _ = remove_dir(target, &staging);
+    Err(changed())
+}
+
+/// Put the user's directory back.
+fn restore(target: &AnchoredDir, backup: &Path, dest: &Path) {
+    if let Err(error) = rename_in(target, backup, dest) {
+        tracing::error!(target: "session.skills", dest = %dest.display(), backup = %backup.display(), %error,
+            "failed to restore user skill dir from backup"
+        );
     }
 }
 
+fn staging_name() -> PathBuf {
+    PathBuf::from(format!("{STAGING_PREFIX}{}", Uuid::new_v4()))
+}
+
+/// Deletes `entry`. It is gone at once, and what a given-up delete leaves is swept as staging.
+fn discard(target: &AnchoredDir, entry: &Path) -> Option<std::io::Result<()>> {
+    let staging = staging_name();
+    let moved = Work::change(|| rename_in(target, entry, &staging))?;
+    if moved.is_ok() {
+        let _ = remove_dir(target, &staging);
+    }
+    Some(moved)
+}
+
 fn remove_dir(target: &AnchoredDir, dir: impl AsRef<Path>) -> Result<()> {
-    target.remove_staged_dir_with(dir.as_ref(), &Work::progressed)
+    target.remove_staged_dir_with(dir.as_ref(), &|| Ok(Work::proceed()?))
 }
 
 fn rename_in(dir: &AnchoredDir, from: &Path, to: &Path) -> std::io::Result<()> {
@@ -1688,10 +1768,10 @@ fn remove_orphans(
             message,
         };
         match ownership(target, Path::new(&entry), markers, &name) {
-            Ownership::Clean { .. } if Work::given_up() => break,
-            Ownership::Clean { .. } => match remove_dir(target, Path::new(&entry)) {
-                Ok(()) => out.push(outcome(SyncStatus::Removed, None)),
-                Err(e) => out.push(outcome(SyncStatus::Error, Some(format!("{e:#}")))),
+            Ownership::Clean { .. } => match discard(target, Path::new(&entry)) {
+                None => break,
+                Some(Ok(())) => out.push(outcome(SyncStatus::Removed, None)),
+                Some(Err(e)) => out.push(outcome(SyncStatus::Error, Some(e.to_string()))),
             },
             Ownership::Drifted => out.push(outcome(
                 SyncStatus::Conflict,
@@ -1809,12 +1889,17 @@ fn sync_into_root(
         None => sync_skills_into(&target.dir, &app_dir, &target.markers, &options),
     });
     match synced {
-        Some(outcomes) => as_root(root, outcomes),
-        None => {
+        Ok(outcomes) => as_root(root, outcomes),
+        Err(GivenUp { changing }) => {
+            let still = if changing {
+                " One change had already started and can still finish."
+            } else {
+                ""
+            };
             let error = SkillError::Unanswered(format!(
                 "The {} skills folder {} stopped answering while AoE copied skills there, so \
-                 some may be missing. Check that the drive it is on is connected, then share \
-                 the skills again.",
+                 some may be missing.{still} Check that the drive it is on is connected, then \
+                 share the skills again.",
                 root.label,
                 root.dir.display()
             ));
@@ -1958,7 +2043,11 @@ const BACKUP_PREFIX: &str = ".tmp-backup-";
 const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Clean up after a process that died mid-swap.
-fn recover_abandoned(target: &AnchoredDir, abandoned_after: std::time::Duration) {
+fn recover_abandoned(
+    target: &AnchoredDir,
+    markers: &[Cow<'static, str>],
+    abandoned_after: std::time::Duration,
+) {
     let Ok(entries) = target.read_dir(Path::new(""), usize::MAX) else {
         return;
     };
@@ -1995,9 +2084,18 @@ fn recover_abandoned(target: &AnchoredDir, abandoned_after: std::time::Duration)
             continue;
         };
         if matches!(target.entry_stat(Path::new(directory)), Ok(Some(_))) {
-            // The swap landed and only the cleanup was lost.
-            let _ = remove_dir(target, Path::new(&name));
-        } else if rename_in(target, Path::new(&name), Path::new(directory)).is_ok() {
+            // The swap landed and only the cleanup was lost, unless the user had edited the copy.
+            match ownership(target, Path::new(&name), markers, directory) {
+                Ownership::Clean { .. } => {
+                    let _ = remove_dir(target, Path::new(&name));
+                }
+                _ => {
+                    warn!(target: "session.skills", backup = %target.path().join(&name).display(), "kept a changed skill that an interrupted sync had moved aside")
+                }
+            }
+        } else if let Some(Ok(())) =
+            Work::change(|| rename_in(target, Path::new(&name), Path::new(directory)))
+        {
             warn!(
                 target: "session.skills",
                 directory,
@@ -2046,6 +2144,7 @@ fn copy_tree_bounded(
         bail!("skill package exceeds the maximum directory depth");
     }
     for (name, kind) in entries_in(src).map_err(|e| anyhow::anyhow!(describe(e)))? {
+        Work::proceed()?;
         let name = Path::new(&name);
         let from = src.path().join(name);
         match kind {
@@ -2090,6 +2189,7 @@ fn write_new(
     content: &mut impl Read,
     permissions: std::fs::Permissions,
 ) -> Result<u64> {
+    Work::proceed()?;
     let mut file = dir
         .create_new_regular(name)?
         .with_context(|| format!("{} already exists", name.display()))?;
@@ -2334,7 +2434,7 @@ mod tests {
             hang_for_test(&dir);
             blocked.recv()
         });
-        assert!(given_up.is_none());
+        assert!(given_up.is_err());
 
         // The folder itself answers, but what the work reads in it does not.
         let folder = tempfile::tempdir().unwrap();
@@ -2354,9 +2454,9 @@ mod tests {
             stall_for_test();
             blocked.recv()
         });
-        assert!(given_up.is_none());
+        assert!(given_up.is_err());
         marked.send(()).unwrap();
-        assert!(healthy.join().unwrap().is_some());
+        assert!(healthy.join().unwrap().is_ok());
         let silent = || !unanswered(HashSet::from([folder.path().to_path_buf()])).is_empty();
         assert!(silent(), "no second thread may get stuck there");
         drop(release);
@@ -2374,7 +2474,7 @@ mod tests {
                 std::thread::yield_now();
             }
         });
-        assert!(finished.is_some());
+        assert!(finished.is_ok());
     }
 
     fn stall_for_test() {
@@ -2388,11 +2488,7 @@ mod tests {
         std::fs::create_dir(tmp.path().join("own")).unwrap();
         std::fs::write(tmp.path().join("own/file"), "").unwrap();
         let target = open_located(tmp.path()).unwrap();
-        let work = Arc::new(Work {
-            dir: tmp.path().to_path_buf(),
-            given_up: AtomicBool::new(false),
-            progress: Mutex::new(Instant::now()),
-        });
+        let work = Work::new(tmp.path());
         WORK.set(Some(work.clone()));
 
         stall_for_test();
@@ -2433,7 +2529,7 @@ mod tests {
             });
             ended.send(outcomes).unwrap();
         });
-        assert!(given_up.is_none());
+        assert!(given_up.is_err());
 
         edit_skill(&app, "s", &body("second")).unwrap();
         assert_eq!(status_of(&sync(&app, &target), "s"), SyncStatus::Created);
@@ -2450,6 +2546,75 @@ mod tests {
         assert_eq!(deployed(), body("second"));
         drop(held);
         assert_eq!(status_of(&sync(&app, &target), "s"), SyncStatus::Removed);
+    }
+
+    type DigestHook = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        static ON_DIGEST: RefCell<Option<DigestHook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn on_digest(dir: &Path) {
+        ON_DIGEST.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(dir);
+            }
+        });
+    }
+
+    /// The managed skill is new or deleted since the last sync, which stalls at the `stall`th
+    /// digest of the deployed copy.
+    #[test]
+    fn a_sync_given_up_at_any_read_before_a_change_does_not_make_it() {
+        for (delete, stall) in [(false, 1), (false, 2), (true, 1)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (app, target) = (tmp.path().join("app"), tmp.path().join("skills"));
+            let sync = |app: &Path, target: &Path| {
+                let options = SyncOptions::default();
+                sync_skills_into(target, app, &["claude-user".into()], &options)
+            };
+            create_skill(&app, "s", Some("first")).unwrap();
+            sync(&app, &target);
+            delete_skill(&app, "s").unwrap();
+            if !delete {
+                create_skill(&app, "s", Some("second")).unwrap();
+            }
+
+            let (release, blocked) = std::sync::mpsc::channel::<()>();
+            let (ended, late) = std::sync::mpsc::channel();
+            let (own_app, own_target) = (app.clone(), target.clone());
+            let given_up = while_answering(&target, move || {
+                let (mut left, deployed) = (stall, std::fs::canonicalize(&own_target).unwrap());
+                ON_DIGEST.set(Some(Box::new(move |dir| {
+                    left -= i32::from(dir.starts_with(&deployed));
+                    if left == 0 {
+                        left = -1;
+                        stall_for_test();
+                        let _ = blocked.recv();
+                    }
+                })));
+                sync(&own_app, &own_target);
+                ended.send(()).unwrap();
+            });
+            assert!(!given_up.unwrap_err().changing);
+            drop(release);
+            late.recv().unwrap();
+            let deployed = std::fs::read_to_string(target.join("s/SKILL.md")).unwrap();
+            assert!(deployed.contains("first"), "{delete} {stall}");
+        }
+    }
+
+    #[test]
+    fn a_given_up_caller_learns_that_a_change_had_started() {
+        let folder = tempfile::tempdir().unwrap();
+        let (_release, blocked) = std::sync::mpsc::channel::<()>();
+        let given_up = while_answering(folder.path(), move || {
+            Work::change(|| {
+                stall_for_test();
+                blocked.recv()
+            })
+        });
+        assert!(given_up.unwrap_err().changing);
     }
 
     #[test]
@@ -2847,14 +3012,15 @@ mod tests {
         write_skill(&target, &backup, "review", "the user's own");
 
         let anchored = AnchoredDir::open(&target).unwrap();
-        recover_abandoned(&anchored, std::time::Duration::from_secs(60 * 60));
+        let markers = ["claude-user".into()];
+        recover_abandoned(&anchored, &markers, std::time::Duration::from_secs(60 * 60));
         assert!(
             target.join(&stage).exists(),
             "a recent leftover belongs to a live sync"
         );
         assert!(target.join(&backup).exists());
 
-        recover_abandoned(&anchored, std::time::Duration::ZERO);
+        recover_abandoned(&anchored, &markers, std::time::Duration::ZERO);
         assert!(
             !target.join(&stage).exists(),
             "an abandoned staging copy is reproducible litter"

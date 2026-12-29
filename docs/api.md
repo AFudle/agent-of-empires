@@ -408,14 +408,10 @@ same directory name remain separate source-qualified entries.
 
 A root whose folder does not answer within five seconds, for example on a hung
 network drive, has `unanswered` true and none of its skills are listed. Reading
-or adopting from it answers `503 skill_root_unavailable`, and a sync reports one
-`error` outcome with an empty `directory` for it and still reaches the others,
-unless the sync names the root in `locations`: AoE cannot compare a silent folder
-with the one you reviewed, so it refuses the whole sync with the same `503` and
-writes nothing. A folder that answers while a read or copy inside it makes no
-progress for ten seconds is treated the same way until that work ends. A sync that
-was given up starts no other skill: it removes its unfinished copy, or finishes
-the skill it was already swapping in.
+or adopting from it answers `503 skill_root_unavailable`; a sync answers as
+described [below](#post-apiskillssync). A folder that answers while a read or copy
+inside it makes no progress for ten seconds is treated the same way until that
+work ends.
 
 `exists` says whether the root's folder is there. It is false when the folder did
 not answer. A sync creates a missing folder.
@@ -494,8 +490,20 @@ entry moves the link aside and leaves whatever it pointed at alone, so a skill
 managed by another tool keeps its own store.
 
 `locations` maps a root id to the `location` you reviewed, taken from the
-conflict's outcome. When one has moved, or does not answer
-(`503 skill_root_unavailable`), the whole sync is refused and nothing is written.
+conflict's outcome. AoE checks all of them before the first write. When one has
+moved (`409 skill_root_moved`) or does not answer (`503 skill_root_unavailable`),
+the whole sync is refused and nothing is written.
+
+After that check the answer is `200`, also when a root fails. A root that does not
+answer, or stops answering during the sync, gets one `error` outcome with an empty
+`directory`, and the sync goes on with the next root. So a `200` can be partial:
+read every outcome. Skills copied to that root before it stopped answering stay
+there.
+
+Once a root is reported that way, the sync replaces, adds and removes no further
+skill in it. If one such change had already started, the outcome's `message` says
+that it can still finish. Hidden `.tmp-` folders can stay behind; a later sync
+removes those older than an hour, except one that holds a copy you edited.
 
 One sync at a time writes to a folder. Another waits up to five seconds, then
 reports an `error` outcome for each skill, or one with an empty `directory` when
