@@ -924,6 +924,7 @@ impl Instance {
                 );
                 // Last before the removal, so a refused write keeps the old container.
                 self.store_sandbox_image_error(store, layered.error)?;
+                checkpoint()?;
                 Ok(container.remove(force)?)
             })();
             // A container that is already gone needs no removal. Asked with `exists`, because
