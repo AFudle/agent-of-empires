@@ -1794,14 +1794,15 @@ pub(crate) async fn create_session_with(
             find_by_idempotency_key(&instances, key).map(|inst| (inst.id.clone(), inst.status))
         };
         if let Some((id, status)) = existing {
-            use crate::session::Status;
-            // A failed create whose rollback is unconfirmed keeps its row, in `Error`.
-            if matches!(status, Status::Creating | Status::Error) {
-                if let Some(failure) = state.create_progress.recent_failure(key) {
-                    return create_failure_response(failure);
-                }
+            let unfinished = status == crate::session::Status::Creating;
+            // A failed create whose rollback is unconfirmed keeps its row, in any status. An
+            // unknown outcome is the exception: a finished row is how its retry learns it.
+            let unknown = crate::daemon::ApiErrorCode::CreateOutcomeUnknown.as_str();
+            let failure = state.create_progress.recent_failure(key);
+            if let Some(failure) = failure.filter(|failure| unfinished || failure.code != unknown) {
+                return create_failure_response(failure);
             }
-            if status == Status::Creating {
+            if unfinished {
                 return crate::server::api::api_error_with_code_header(crate::daemon::ApiErrorCode::CreateOutcomeUnknown,
                     "The prior creation is not finalized. Check its outcome before launching it again.");
             }
