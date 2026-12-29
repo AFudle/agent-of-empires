@@ -32,9 +32,11 @@ pub fn is_bundled_fallback_without_pane_detector(tool: &str) -> bool {
 /// How a markerless screen reads when no pane detector returned a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoDetectorVerdict {
-    /// A configured waiting rule matched, or a bundled fallback without a pane
-    /// detector has no rule that decides the screen.
+    /// A configured waiting rule matched, or a hook waits.
     Waiting,
+    /// A bundled fallback without a pane detector has no rule that decides the screen, so a
+    /// dialog cannot be ruled out.
+    Undecided,
     /// A configured rule matched a non-waiting status.
     Allowed,
     /// A configured rule matched a busy or error status, so automatic input must
@@ -70,7 +72,7 @@ pub fn no_detector_verdict(
         Some(Status::Running | Status::Error) => NoDetectorVerdict::NotYet,
         Some(_) => NoDetectorVerdict::NoRule,
         None if is_bundled_fallback_without_pane_detector(detector_tool) => {
-            NoDetectorVerdict::Waiting
+            NoDetectorVerdict::Undecided
         }
         None => match hook.filter(|hook| hook.holds_input()) {
             Some(hook) if hook.status == Status::Waiting => NoDetectorVerdict::Waiting,
@@ -193,9 +195,6 @@ pub struct DetectionPlan<'a> {
     declared_fallback: bool,
     /// A declaration's pane rules read the status, and the mode line stays core's.
     owned: bool,
-    /// An OMP session launched by a plugin older than 0.9.1 whose declared pane
-    /// rules did not match: treat an undecided screen as Waiting (ADR 0008).
-    legacy_omp_undecided: bool,
 }
 
 impl<'a> DetectionPlan<'a> {
@@ -208,7 +207,6 @@ impl<'a> DetectionPlan<'a> {
             mode_detector: core,
             declared_fallback: false,
             owned: true,
-            legacy_omp_undecided: false,
         }
     }
 
@@ -226,7 +224,6 @@ impl<'a> DetectionPlan<'a> {
             mode_detector: detector,
             declared_fallback: !configured && !super::detect::has_manifest(agent),
             owned: false,
-            legacy_omp_undecided: false,
         })
     }
 
@@ -247,8 +244,6 @@ impl<'a> DetectionPlan<'a> {
                 plan.detector = Some(declared);
                 plan.declared_fallback = false;
                 plan.owned = true;
-                plan.legacy_omp_undecided =
-                    crate::plugin::agent_integration::omp_plugin_predates(instance, "0.9.1");
             }
         }
         Some(plan)
@@ -325,9 +320,7 @@ impl<'a> DetectionPlan<'a> {
         let dialog = self
             .mode_detector
             .detect(visible, if independent { &unread } else { observation });
-        if dialog.status == Some(Status::Waiting)
-            || (self.legacy_omp_undecided && dialog.rule == Detection::idle_by_default().rule)
-        {
+        if dialog.status == Some(Status::Waiting) {
             return Some((Status::Waiting, dialog.rule));
         }
         if !idle {
@@ -582,14 +575,19 @@ mod tests {
                 Some("composer ready"),
                 NoDetectorVerdict::Allowed,
             ),
-            ("omp", "", Some("plain screen"), NoDetectorVerdict::Waiting),
+            (
+                "omp",
+                "",
+                Some("plain screen"),
+                NoDetectorVerdict::Undecided,
+            ),
             (
                 "my-omp",
                 "omp",
                 Some("plain screen"),
-                NoDetectorVerdict::Waiting,
+                NoDetectorVerdict::Undecided,
             ),
-            ("omp", "", None, NoDetectorVerdict::Waiting),
+            ("omp", "", None, NoDetectorVerdict::Undecided),
             (
                 "launch-helper",
                 "",
