@@ -3648,7 +3648,9 @@ time.sleep(60)
         assert!(redefine(&mut config, None, None).await.is_err());
 
         use super::super::drain::Drain;
-        Drain::<VecSink>::refresh_launch_env("store-change", &mut config, Default::default()).await;
+        Drain::<VecSink>::refresh_launch_env("store-change", &mut config, Default::default())
+            .await
+            .unwrap();
         assert_eq!(zeta_home(&config), None);
         assert!(check(&mut config).is_ok());
 
@@ -3660,7 +3662,9 @@ time.sleep(60)
         });
         drop(_registry);
         let _registry = install_zeta_with(temp.path(), "");
-        Drain::<VecSink>::refresh_launch_env("store-change", &mut config, Default::default()).await;
+        Drain::<VecSink>::refresh_launch_env("store-change", &mut config, Default::default())
+            .await
+            .unwrap();
         assert!(check(&mut config).is_err());
         assert!(redefine(&mut config, None, None).await.is_err());
     }

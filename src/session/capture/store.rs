@@ -120,7 +120,7 @@ pub fn host_transcript_lookup(
 /// The store the launched pane of `agent` will read and write: the declared
 /// `session.agent_config_dir`, which wrappers export after AoE hands the launch
 /// its environment, then `config_dir_env` from the host environment or AoE's
-/// own, then the default, as `crate::hooks::agent_settings_path_in` resolves it.
+/// own, then the default under the launch's `HOME`.
 /// A relative directory is the project's, as the launched agent resolves it.
 pub fn host_store(
     agent: &str,
@@ -132,7 +132,10 @@ pub fn host_store(
         declared_store(agent).with_context(|| format!("{agent} declares no native store"))?;
     let ambient = crate::hooks::resolve_config_dir_override(&store.config_dir_env, host_env)
         .map(PathBuf::from);
-    let home = dirs::home_dir();
+    let home = crate::session::environment::resolve_host_environment_value(host_env, "HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir);
     let inputs = StoreInputs {
         recorded: None,
         declared,

@@ -5376,20 +5376,44 @@ mod tests {
         assert_eq!(pin.store, recorded);
 
         // An unrecorded relative store is the project's, as the launch resolves it.
-        let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", "relative")]);
-        std::fs::create_dir_all(home.path().join("relative/sessions")).unwrap();
-        std::fs::rename(
-            &dir,
-            home.path()
-                .join("relative/sessions")
-                .join(dir.file_name().unwrap()),
-        )
-        .unwrap();
+        let relative = home
+            .path()
+            .join("relative/sessions")
+            .join(dir.file_name().unwrap());
+        std::fs::create_dir_all(relative.parent().unwrap()).unwrap();
+        std::fs::rename(&dir, &relative).unwrap();
         row.acp_session_id = None;
-        row.agent_session_binding = None;
         row.acp_store_binding = None;
+        let mut legacy = row.clone();
+        row.agent_session_binding = None;
+        {
+            let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", "relative")]);
+            assert_eq!(
+                carried_conversation(&row, "zeta-acp", Some(SWITCHED_SID)),
+                Some((SWITCHED_SID.to_string(), true))
+            );
+        }
+
+        // A binding from before the store declaration: the default store under the profile's
+        // HOME, not the `agent_config_dir` of now.
+        let binding = legacy.agent_session_binding.as_mut().unwrap();
+        binding.execution.as_mut().unwrap().stores = Vec::new();
+        let profile_home = home.path().join("profile-home");
+        let default = profile_home
+            .join(".zeta/sessions")
+            .join(dir.file_name().unwrap());
+        std::fs::create_dir_all(default.parent().unwrap()).unwrap();
+        std::fs::rename(&relative, &default).unwrap();
+        crate::session::config::update_config(|config| {
+            config.environment = vec![format!("HOME={}", profile_home.display())];
+            config.session.agent_config_dir.insert(
+                "zeta".into(),
+                home.path().join("elsewhere").display().to_string(),
+            );
+        })
+        .unwrap();
         assert_eq!(
-            carried_conversation(&row, "zeta-acp", Some(SWITCHED_SID)),
+            carried_conversation(&legacy, "zeta-acp", Some(SWITCHED_SID)),
             Some((SWITCHED_SID.to_string(), true))
         );
     }

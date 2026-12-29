@@ -1465,7 +1465,7 @@ impl Instance {
             &self.resolved_host_environment(),
             pin.as_ref()
                 .map(|pin| pin.store.as_path())
-                .or(self.declared_agent_config_dir_for(&self.tool).as_deref()),
+                .or(declared.as_deref()),
         )
     }
 
