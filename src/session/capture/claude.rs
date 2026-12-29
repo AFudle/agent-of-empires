@@ -244,7 +244,8 @@ mod tests {
     #[test]
     fn the_default_store_is_under_the_profiles_home() {
         let _env = crate::session::test_support::EnvGuard::unset(&["CLAUDE_CONFIG_DIR"]);
-        let store = claude_home_for_host_environment(None, &["HOME=/profile".into()]);
-        assert_eq!(store.unwrap(), Path::new("/profile/.claude"));
+        let store = |home: &str| claude_home_for_host_environment(None, &[home.into()]).unwrap();
+        assert_eq!(store("HOME=/profile"), Path::new("/profile/.claude"));
+        assert_eq!(store("HOME="), dirs::home_dir().unwrap().join(".claude"));
     }
 }

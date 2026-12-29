@@ -93,6 +93,7 @@ pub fn host_store(agent: &str, declared: Option<&Path>, host_env: &[String]) -> 
     let ambient = crate::hooks::resolve_config_dir_override(&store.config_dir_env, host_env)
         .map(PathBuf::from);
     let home = crate::session::environment::resolve_host_environment_value(host_env, "HOME")
+        .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .or_else(dirs::home_dir);
     let inputs = StoreInputs {
