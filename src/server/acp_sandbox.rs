@@ -756,10 +756,36 @@ mod tests {
         // The same refusal keeps the container that was about to be replaced.
         std::fs::remove_file(runtime.path().join("layers-built")).unwrap();
         std::fs::write(old.join("agent"), "other").unwrap();
-        let _failing = crate::server::test_support::fail_session_writes_for_test("default");
-        let refused = refused_construction(store, instance).await;
+        let failing = crate::server::test_support::fail_session_writes_for_test("default");
+        let refused = refused_construction(store, instance.clone()).await;
         assert!(refused.contains("could not record"), "{refused}");
         assert!(old.exists(), "the old container was removed");
+        drop(failing);
+
+        // A write that applies and is not adopted leaves the store refusing the undo.
+        let (state, store) = native(&instance).await;
+        let refused = tokio::task::spawn_blocking(move || {
+            crate::server::session_store::before_next_adoption_for_test(move || {
+                state.canonical_metadata.blocking_write().profiles.clear();
+            });
+            let mut instance = instance;
+            instance.ensure_container_with_hook_in(
+                &*store,
+                &tokio_util::sync::CancellationToken::new(),
+                None,
+                Instance::mint_before_start_env,
+            )
+        })
+        .await
+        .unwrap()
+        .err()
+        .expect("the start is refused");
+        assert!(
+            refused.is::<crate::session::SessionCommitApplied>(),
+            "{refused:#}"
+        );
+        assert!(old.exists(), "the old container was removed");
+        assert_eq!(stored(), None);
     }
 
     #[cfg(unix)]
