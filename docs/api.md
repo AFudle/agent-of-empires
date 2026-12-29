@@ -977,9 +977,11 @@ When AoE refuses the plugin's connector, `npm_installable` is false,
 `error: "adapter_refused"` and the same text. That covers files that are not the
 ones approved, a lock that is not valid or needs an install script, and, also for
 a host Session, a plugin that takes over a bundled Agent and can't run it. A
-`409` with `error: "adapter_changed"` means the plugin's approval or the Session's
-connector changed during the install, or neither could be confirmed: the container keeps the connector it had,
-so send the request again. The command by hand installs only the
+`409` with `error: "adapter_changed"` means that, for a sandboxed Session, the
+plugin's approval, the Session's connector or the `PATH` or directory it starts
+with changed during the install, or could not be confirmed. A plugin's connector
+is not replaced; a bundled one may be installed where the Session no longer finds
+it. Send the request again. The command by hand installs only the
 files that were approved when AoE made it, and stops when they have changed
 since. It does not check the approval again.
 

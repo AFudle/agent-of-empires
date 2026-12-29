@@ -359,15 +359,31 @@ fn exec_argv(session_id: &str, options: &[String], stdin: bool, command: &[Strin
         .collect()
 }
 
+/// Whether a restart would still run the adapter in `resolved`, from the same launch `options`.
+async fn launch_unchanged(
+    state: &AppState,
+    session_id: &str,
+    options: &[String],
+    resolved: &(String, Option<AdapterRef>),
+) -> bool {
+    let instances = state.instances.read().await;
+    let instance = instances.iter().find(|row| row.id == session_id).cloned();
+    drop(instances);
+    let Some(instance) = instance else {
+        return false;
+    };
+    launch_options(&instance) == options
+        && matches!(session_adapter(state, &instance).await.1, Ok(current) if current == *resolved)
+}
+
 /// Install inside the session's running sandbox container via `<runtime> exec`.
 async fn install_in_container(
     state: &AppState,
-    instance: &crate::session::Instance,
+    session_id: &str,
     options: &[String],
     install: &NpmInstall,
-    owner: Option<&AdapterRef>,
+    resolved: &(String, Option<AdapterRef>),
 ) -> Result<std::process::Output, Response> {
-    let session_id = instance.id.as_str();
     if !container_running(session_id).await {
         return Err(refusal(InstallBlock::ContainerNotRunning, None));
     }
@@ -397,8 +413,22 @@ async fn install_in_container(
         "npm did not finish the install in the sandbox within 180s.",
     )
     .await?;
-    let ([_, publish, discard], Some(AdapterRef::Plugin(adapter))) = (steps.as_slice(), owner)
+    if !staged.status.success() {
+        return Ok(staged);
+    }
+    let changed = || {
+        api_error(
+            StatusCode::CONFLICT,
+            "adapter_changed",
+            "AoE could not confirm that a restart would run this connector, because the Session's settings or the plugin's approval may have changed during the install. Try again.",
+        )
+    };
+    let ([_, publish, discard], Some(AdapterRef::Plugin(adapter))) =
+        (steps.as_slice(), &resolved.1)
     else {
+        if !launch_unchanged(state, session_id, options, resolved).await {
+            return Err(changed());
+        }
         return Ok(staged);
     };
     let discard = || async {
@@ -406,9 +436,6 @@ async fn install_in_container(
             tracing::warn!(target: "acp.adapters", session = %session_id, status = %error.status(), "staged sandbox adapter left behind");
         }
     };
-    if !staged.status.success() {
-        return Ok(staged);
-    }
     // Held through the switch, so an update or a revoked approval can't land in between.
     let adapter = adapter.clone();
     let approval = tokio::task::spawn_blocking(move || {
@@ -422,10 +449,8 @@ async fn install_in_container(
     .and_then(|held| held.map_err(|error| error.to_string()));
     // Under the grant lock, so another plugin can't take the Session over before the switch.
     let approval = match approval {
-        Ok(grant) => match session_adapter(state, instance).await.1 {
-            Ok((_, current)) if current.as_ref() == owner => Ok(grant),
-            _ => Err("another connector serves the Session now".to_string()),
-        },
+        Ok(grant) if launch_unchanged(state, session_id, options, resolved).await => Ok(grant),
+        Ok(_) => Err("the Session launches something else now".to_string()),
         Err(error) => Err(error),
     };
     let approval = match approval {
@@ -433,11 +458,7 @@ async fn install_in_container(
         Err(error) => {
             tracing::warn!(target: "acp.adapters", session = %session_id, %error, "sandbox adapter install not published");
             discard().await;
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "adapter_changed",
-                "AoE could not confirm the plugin's approval after the install, so the connector was not replaced. Try again.",
-            ));
+            return Err(changed());
         }
     };
     let limited: Vec<String> = PUBLISH_LIMIT
@@ -754,7 +775,7 @@ pub async fn install_agent(
     };
 
     let (agent, resolved) = session_adapter(&state, &instance).await;
-    let (binary, owner) = match resolved {
+    let resolved = match resolved {
         Ok(resolved) => resolved,
         Err(SupervisorError::AgentUnavailable(reason)) => {
             return api_error(StatusCode::BAD_REQUEST, "adapter_refused", reason);
@@ -767,16 +788,17 @@ pub async fn install_agent(
             );
         }
     };
+    let (binary, owner) = &resolved;
     if let Some(owner) = owner.as_ref().filter(|_| !instance.is_sandboxed()) {
         return refusal(managed_block(owner), Some(owner));
     }
-    let install = match NpmInstall::of(&binary, owner.as_ref()) {
+    let install = match NpmInstall::of(binary, owner.as_ref()) {
         Ok(install) => install,
         Err(reason) => return api_error(StatusCode::BAD_REQUEST, "adapter_refused", reason),
     };
     let Some(install) = install else {
         let hint =
-            crate::acp::install_hints::install_hint_for(&binary).unwrap_or("(see project docs)");
+            crate::acp::install_hints::install_hint_for(binary).unwrap_or("(see project docs)");
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
@@ -790,7 +812,7 @@ pub async fn install_agent(
 
     let installed = if instance.is_sandboxed() {
         let options = launch_options(&instance);
-        install_in_container(&state, &instance, &options, &install, owner.as_ref()).await
+        install_in_container(&state, &instance.id, &options, &install, &resolved).await
     } else {
         install_on_host(&install.package).await
     };
@@ -805,7 +827,7 @@ pub async fn install_agent(
     if output.status.success() && !instance.is_sandboxed() {
         for other in state
             .acp_supervisor
-            .incompatible_sessions_for_binary(&binary)
+            .incompatible_sessions_for_binary(binary)
             .await
         {
             if other != id {
@@ -1037,8 +1059,9 @@ package_dir = "adapter"
             let fake = tempfile::tempdir().unwrap();
             let dir = fake.path();
             let script = format!(
-                "#!/bin/sh\ncd '{}'\ncase \"$1 $2\" in\n'container inspect') echo true;;\n\
-                 'exec -i') cat >/dev/null; : > staging; while [ ! -e go ]; do sleep 0.01; done;;\n\
+                "#!/bin/sh\ncd '{}'\ncase \"$*\" in\n'container inspect'*) echo true;;\n\
+                 'exec -i'*) cat >/dev/null; : > staging; while [ ! -e go ]; do sleep 0.01; done;;\n\
+                 *'npm install -g'*) : > staging; while [ ! -e go ]; do sleep 0.01; done;;\n\
                  *) echo \"$*\" >> after;;\nesac\n",
                 dir.display()
             );
@@ -1052,42 +1075,55 @@ package_dir = "adapter"
                 std::env::join_paths(paths).unwrap(),
             )]);
             crate::session::config::update_config(|c| c.acp.allow_agent_install = true).unwrap();
-            let changes: [(fn(), fn()); 2] = [
-                (
-                    || crate::plugin::install::set_enabled("acme.zeta", false).unwrap(),
-                    || crate::plugin::install::set_enabled("acme.zeta", true).unwrap(),
-                ),
-                (
-                    || {
-                        crate::session::config::update_config(|c| {
-                            c.session.agent_acp_cmd.insert("zeta".into(), "mine".into());
-                        })
-                        .unwrap()
-                    },
-                    || {
-                        crate::session::config::update_config(|c| c.session.agent_acp_cmd.clear())
-                            .unwrap()
-                    },
-                ),
+            let turn_off = || crate::plugin::install::set_enabled("acme.zeta", false).unwrap();
+            let turn_on = || crate::plugin::install::set_enabled("acme.zeta", true).unwrap();
+            let take_over = || {
+                crate::session::config::update_config(|c| {
+                    c.session.agent_acp_cmd.insert("zeta".into(), "mine".into());
+                })
+                .unwrap();
+            };
+            let give_back = || {
+                crate::session::config::update_config(|c| c.session.agent_acp_cmd.clear()).unwrap()
+            };
+            let environment = |entries: Vec<String>| {
+                crate::session::config::update_config(|c| c.sandbox.environment = entries).unwrap()
+            };
+            let default_env = crate::session::Config::load_or_warn().sandbox.environment;
+            let move_path = || environment(vec!["PATH=/opt/other/bin".into()]);
+            let restore_path = || environment(default_env.clone());
+            let set_session_env = |env: Option<Vec<String>>| {
+                let mut rows = state.instances.try_write().unwrap();
+                let row = rows.iter_mut().find(|row| row.id == "plugin").unwrap();
+                row.sandbox_info.as_mut().unwrap().extra_env = env;
+            };
+            let move_session_path = || set_session_env(Some(vec!["PATH=/opt/own/bin".into()]));
+            let restore_session_path = || set_session_env(None);
+            let changes: [(&str, &dyn Fn(), &dyn Fn()); 5] = [
+                ("plugin", &turn_off, &turn_on),
+                ("plugin", &take_over, &give_back),
+                ("plugin", &move_path, &restore_path),
+                ("plugin", &move_session_path, &restore_session_path),
+                // A bundled connector has no staged step, but its install is refused alike.
+                ("sandboxed", &move_path, &restore_path),
             ];
-            for (change, undo) in changes {
+            for (case, (id, change, undo)) in changes.into_iter().enumerate() {
                 for file in ["staging", "go", "after"] {
                     let _ = std::fs::remove_file(dir.join(file));
                 }
-                let installing =
-                    tokio::spawn(install_agent(State(state.clone()), Path("plugin".into())));
+                let installing = tokio::spawn(install_agent(State(state.clone()), Path(id.into())));
                 tokio::time::timeout(std::time::Duration::from_secs(30), async {
                     while !dir.join("staging").exists() {
                         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                     }
                 })
                 .await
-                .expect("the stage step starts");
+                .unwrap_or_else(|_| panic!("no install step for {id}, case {}", case));
                 change();
                 std::fs::write(dir.join("go"), "").unwrap();
                 let response = installing.await.unwrap().into_response();
-                assert_eq!(response.status(), StatusCode::CONFLICT);
-                let after = std::fs::read_to_string(dir.join("after")).unwrap();
+                assert_eq!(response.status(), StatusCode::CONFLICT, "{id}");
+                let after = std::fs::read_to_string(dir.join("after")).unwrap_or_default();
                 assert!(!after.contains(" timeout 30 "), "published: {after}");
                 undo();
             }
