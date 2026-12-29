@@ -530,6 +530,19 @@ describe("recent-first cold open + loadOlder (#2236)", () => {
     expect(result.current.hasMoreOlder).toBe(false);
   });
 
+  it("pages past an older page whose only row was withdrawn", async () => {
+    installAcpFakes((request) => {
+      const before = Number(new URL(request.url, "http://x").searchParams.get("before") ?? NaN);
+      if (before === 6) return page([], 4, true);
+      return before === 4 ? page([2, 3], 2, false) : replay(request);
+    });
+    const { result } = await openSession("sess-rf");
+    await act(() => result.current.loadOlder());
+    expect(result.current.state.activity.map((r) => r.id)).toEqual(ids([2, 3, 6, 7, 8, 9, 10]));
+    expect(result.current.state.oldestSeq).toBe(2);
+    expect(result.current.hasMoreOlder).toBe(false);
+  });
+
   it("an older page read before a live withdrawal does not bring the notice back", async () => {
     let answer: ((res: Response) => void) | undefined;
     let head = 10;

@@ -256,19 +256,27 @@ async function fetchForward(
   return target;
 }
 
-/** Fetch the page below `before`. Returns whether more older history remains, or null on failure. */
+/**
+ * Page back from `before` until a page has rows: one can come back without any, its only row withdrawn since.
+ * Returns whether more older history remains, or null on failure.
+ */
 export async function fetchOlderPage(
   sid: string,
   before: number,
   dispatch: Dispatch,
   signal: AbortSignal,
 ): Promise<boolean | null> {
-  const res = await getReplay(sid, `before=${before}&limit=${REPLAY_PAGE_SIZE}&view=rows`, signal);
-  if (!res.ok) return null;
-  const data = (await res.json()) as ReplayPageResponse;
-  signal.throwIfAborted();
-  const rows = toActivityRows(data.rows ?? [], sid);
-  if (rows.length > 0)
-    dispatch({ kind: "prepend", rows, head: data.highest_seq, oldestSeq: data.next_cursor ?? before });
-  return data.has_more ?? false;
+  let cursor = before;
+  for (;;) {
+    const res = await getReplay(sid, `before=${cursor}&limit=${REPLAY_PAGE_SIZE}&view=rows`, signal);
+    if (!res.ok) return null;
+    const data = (await res.json()) as ReplayPageResponse;
+    signal.throwIfAborted();
+    const rows = toActivityRows(data.rows ?? [], sid);
+    const next = data.next_cursor ?? cursor;
+    const hasMore = (data.has_more ?? false) && next < cursor;
+    dispatch({ kind: "prepend", rows, head: data.highest_seq, oldestSeq: next });
+    if (rows.length > 0 || !hasMore) return hasMore;
+    cursor = next;
+  }
 }
