@@ -1009,8 +1009,11 @@ async fn prepare_install(
     if matches!(source, PluginSource::Github { .. }) {
         super::featured_remote::refresh().await;
     }
-    let resolved = resolve_source(source, true, operation.clone()).await?;
-    let mut staged = Some(fetch::fetch(&resolved.source, operation).await?);
+    let resolved = resolve_source(source, true, None, operation.clone()).await?;
+    let mut staged = Some(match resolved.fetched {
+        Some(fetched) => fetched,
+        None => fetch::fetch(&resolved.source, operation).await?,
+    });
     let result = (|| {
         let fetched = staged.as_ref().unwrap();
 
@@ -1644,8 +1647,17 @@ async fn prepare_update(
     if refresh_list && matches!(source, PluginSource::Github { .. }) {
         super::featured_remote::refresh().await;
     }
-    let resolved = resolve_source(source, false, operation.clone()).await?;
-    let mut staged = Some(fetch::fetch(&resolved.source, operation).await?);
+    let installed = match Lockfile::load()?.get(id) {
+        Some(locked) if !FeaturedIndex::load()?.is_revoked(id, &locked.version) => {
+            Some(locked.version.clone())
+        }
+        _ => None,
+    };
+    let resolved = resolve_source(source, false, installed.as_deref(), operation.clone()).await?;
+    let mut staged = Some(match resolved.fetched {
+        Some(fetched) => fetched,
+        None => fetch::fetch(&resolved.source, operation).await?,
+    });
     let result = (|| {
         let fetched = staged.as_ref().unwrap();
         if fetched.manifest.id.as_str() != id {
@@ -2580,6 +2592,8 @@ fn reject_incompatible_host(manifest: &PluginManifest) -> Result<()> {
 
 struct ResolvedSource {
     source: PluginSource,
+    /// The source's tree, when choosing it already fetched it.
+    fetched: Option<FetchedPlugin>,
     unverified: bool,
     notice: String,
 }
@@ -2587,6 +2601,7 @@ struct ResolvedSource {
 async fn resolve_source(
     source: PluginSource,
     allow_branch_fallback: bool,
+    installed: Option<&str>,
     operation: Option<Arc<StorageFlock>>,
 ) -> Result<ResolvedSource> {
     match &source {
@@ -2594,6 +2609,7 @@ async fn resolve_source(
             unverified: false,
             notice: "installing from a local directory".to_string(),
             source,
+            fetched: None,
         }),
         PluginSource::Github {
             reference: Some(reference),
@@ -2604,14 +2620,15 @@ async fn resolve_source(
                 unverified: true,
                 notice,
                 source,
+                fetched: None,
             })
         }
         PluginSource::Github {
             owner,
             repo,
             reference: None,
-        } => match fetch::preferred_release_tag(owner, repo, operation).await? {
-            Some(tag) => {
+        } => match fetch::preferred_release(owner, repo, installed, false, operation).await? {
+            Some((tag, fetched)) => {
                 let notice = format!("installing release {tag}");
                 let source = PluginSource::Github {
                     owner: owner.clone(),
@@ -2622,6 +2639,7 @@ async fn resolve_source(
                     unverified: false,
                     notice,
                     source,
+                    fetched,
                 })
             }
             None if allow_branch_fallback => Ok(ResolvedSource {
@@ -2630,6 +2648,7 @@ async fn resolve_source(
                     "{owner}/{repo} has no published release; falling back to the unverified default branch"
                 ),
                 source,
+                fetched: None,
             }),
             None => bail!(
                 "{owner}/{repo} has no published release to update to; the prior version is kept"

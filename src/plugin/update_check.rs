@@ -188,39 +188,46 @@ async fn github_available(
     };
     // The manifest version is authoritative, so a release tag only serves as
     // the ref to fetch; never decode it as a version.
-    let target_ref = match reference {
-        Some(reference) => reference.clone(),
-        None => match super::fetch::preferred_release_tag(owner, repo, None)
-            .await
-            .map_err(|e| format!("{e:#}"))?
-        {
-            Some(tag) => tag,
-            None => return Ok(None),
-        },
+    let (target_ref, chosen) = match reference {
+        Some(reference) => (reference.clone(), None),
+        None => {
+            let installed = (!withdrawn).then_some(locked.version.as_str());
+            match super::fetch::preferred_release(owner, repo, installed, true, None).await {
+                Ok(Some(release)) => release,
+                Ok(None) => return Ok(None),
+                Err(e) if e.is::<ReservedNamespaceRefusal>() => return Ok(None),
+                Err(e) => return Err(format!("{e:#}")),
+            }
+        }
     };
-    let probe = target_ref.clone();
-    let remote = tokio::task::spawn_blocking(move || super::fetch::ls_remote(&url, Some(&probe)))
-        .await
-        .map_err(|e| format!("ls-remote task failed: {e}"))?
-        .map_err(|e| format!("{e:#}"))?;
-    if remote.eq_ignore_ascii_case(&current_commit) {
-        return Ok(None);
-    }
-
-    let candidate = PluginSource::Github {
-        owner: owner.clone(),
-        repo: repo.clone(),
-        reference: Some(target_ref),
+    let fetched = match chosen {
+        Some(fetched) => fetched,
+        None => {
+            let probe = target_ref.clone();
+            let remote =
+                tokio::task::spawn_blocking(move || super::fetch::ls_remote(&url, Some(&probe)))
+                    .await
+                    .map_err(|e| format!("ls-remote task failed: {e}"))?
+                    .map_err(|e| format!("{e:#}"))?;
+            if remote.eq_ignore_ascii_case(&current_commit) {
+                return Ok(None);
+            }
+            let candidate = PluginSource::Github {
+                owner: owner.clone(),
+                repo: repo.clone(),
+                reference: Some(target_ref),
+            };
+            // Staging is shared with installs, so a check holds the operation lease it
+            // stages under, as preview and update do.
+            let operation = super::install::begin_operation().map_err(|e| format!("{e:#}"))?;
+            super::fetch::fetch(&candidate, Some(operation))
+                .await
+                .map_err(|e| format!("{e:#}"))?
+        }
     };
-    // Staging is shared with installs, so a check holds the operation lease it
-    // stages under, as preview and update do.
-    let operation = super::install::begin_operation().map_err(|e| format!("{e:#}"))?;
-    let fetched = super::fetch::fetch(&candidate, Some(operation))
-        .await
-        .map_err(|e| format!("{e:#}"))?;
     // The ref may have moved since the probe, so report the commit the reviewed
     // candidate actually resolved to.
-    let reported_commit = fetched.resolved_commit.clone().unwrap_or(remote);
+    let reported_commit = fetched.resolved_commit.clone().unwrap_or_default();
     let version = candidate_version(target, &fetched);
     fetched.cleanup().await.map_err(|e| format!("{e:#}"))?;
     let Some(version) = version.map_err(|e| format!("{e:#}"))? else {
@@ -243,7 +250,7 @@ async fn github_available(
 /// declare a partial version (`1.0`), which installs and updates fine, so it is
 /// padded to semver first. A pair semver still cannot order compares
 /// numerically, or falls back to the commit, which must have moved.
-fn release_is_newer(version: &str, locked_version: &str, commit_moved: bool) -> bool {
+pub(super) fn release_is_newer(version: &str, locked_version: &str, commit_moved: bool) -> bool {
     let (new, locked) = (padded_version(version), padded_version(locked_version));
     if crate::update::versions_are_orderable(&new, &locked) {
         return is_newer_version(&new, &locked);
