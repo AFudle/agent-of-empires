@@ -6601,21 +6601,28 @@ async fn a_linked_store_refusal_is_not_replayed() {
     let registry = crate::server::create_progress::CreateProgressRegistry::default();
     let left_behind = in_hook().context(crate::server::session_spawn::RollbackUnconfirmed);
     for (key, error, replayed) in [
-        ("linked", linked.clone().into(), false),
-        ("in a hook", in_hook(), false),
-        ("left behind", left_behind, true),
+        ("linked", linked.clone().into(), None),
+        ("in a hook", in_hook(), None),
+        ("left behind", left_behind, Some("sandbox_store_linked")),
         (
             "cancelled and left behind",
             anyhow::Error::new(crate::server::session_service::CreationCancelled)
                 .context(crate::server::session_spawn::RollbackUnconfirmed),
-            true,
+            Some("creation_cancelled"),
         ),
-        ("other", anyhow::anyhow!("boom"), true),
+        (
+            "sandbox now required and left behind",
+            anyhow::Error::new(crate::session::config::SandboxRequired)
+                .context(crate::server::session_spawn::RollbackUnconfirmed),
+            Some("sandbox_required"),
+        ),
+        ("other", anyhow::anyhow!("boom"), Some("create_failed")),
     ] {
         let create = async { Err::<(), _>(error) };
         let progress = Default::default();
         let _ = create::run_create_task(create, &registry, &progress, Some(key), "ref").await;
-        assert_eq!(registry.recent_failure(key).is_some(), replayed, "{key}");
+        let code = registry.recent_failure(key).map(|failure| failure.code);
+        assert_eq!(code, replayed, "{key}");
     }
 }
 
@@ -12608,76 +12615,96 @@ async fn a_create_without_setup_keeps_the_session_and_tags_it() {
 /// too. Each distinct cancelled key also occupies one of the registry's
 /// `MAX_FAILURES` slots for a whole `FAILURE_TTL`, and when those run out every
 /// keyed create is refused with `create_failures_full`, including the TUI's,
-/// which has no way to release one.
+/// which has no way to release one. One whose rollback is not confirmed is kept,
+/// and replays the answer its own request got.
 #[tokio::test]
 #[serial_test::serial]
 async fn a_cancelled_create_does_not_freeze_its_idempotency_key() {
     use crate::server::test_support as support;
-    let _home = crate::session::test_support::isolate_app_dir();
     let _adapter = crate::session::test_support::stub_claude_adapter_on_agent_path();
-    crate::session::config::update_app_state(|state| {
-        state.has_acknowledged_agent_hooks = true;
-    })
-    .expect("acknowledge the agent hook paths");
-    // The refused create rolls its row back through the purge-owner registry,
-    // which a fresh app dir has not initialized, and the retry would then find
-    // that half-created row instead of running again.
-    crate::session::purge_owners::initialize(&crate::session::get_app_dir().unwrap()).unwrap();
-    crate::tmux::tool_retirement::initialize(&crate::session::get_app_dir().unwrap()).unwrap();
-    support::seed_instances_on_disk_for_test("test", Vec::new());
-    let (launcher, _launches) = support::counting_failing_launcher();
-    let state = support::build_test_app_state_with_launcher(Vec::new(), launcher);
-    support::refresh_canonical_metadata_for_test(&state).await;
-    let gate = tempfile::tempdir().unwrap();
-    let (started, release) = (gate.path().join("started"), gate.path().join("release"));
-    let hook = format!(
-        ": > '{}'; while [ ! -e '{}' ]; do sleep 0.01; done",
-        started.display(),
-        release.display()
-    );
-    let project = project_with_on_create_hooks(&[hook.as_str()]);
-    let mut body = serde_json::json!({
-        "title": "cancelled-create", "path": project.path(), "tool": "claude",
-        "view": "structured", "profile": "test", "trust_hooks": true,
-        "trust_review": reviewed_creation_trust("test", project.path()),
-        "idempotency_key": "cancelled-create",
-    });
-    body["path"] = serde_json::to_value(project.path()).unwrap();
+    for rolled_back in [true, false] {
+        let _home = crate::session::test_support::isolate_app_dir();
+        crate::session::config::update_app_state(|state| {
+            state.has_acknowledged_agent_hooks = true;
+        })
+        .expect("acknowledge the agent hook paths");
+        // The rollback goes through the purge-owner registry, which a fresh app
+        // dir has not initialized, so without this it leaves the row behind.
+        if rolled_back {
+            crate::session::purge_owners::initialize(&crate::session::get_app_dir().unwrap())
+                .unwrap();
+        }
+        crate::tmux::tool_retirement::initialize(&crate::session::get_app_dir().unwrap()).unwrap();
+        support::seed_instances_on_disk_for_test("test", Vec::new());
+        let (launcher, _launches) = support::counting_failing_launcher();
+        let state = support::build_test_app_state_with_launcher(Vec::new(), launcher);
+        support::refresh_canonical_metadata_for_test(&state).await;
+        let gate = tempfile::tempdir().unwrap();
+        let (started, release) = (gate.path().join("started"), gate.path().join("release"));
+        let hook = format!(
+            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.01; done",
+            started.display(),
+            release.display()
+        );
+        let project = project_with_on_create_hooks(&[hook.as_str()]);
+        let body = serde_json::json!({
+            "title": "cancelled-create", "path": project.path(), "tool": "claude",
+            "view": "structured", "profile": "test", "trust_hooks": true,
+            "trust_review": reviewed_creation_trust("test", project.path()),
+            "idempotency_key": "cancelled-create",
+        });
 
-    let create = tokio::spawn({
-        let (state, body) = (state.clone(), body.clone());
-        async move { post_create_raw(&state, body).await }
-    });
-    wait_for("the on_create hook to start", || started.exists()).await;
+        let create = tokio::spawn({
+            let (state, body) = (state.clone(), body.clone());
+            async move { post_create_raw(&state, body).await }
+        });
+        wait_for("the on_create hook to start", || started.exists()).await;
 
-    // The reservation is published before provisioning, and the hook running
-    // means the creation is registered, so its id addresses a live entry.
-    let reserved = {
-        let instances = state.instances.read().await;
-        instances
-            .iter()
-            .find(|row| row.idempotency_key.as_deref() == Some("cancelled-create"))
-            .map(|row| row.id.clone())
-            .expect("a reserved row carries the create's idempotency key")
-    };
-    assert!(
-        state.session_service.cancel_creation(&reserved),
-        "the in-flight creation must be cancellable"
-    );
-    std::fs::write(&release, "").unwrap();
-    let (status, code, body_json) = create.await.unwrap();
-    assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body_json}");
-    assert_eq!(code.as_deref(), Some("creation_cancelled"), "{body_json}");
+        // The reservation is published before provisioning, and the hook running
+        // means the creation is registered, so its id addresses a live entry.
+        let reserved = {
+            let instances = state.instances.read().await;
+            instances
+                .iter()
+                .find(|row| row.idempotency_key.as_deref() == Some("cancelled-create"))
+                .map(|row| row.id.clone())
+                .expect("a reserved row carries the create's idempotency key")
+        };
+        assert!(
+            state.session_service.cancel_creation(&reserved),
+            "the in-flight creation must be cancellable"
+        );
+        std::fs::write(&release, "").unwrap();
+        let first = create.await.unwrap();
+        let (status, code, body_json) = &first;
+        assert_eq!(*status, axum::http::StatusCode::CONFLICT, "{body_json}");
+        assert_eq!(code.as_deref(), Some("creation_cancelled"), "{body_json}");
 
-    let (again, session) = post_create(&state, body).await;
-    assert_eq!(again, axum::http::StatusCode::CREATED, "{again} {session}");
-    assert!(
-        state
-            .create_progress
-            .recent_failure("cancelled-create")
-            .is_none(),
-        "a cancelled create must not occupy a replay slot"
-    );
+        if rolled_back {
+            let (again, session) = post_create(&state, body).await;
+            assert_eq!(again, axum::http::StatusCode::CREATED, "{again} {session}");
+            assert!(
+                state
+                    .create_progress
+                    .recent_failure("cancelled-create")
+                    .is_none(),
+                "a cancelled create must not occupy a replay slot"
+            );
+        } else {
+            let message = body_json["message"].as_str().unwrap();
+            assert!(message.contains("not confirmed"), "{message}");
+            assert!(
+                state
+                    .instances
+                    .read()
+                    .await
+                    .iter()
+                    .any(|row| row.id == reserved),
+                "the row must survive for this case to mean anything"
+            );
+            assert_eq!(post_create_raw(&state, body).await, first);
+        }
+    }
 }
 
 #[tokio::test]

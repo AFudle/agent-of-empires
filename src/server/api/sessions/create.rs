@@ -2746,14 +2746,24 @@ pub(crate) async fn create_session_with(
                 }
                 failure => failure,
             };
+            // For these two, `failure` is set only when the rollback was not confirmed, and
+            // the answer must then match what a retry is replayed.
             if e.is::<crate::server::session_service::CreationCancelled>() {
-                return crate::server::api::api_error_with_code_header(
-                    crate::daemon::ApiErrorCode::CreationCancelled,
-                    "The creation was cancelled; nothing was provisioned",
+                return failure.map_or_else(
+                    || {
+                        crate::server::api::api_error_with_code_header(
+                            crate::daemon::ApiErrorCode::CreationCancelled,
+                            "The creation was cancelled; nothing was provisioned",
+                        )
+                    },
+                    create_failure_response,
                 );
             }
             if let Some(required) = sandbox_refusal(&e) {
-                return crate::server::api::sandbox_required_response(required);
+                return failure.map_or_else(
+                    || crate::server::api::sandbox_required_response(required),
+                    create_failure_response,
+                );
             }
             if e.is::<CreationTrustChanged>() {
                 return crate::server::api::api_error_with_code_header(
@@ -2805,6 +2815,8 @@ pub(super) fn create_failure_response(
         crate::daemon::ApiErrorCode::WorkingDirMissing,
         crate::daemon::ApiErrorCode::BranchNotFound,
         crate::daemon::ApiErrorCode::SandboxStoreLinked,
+        crate::daemon::ApiErrorCode::SandboxRequired,
+        crate::daemon::ApiErrorCode::CreationCancelled,
     ]
     .into_iter()
     .find(|code| failure.code == code.as_str());
@@ -2943,6 +2955,31 @@ pub(super) fn create_failure(
                 .is_some())
     {
         return None;
+    }
+    // Kept for an unconfirmed rollback, these two keep their own code.
+    let typed = if e.is::<crate::server::session_service::CreationCancelled>() {
+        Some((
+            crate::daemon::ApiErrorCode::CreationCancelled,
+            "The creation was cancelled, but its cleanup was not confirmed, so part of it may \
+             remain. Check the session list before creating it again."
+                .to_string(),
+        ))
+    } else {
+        sandbox_refusal(e).map(|required| {
+            (
+                crate::daemon::ApiErrorCode::SandboxRequired,
+                required.to_string(),
+            )
+        })
+    };
+    if let Some((code, message)) = typed {
+        return Some(CreateFailure::new(
+            code.status(),
+            code.as_str(),
+            &message,
+            stage,
+            reference,
+        ));
     }
     // A build-task panic keeps its 500; a plain build failure is a 400.
     let (status, code, message) = if e
