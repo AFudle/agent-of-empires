@@ -1049,9 +1049,9 @@ fn npm_ci_argv(node: &ResolvedNode, extra: &[&str]) -> Option<(PathBuf, Vec<Stri
 
 /// The version dir an explicit adapter path in `argv` runs from: `<root>/<binary>/<version>` under
 /// core's installs, `<root>/<plugin_id>/<agent_id>/<binary>/<version>` under a plugin's.
-pub fn explicit_version_dir<'a>(
+pub fn explicit_version_dir(
     app_dir: &Path,
-    argv: impl IntoIterator<Item = &'a str>,
+    argv: impl IntoIterator<Item = impl AsRef<Path>>,
 ) -> Option<PathBuf> {
     let core = bundled_adapters_dir(app_dir);
     let plugin = app_dir.join("acp-worker").join("plugin-adapters");
@@ -1059,7 +1059,7 @@ pub fn explicit_version_dir<'a>(
         [(&core, 2), (&plugin, 4)]
             .into_iter()
             .find_map(|(root, depth)| {
-                let rest = Path::new(arg).strip_prefix(root).ok()?;
+                let rest = arg.as_ref().strip_prefix(root).ok()?;
                 let parts: Vec<_> = rest.components().take(depth).collect();
                 (parts.len() == depth
                     && parts

@@ -5,6 +5,7 @@ use crate::acp::agent_compat::{DeclaredCompat, ProxyCompat};
 use crate::acp::agent_registry::AgentSpec;
 use crate::session::SandboxInfo;
 use agent_client_protocol::v1::schema::McpServer;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tracing::{debug, info, warn};
@@ -299,13 +300,12 @@ pub(super) fn apply_env_filter(
         keys.inherited.push(key);
     }
     for &name in crate::session::environment::HOST_BASE_ENV_KEYS {
-        let Ok(mut value) = std::env::var(name) else {
+        let Ok(value) = std::env::var(name) else {
             continue;
         };
+        let mut value = OsString::from(value);
         if name == "PATH" && !extra_path_dirs.is_empty() {
-            value = prepend_path_dirs(std::ffi::OsStr::new(&value), extra_path_dirs)
-                .to_string_lossy()
-                .into_owned();
+            value = prepend_path_dirs(&value, extra_path_dirs);
         }
         cmd.env(name, value);
         keys.forwarded.push(name.to_string());
@@ -404,9 +404,11 @@ fn apply_stdio_env(
             warn!(target: "acp", key = %key, reason, "rejecting configured host environment key");
             continue;
         }
-        let mut pair = [(key.clone(), value.clone())];
-        prepend_to_configured_path(&mut pair, extra_path_dirs);
-        cmd.env(key, &pair[0].1);
+        let mut value = OsString::from(value);
+        if key == "PATH" && !extra_path_dirs.is_empty() {
+            value = prepend_path_dirs(&value, extra_path_dirs);
+        }
+        cmd.env(key, value);
         keys.host.push(key.clone());
     }
     apply_claude_store_route(cmd.as_std_mut(), config);
@@ -577,11 +579,8 @@ pub(super) fn spawn_subprocess(
     let app_dir = crate::session::get_app_dir().ok();
     let resolved = resolve_agent_command(&config.spec, app_dir.as_deref());
     let (spawn_command, extra_path_dirs) = match &resolved {
-        Ok(r) => (
-            r.path.to_string_lossy().into_owned(),
-            r.prepend_paths.clone(),
-        ),
-        Err(Unresolved::NotBare) => (config.spec.command.clone(), Vec::new()),
+        Ok(r) => (r.path.clone(), r.prepend_paths.clone()),
+        Err(Unresolved::NotBare) => (PathBuf::from(&config.spec.command), Vec::new()),
         // A pinned adapter runs only from aoe's copy, never a same-named one on PATH.
         Err(reason @ (Unresolved::NotInstalled | Unresolved::NodeTooOld)) => {
             return Err(AcpError::unresolved_adapter_spawn_error(
@@ -597,7 +596,7 @@ pub(super) fn spawn_subprocess(
                 ?error,
                 "could not resolve command via node-manager dirs; using bare command"
             );
-            (config.spec.command.clone(), Vec::new())
+            (PathBuf::from(&config.spec.command), Vec::new())
         }
     };
 
@@ -633,7 +632,7 @@ pub(super) fn spawn_subprocess(
     info!(
         target: "acp.protocol.spawn",
         command = %config.spec.command,
-        resolved = %spawn_command,
+        resolved = %spawn_command.display(),
         args = ?config.spec.args,
         cwd = %config.cwd.display(),
         transport = if config.socket_path.is_some() { "socket" } else { "stdio" },
@@ -646,7 +645,13 @@ pub(super) fn spawn_subprocess(
     );
 
     let native_store = native_store_snapshot(config, cmd.as_std(), &[]);
-    let prime_runtime = prime_runtime_for_spawn(config, &spawn_command, cmd.as_std(), &[], None)?;
+    let prime_runtime = prime_runtime_for_spawn(
+        config,
+        &spawn_command.to_string_lossy(),
+        cmd.as_std(),
+        &[],
+        None,
+    )?;
     if let Some(runtime) = &prime_runtime {
         let environment: Vec<_> = cmd
             .as_std()
@@ -678,7 +683,7 @@ pub(super) fn spawn_subprocess(
         warn!(
             target: "acp.protocol.spawn",
             command = %config.spec.command,
-            resolved = %spawn_command,
+            resolved = %spawn_command.display(),
             "spawn failed: {e}"
         );
         // ENOENT is ambiguous: a missing cwd must classify as
@@ -687,7 +692,7 @@ pub(super) fn spawn_subprocess(
             Err(reason) if e.kind() == std::io::ErrorKind::NotFound && config.cwd.exists() => {
                 AcpError::unresolved_adapter_spawn_error(&e, config, reason)
             }
-            _ => AcpError::classify_spawn_error(e, &config.cwd, &spawn_command),
+            _ => AcpError::classify_spawn_error(e, &config.cwd, &spawn_command.to_string_lossy()),
         }
     })?;
 
@@ -828,6 +833,27 @@ mod tests {
                 ))
             })
             .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn spawns_a_prebuilt_adapter_from_a_non_utf8_dir() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"adapters-\xff"));
+        std::fs::create_dir(&dir).unwrap();
+        crate::session::test_support::write_stub_adapter(&dir, "claude-agent-acp");
+        let _env = crate::session::test_support::EnvGuard::set(&[(
+            "AOE_ACP_ADAPTERS_DIR",
+            dir.as_os_str(),
+        )]);
+        let mut config = env_test_spawn_config(tmp.path().to_path_buf());
+        config.spec.command = "claude-agent-acp".into();
+        let (mut child, ..) = spawn_subprocess(&config).expect("adapter starts");
+        assert!(child.wait().await.unwrap().success());
     }
 
     #[tokio::test]

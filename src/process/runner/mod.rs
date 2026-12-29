@@ -11,6 +11,7 @@ use crate::process::worker_registry::{self, WorkerRecord};
 use crate::util::now_secs;
 use anyhow::{anyhow, Context, Result};
 use clap::Args;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -130,7 +131,7 @@ pub struct AcpRunnerArgs {
     pub adapter_version_dir: Option<PathBuf>,
     /// Agent program + args after `--`.
     #[arg(last = true, required = true)]
-    pub agent_argv: Vec<String>,
+    pub agent_argv: Vec<OsString>,
 }
 
 fn native_registration_guard(
@@ -170,10 +171,7 @@ pub async fn run(args: AcpRunnerArgs) -> Result<()> {
     // A runner started by an older Daemon has no flag; its argv names the version.
     let adapter_version_dir = args.adapter_version_dir.clone().or_else(|| {
         let app_dir = crate::session::get_app_dir().ok()?;
-        crate::acp::adapters::explicit_version_dir(
-            &app_dir,
-            args.agent_argv.iter().map(String::as_str),
-        )
+        crate::acp::adapters::explicit_version_dir(&app_dir, &args.agent_argv)
     });
     let _adapter_lease = adapter_version_dir
         .as_deref()
@@ -640,7 +638,9 @@ fn spawn_agent(
             }
         }
     }
-    let mut child = cmd.spawn().with_context(|| format!("spawning {program}"))?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("spawning {}", Path::new(program).display()))?;
     let stdin = child
         .stdin
         .take()
@@ -756,6 +756,39 @@ mod tests {
         assert!(should_delete_record(&Ok(()), false));
         assert!(!should_delete_record(&failed, false));
         assert!(!should_delete_record(&Ok(()), true));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn runner_spawns_an_agent_from_a_non_utf8_dir() {
+        use std::os::unix::ffi::OsStrExt as _;
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: AcpRunnerArgs,
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"adapters-\xff"));
+        std::fs::create_dir(&dir).unwrap();
+        crate::session::test_support::write_stub_adapter(&dir, "stub");
+        let mut argv: Vec<std::ffi::OsString> = [
+            "aoe",
+            "--socket",
+            "s",
+            "--session-id",
+            "s",
+            "--agent-name",
+            "stub",
+            "--cwd",
+        ]
+        .map(Into::into)
+        .into();
+        argv.extend([tmp.path().into(), "--".into(), dir.join("stub").into()]);
+        let args = <Cli as clap::Parser>::try_parse_from(argv).unwrap().args;
+        let (mut child, ..) = spawn_agent(&args).unwrap();
+        assert!(child.wait().await.unwrap().success());
     }
 
     #[tokio::test]
