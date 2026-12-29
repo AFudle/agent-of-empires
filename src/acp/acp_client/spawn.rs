@@ -339,10 +339,13 @@ pub(super) struct EnvKeys {
 }
 
 /// A plugin agent's store variable as the Daemon has it. The store lookup reads it, so the
-/// adapter gets it whether or not the plugin allowlists it. Sandboxed agents get none.
+/// adapter gets it whether or not the plugin allowlists it. Sandboxed agents get none, nor
+/// does a reload that imports no Terminal conversation: an earlier Structured one ran without it.
 fn plugin_store_env_pair(config: &SpawnConfig) -> Option<(String, String)> {
     let native = crate::session::capture::store::native_name(config.store_agent()?);
-    if config.sandbox_info.is_some() || crate::agents::native_definition(native).is_some() {
+    let reload = config.stored_acp_session_id.is_some() && !config.seed_history_replay;
+    if reload || config.sandbox_info.is_some() || crate::agents::native_definition(native).is_some()
+    {
         return None;
     }
     let variable = config.launch_store()?.config_dir_env;
@@ -1179,14 +1182,26 @@ mod tests {
         let snapshot = native_store_snapshot(&config, &command, &environment).unwrap();
         assert_eq!(snapshot.stores, [home.join("work")]);
 
-        // A variable only the Daemon has reaches the adapter, allowlisted or not.
+        // A variable only the Daemon has reaches the adapter, allowlisted or not, except on the
+        // reload of an earlier Structured conversation, which ran without it.
         let _app_dir = crate::session::test_support::isolate_app_dir_at(&home);
         let daemon = home.join("daemon");
         let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", daemon.as_path())]);
-        let mut command = std::process::Command::new("/bin/true");
-        apply_env_filter(&mut command, &config, &[]);
-        let snapshot = native_store_snapshot(&config, &command, &[]).unwrap();
-        assert_eq!(snapshot.stores, [daemon]);
+        for (stored, imports, forwarded) in [
+            (None, false, true),
+            (Some("switched"), true, true),
+            (Some("earlier"), false, false),
+        ] {
+            config.stored_acp_session_id = stored.map(str::to_string);
+            config.seed_history_replay = imports;
+            let mut command = std::process::Command::new("/bin/true");
+            apply_env_filter(&mut command, &config, &[]);
+            assert_eq!(
+                effective_env_value(&command, "ZETA_HOME"),
+                forwarded.then(|| daemon.display().to_string()),
+                "{stored:?}"
+            );
+        }
     }
 
     #[test]
