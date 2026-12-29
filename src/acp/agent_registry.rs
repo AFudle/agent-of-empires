@@ -994,10 +994,10 @@ mod tests {
                 "{plugin} {declared:?}"
             );
         }
-        // The worker records no store under an alias, so there is nothing to resume from.
+        // The worker records an alias's store under its tool, so the alias resumes too.
         let entry = acp_plugin("aoe.claude", "claude", "claude", &["claude-next"], &dir);
         let registry = registry_of(vec![entry]);
-        assert!(!crate::agents::acp_transcript_cli_resumable(
+        assert!(crate::agents::acp_transcript_cli_resumable(
             &registry,
             "claude",
             "claude-next"

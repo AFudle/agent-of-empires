@@ -5316,7 +5316,7 @@ mod tests {
              [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n\
              [agent_integrations.store]\nconfig_dir_env = \"ZETA_HOME\"\ndefault_dir = \".zeta\"\n\
              transcript = \"sessions/{cwd}/{id}.jsonl\"\n\
-             [agent_integrations.acp]\nid = \"zeta\"\ndisplay_name = \"Zeta\"\n\
+             [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta\"\n\
              transcript_shared_with_cli = true\nfailure_policy = \"neutral_boot\"\n\
              [agent_integrations.acp.proxy]\ncommand = \"bin/proxy\"\n\
              protocol_version = 2\nprimitive_schema_version = 4\n";
@@ -5363,10 +5363,10 @@ mod tests {
         row.acp_store_binding = Some(Box::new(stale));
 
         assert_eq!(
-            carried_conversation(&row, "zeta", Some(SWITCHED_SID)),
+            carried_conversation(&row, "zeta-acp", Some(SWITCHED_SID)),
             Some((SWITCHED_SID.to_string(), true))
         );
-        assert_eq!(carried_conversation(&row, "zeta", Some("other")), None);
+        assert_eq!(carried_conversation(&row, "zeta-acp", Some("other")), None);
         assert_eq!(row.selected_claude_store_pin(), None, "not yet adopted");
         row.adopt_terminal_conversation(SWITCHED_SID);
         let pin = row
