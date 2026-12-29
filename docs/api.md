@@ -563,6 +563,12 @@ plugin is off or not approved, and 500 `terminal_failed`.
 
 ## Plugin lifecycle
 
+In `GET /api/plugins`, `revision` identifies what is installed and
+`featured_revision` the plugin's featured pins and withdrawals (null when the
+index has none). A Client drops an update check result once either differs from
+the one it was checked against. `GET /api/plugins/updates` answers `500
+config_unreadable` when `config.toml` cannot be read, rather than an empty list.
+
 Install uses `POST /api/plugins/install/preview` with `source` and optional
 `dev` (default `false`), then `POST /api/plugins/install` with those fields
 and `expected_fingerprint` set to the preview's `fingerprint`. Update uses
