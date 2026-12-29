@@ -1,7 +1,7 @@
 //! The tmux pane behind a plugin page's terminal view: one per page, started on request and
 //! kept until the plugin no longer provides it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -301,7 +301,8 @@ fn stop_all(names: &[&str]) -> bool {
 
 /// The views among `running` that a withdrawn version started, whichever one is installed now.
 /// A view of an earlier build names no version: it counts once any version of its plugin is
-/// withdrawn, unless the plugin is a dev install.
+/// withdrawn, unless the plugin is a dev install. Without a readable config, also the views of a
+/// plugin whose installed version is withdrawn, since their program may have started that one.
 fn of_withdrawn<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
     let featured = super::featured::FeaturedIndex::load()?;
     let suspects: Vec<_> = featured
@@ -333,10 +334,17 @@ fn of_withdrawn<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
         .filter_map(|(name, version)| Some((name, serde_json::from_str(version).ok()?)))
         .collect();
     let installed = super::lockfile::Lockfile::load().unwrap_or_default();
+    // A readable config settles this in `undeclared`; an update writes the lockfile after it.
+    let unreadable = Config::load().is_err();
+    let installed_gone = |id: &str, revoked: &BTreeSet<String>| {
+        let locked = installed.get(id).filter(|p| p.trust != "dev");
+        unreadable && locked.is_some_and(|p| revoked.contains(&p.version))
+    };
     Ok(suspects
         .into_iter()
         .filter(|(name, id, revoked)| match versions.get(name) {
-            Some(version) => version.as_ref().is_some_and(|v| revoked.contains(v)),
+            Some(Some(version)) if revoked.contains(version) => true,
+            Some(_) => installed_gone(id, revoked),
             None => installed.get(id).is_none_or(|p| p.trust != "dev"),
         })
         .map(|(name, ..)| name)
@@ -614,6 +622,21 @@ mod tests {
         assert!(matches!(attached, Err(OpenError::NotRunning(_))));
         assert!(created());
         assert!(!created(), "the new view names its version");
+
+        // An update to 2.0.0 kept that view, and its program may have started 2.0.0 since.
+        let lock = format!(
+            "lock_version = 2\n[plugins.\"{ID}\"]\nsource = \"gh:acme/board\"\n\
+             version = \"2.0.0\"\nmanifest_hash = \"\"\ntrust = \"featured\"\n"
+        );
+        let app_dir = crate::session::get_app_dir().unwrap();
+        std::fs::write(app_dir.join("plugins.lock"), lock).unwrap();
+        std::fs::write(app_dir.join("config.toml"), "not toml").unwrap();
+        let name = session_name(&name_prefix().unwrap(), ID, "board");
+        stop_undeclared();
+        assert_eq!(probe_pane(&name), PaneProbe::Alive);
+        withdraw("\"2.0.0\"");
+        stop_undeclared();
+        assert_eq!(probe_pane(&name), PaneProbe::Missing);
     }
 
     #[test]
