@@ -1221,7 +1221,8 @@ hook: a dialog or question refuses the prompt, and a busy or failed agent holds
 it, checked again every few seconds. An agent still busy or failed after a
 further 60 seconds gets nothing typed, and the row carries `initial_prompt_error`
 without a code. That time covers every check of one launch, with or without a
-ready marker, and any wait for the marker to come back; a Daemon restart or a relaunch starts it again. A
+ready marker, and any wait for the marker to come back; a Daemon restart or a relaunch starts it again. An agent
+without a ready marker that reads busy or failed all through the first 60 seconds gets no further ones. A
 terminal session that has not been launched (`aoe add` without `--launch`, status `stopped`) keeps its prompt until the agent starts. An agent
 without a ready marker has none to wait for: it gets a full 5 seconds to start,
 then is typed into. Its status rules are still read before typing, so a dialog
