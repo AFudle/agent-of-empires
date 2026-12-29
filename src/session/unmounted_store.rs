@@ -175,7 +175,7 @@ pub fn ensure_removable(
             Err(SandboxRefusal(
                 "AoE stopped here and deleted nothing. This needs a new sandbox container, but AoE could not check \
                  whether the session's conversation is also saved outside the current one. Check that Apple Container \
-                 is running, then try again. If you do not need the conversation, open this session's menu in the web \
+                 is installed and running, then try again. If you do not need the conversation, open this session's menu in the web \
                  dashboard and choose More > Recreate container."
                     .to_owned(),
             ))
@@ -239,7 +239,7 @@ fn by_hand(
             format!(
                 "AoE stopped here and deleted nothing. This removes the session's old sandbox container, but AoE \
                  could not check whether the conversation is also saved outside it. Check that Apple Container is \
-                 running, then try again. If you do not need the conversation, run `{delete}` and try again."
+                 installed and running, then try again. If you do not need the conversation, run `{delete}` and try again."
             )
         }
     }))

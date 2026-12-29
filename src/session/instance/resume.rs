@@ -934,7 +934,10 @@ impl Instance {
         } else {
             Ok(())
         };
-        if let Err(error) = planned.and_then(|()| self.discard_stale_sandbox_containers(discard)) {
+        if let Err(error) = planned
+            .and_then(|()| self.discard_stale_sandbox_containers(discard))
+            .and_then(|()| self.forget_discarded_container(storage))
+        {
             self.fail_reserved_launch(storage, generation, &error, None, None);
             return Err(error);
         }
@@ -965,7 +968,12 @@ impl Instance {
 
         let discard = discard.filter(|_| self.is_sandboxed() && !self.is_structured());
         let retired = if let Some(discard) = discard {
-            let result = self.retire_and_discard_terminal_sandbox(revival.as_ref(), discard);
+            let result = self
+                .retire_and_discard_terminal_sandbox(revival.as_ref(), discard)
+                .and_then(|publication| {
+                    self.forget_discarded_container(storage)?;
+                    Ok(publication)
+                });
             match result {
                 Ok(publication) => Some(publication),
                 Err(error) => {

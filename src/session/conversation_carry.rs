@@ -1272,12 +1272,14 @@ pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
     {
         return Err("This fork wasn't created, because the source session's conversation is waiting to be reset. Start the source session once, then fork it again.");
     }
-    match crate::session::unmounted_store::find(&source.sandbox_container()) {
-        Ok(None) => {}
-        Ok(Some(_)) => return Err(ONLY_COPY),
-        Err(error) => {
-            tracing::warn!(target: "session.store", session = %source.id, error = %format_args!("{error:#}"), "could not check whether the fork source's store is mounted");
-            return Err(UNCHECKED);
+    for container in source.sandbox_containers() {
+        match crate::session::unmounted_store::find(&container) {
+            Ok(None) => {}
+            Ok(Some(_)) => return Err(ONLY_COPY),
+            Err(error) => {
+                tracing::warn!(target: "session.store", session = %source.id, error = %format_args!("{error:#}"), "could not check whether the fork source's store is mounted");
+                return Err(UNCHECKED);
+            }
         }
     }
     Ok(store)

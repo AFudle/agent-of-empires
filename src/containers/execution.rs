@@ -54,11 +54,6 @@ const RUNTIME_ROUTING_KEYS: &[&str] = &[
 ];
 
 impl RuntimeExecutionSnapshot {
-    /// Whether the runtime's program is still where it was pinned or on the `PATH`.
-    pub(crate) fn is_installed(&self) -> bool {
-        self.program.is_file() || which::which(self.runtime().base.binary).is_ok()
-    }
-
     pub(crate) fn runtime(&self) -> ContainerRuntime {
         match self.kind {
             crate::session::ContainerRuntimeName::Docker => ContainerRuntime::docker(),

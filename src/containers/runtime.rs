@@ -92,6 +92,11 @@ impl ContainerRuntime {
         self.base.file_mount_drops_directory
     }
 
+    /// Whether the runtime's program is found, without running it.
+    pub fn is_on_path(&self) -> bool {
+        which::which(self.base.binary).is_ok()
+    }
+
     pub fn is_available(&self) -> bool {
         self.base.is_available()
     }

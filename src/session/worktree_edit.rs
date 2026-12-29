@@ -203,6 +203,8 @@ fn release_stopped_container(
             }
         }
         Probe::Unknown(e) => {
+            // Says how to go on when the runtime is off for good.
+            super::unmounted_store::ensure_removable(container, session_id)?;
             tracing::warn!(
                 target: "containers.runtime",
                 session = %session_id,
