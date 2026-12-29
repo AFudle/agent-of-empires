@@ -2235,7 +2235,7 @@ esac
         std::fs::write(source.join("projects/escape.jsonl"), "secret\n").unwrap();
         let (child, store) = fork_child();
 
-        let error = copy_fork_conversation(&source, &child, "../escape").unwrap_err();
+        let error = copy_fork_conversation(&source, &child, "../escape", || Ok(())).unwrap_err();
         assert!(format!("{error:#}").contains("file name"), "{error:#}");
         assert!(contents(&store).is_empty());
     }
