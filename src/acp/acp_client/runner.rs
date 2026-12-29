@@ -344,7 +344,7 @@ pub(super) async fn spawn_runner_detached(
     // the adapter only: they ride a carrier key the runner strips and applies to
     // its child, because HOME, PATH or XDG_CONFIG_HOME set on the runner itself
     // would move its worker registry (#1383) or change which binary it loads.
-    let mut host_environment = carrier_environment(config, sandbox_argv.is_some());
+    let host_environment = carrier_environment(config, sandbox_argv.is_some());
     refuse_unresolved_adapter(
         config,
         resolution.as_ref().and_then(|r| r.as_ref().err()),
@@ -358,7 +358,6 @@ pub(super) async fn spawn_runner_detached(
             (None, Some(r)) => (r.path.clone(), r.prepend_paths.clone()),
             (None, None) => ((&config.spec.command).into(), Vec::new()),
         };
-    super::spawn::prepend_to_configured_path(&mut host_environment, &extra_path_dirs);
 
     if let Some(proxy) = &config.proxy {
         let (id, command) = (proxy.plugin_id.clone(), proxy.command.clone());
@@ -479,6 +478,9 @@ pub(super) async fn spawn_runner_detached(
         .or_else(explicit_version_dir)
     {
         cmd.arg("--adapter-version-dir").arg(dir);
+    }
+    for dir in &extra_path_dirs {
+        cmd.arg("--path-dir").arg(dir);
     }
     cmd.arg("--");
     let (command, args) = match &sandbox_argv {

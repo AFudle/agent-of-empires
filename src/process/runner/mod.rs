@@ -129,6 +129,9 @@ pub struct AcpRunnerArgs {
     /// Version dir of aoe's adapter install the agent runs from; leased for the run.
     #[arg(long)]
     pub adapter_version_dir: Option<PathBuf>,
+    /// Dirs to put first on a configured `PATH`. Arguments, so they stay native.
+    #[arg(long = "path-dir")]
+    pub path_dirs: Vec<PathBuf>,
     /// Agent program + args after `--`.
     #[arg(last = true, required = true)]
     pub agent_argv: Vec<OsString>,
@@ -760,6 +763,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    #[serial_test::serial]
     async fn runner_spawns_an_agent_from_a_non_utf8_dir() {
         use std::os::unix::ffi::OsStrExt as _;
         #[derive(clap::Parser)]
@@ -773,6 +777,13 @@ mod tests {
             .join(std::ffi::OsStr::from_bytes(b"adapters-\xff"));
         std::fs::create_dir(&dir).unwrap();
         crate::session::test_support::write_stub_adapter(&dir, "stub");
+        // The agent finds its sibling only if the configured `PATH` keeps the dir's own bytes.
+        crate::session::test_support::write_stub_adapter(&dir, "sibling");
+        std::fs::write(dir.join("stub"), "#!/bin/sh\nsibling\n").unwrap();
+        let _env = crate::session::test_support::EnvGuard::set(&[(
+            ACP_AGENT_ENV,
+            r#"[["PATH","/usr/bin:/bin"]]"#,
+        )]);
         let mut argv: Vec<std::ffi::OsString> = [
             "aoe",
             "--socket",
@@ -785,7 +796,8 @@ mod tests {
         ]
         .map(Into::into)
         .into();
-        argv.extend([tmp.path().into(), "--".into(), dir.join("stub").into()]);
+        argv.extend([tmp.path().into(), "--path-dir".into(), dir.clone().into()]);
+        argv.extend(["--".into(), dir.join("stub").into()]);
         let args = <Cli as clap::Parser>::try_parse_from(argv).unwrap().args;
         let (mut child, ..) = spawn_agent(&args).unwrap();
         assert!(child.wait().await.unwrap().success());
@@ -831,6 +843,7 @@ mod tests {
             execution: None,
             proxy_launch_config: None,
             adapter_version_dir: None,
+            path_dirs: Vec::new(),
             agent_argv: vec!["sh".into(), "-c".into(), "printf born > agent-born".into()],
         };
         let record = WorkerRecord::new(

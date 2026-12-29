@@ -362,7 +362,6 @@ fn effective_env_value(cmd: &std::process::Command, key: &str) -> Option<String>
     result
 }
 
-/// `dirs` first, then `path`, dropping any already present.
 /// `dirs` first, moved ahead of any later copy, so they win the lookup.
 pub(super) fn prepend_path_dirs(path: &std::ffi::OsStr, dirs: &[PathBuf]) -> std::ffi::OsString {
     let mut chain: Vec<PathBuf> = Vec::new();
@@ -374,15 +373,12 @@ pub(super) fn prepend_path_dirs(path: &std::ffi::OsStr, dirs: &[PathBuf]) -> std
     std::env::join_paths(&chain).unwrap_or_else(|_| path.to_os_string())
 }
 
-/// Prepend `dirs` to each configured `PATH`, which replaces the Daemon's in the child.
-pub(super) fn prepend_to_configured_path(environment: &mut [(String, String)], dirs: &[PathBuf]) {
-    if dirs.is_empty() {
-        return;
-    }
-    for (_, value) in environment.iter_mut().filter(|(key, _)| key == "PATH") {
-        *value = prepend_path_dirs(std::ffi::OsStr::new(value.as_str()), dirs)
-            .to_string_lossy()
-            .into_owned();
+/// A configured `PATH` replaces the Daemon's in the child, so it gets the adapter's `dirs` too.
+pub(crate) fn configured_env_value(key: &str, value: &str, dirs: &[PathBuf]) -> OsString {
+    if key == "PATH" && !dirs.is_empty() {
+        prepend_path_dirs(value.as_ref(), dirs)
+    } else {
+        value.into()
     }
 }
 
@@ -406,11 +402,7 @@ fn apply_stdio_env(
             warn!(target: "acp", key = %key, reason, "rejecting configured host environment key");
             continue;
         }
-        let mut value = OsString::from(value);
-        if key == "PATH" && !extra_path_dirs.is_empty() {
-            value = prepend_path_dirs(&value, extra_path_dirs);
-        }
-        cmd.env(key, value);
+        cmd.env(key, configured_env_value(key, value, extra_path_dirs));
         keys.host.push(key.clone());
     }
     apply_claude_store_route(cmd.as_std_mut(), config);
