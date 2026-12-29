@@ -191,17 +191,14 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
     r#"|| { cd /; rm -rf "$n"; exit 1; }"#,
 );
 
-/// Switches PATH to the staged version, with the same arguments. A rename moves the link, so an
-/// interruption leaves the old version or the new one, and fails unless PATH then runs the new one.
-/// It runs on its own once the approval is
-/// checked again, so an npm run that outlives the request or the Daemon never gets here.
-/// It removes the version its link had and any an hour old, such as one of an earlier lock, never
-/// one another install just staged or one a connector still runs from (`CONTAINER_LAUNCH_SCRIPT`).
+/// After rechecking approval, atomically point the PATH link at `.aoe-entry` in the staged version
+/// root. Launch pins that version before following `.aoe-entry` to the npm bin.
+/// Reclaim the previous version and old stages unless a connector still runs from them.
 const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"set -e; t="$p/lib/aoe-plugin-adapters/$2"; l="$p/bin/.$1.$6"; [ -x "$t/$6/$3" ]; "#,
-    r#"mkdir -p "$p/bin"; : > "$t/$6/.aoe-root"; o=$(readlink "$p/bin/$1" || :); "#,
-    r#"ln -s "$t/$6/$3" "$l"; mv -f "$l" "$p/bin/$1"; hash -r; "#,
+    r#"mkdir -p "$p/bin"; ln -s "$t/$6/$3" "$t/$6/.aoe-entry"; o=$(readlink "$p/bin/$1" || :); "#,
+    r#"ln -s "$t/$6/.aoe-entry" "$l"; mv -f "$l" "$p/bin/$1"; hash -r; "#,
     r#"[ "$(command -v "$1")" -ef "$t/$6/$3" ] || "#,
     r#"{ echo "PATH does not run the new $1 in $p/bin." >&2; exit 1; }; "#,
     r#"drop() { for r in "$1"/.run.*; do "#,
@@ -214,7 +211,7 @@ const CONTAINER_PUBLISH_SCRIPT: &str = concat!(
 const CONTAINER_DISCARD_SCRIPT: &str = concat!(
     container_prefix!(),
     r#"n="$p/lib/aoe-plugin-adapters/$2/$6"; "#,
-    r#"[ "$(readlink "$p/bin/$1")" = "$n/$3" ] || rm -rf "$n""#,
+    r#"[ "$(readlink "$p/bin/$1")" = "$n/.aoe-entry" ] || rm -rf "$n""#,
 );
 
 /// The npm install of a session's adapter.
@@ -1704,6 +1701,8 @@ allowlist = ["ZZ_KEY"]
             assert!(output.status.success(), "{output:?}");
         };
         publish("v1");
+        // A package can contain a similarly named marker, but it does not own the version.
+        std::fs::write(versions.join("v1/node_modules/pkg/.aoe-root"), b"").unwrap();
         let launch = crate::acp::adapters::CONTAINER_LAUNCH_SCRIPT;
         let mut worker = sh(&["-c", launch, "own-zeta", "zeta"])
             .stdin(std::process::Stdio::piped())
@@ -1716,6 +1715,10 @@ allowlist = ["ZZ_KEY"]
         assert_eq!(line, "up\n");
 
         publish("v2");
+        assert!(
+            versions.join("v1").is_dir(),
+            "the worker still runs from v1"
+        );
         // Old enough for every later install to remove, but for the connector.
         let age = || {
             let args = ["-c", r#"touch -t 202001010000 "$0""#];
@@ -1729,7 +1732,7 @@ allowlist = ["ZZ_KEY"]
         line.clear();
         out.read_line(&mut line).unwrap();
         assert_eq!(line, "v1");
-        worker.wait().unwrap();
+        assert!(worker.wait().unwrap().success());
 
         age();
         publish("v4");
