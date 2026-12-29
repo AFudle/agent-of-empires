@@ -5178,6 +5178,67 @@ async fn create_holds_a_structured_fork_to_the_parents_agent_and_profile() {
     );
 }
 
+/// `claude` redirected to a takeover's alias: a fork naming `claude` launches another store
+/// than a parent that named no agent.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_structured_fork_is_judged_by_the_agent_name_the_child_asks_for() {
+    let _reload = crate::plugin::ReloadRegistryOnDrop;
+    let _home = crate::session::test_support::isolate_app_dir();
+    crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
+    let manifest = crate::plugin::plugins_dir()
+        .unwrap()
+        .join("aoe.takeover/aoe-plugin.toml");
+    let aliased = std::fs::read_to_string(manifest)
+        .unwrap()
+        .replace("display_name", "aliases = [\"claude-alias\"]\ndisplay_name");
+    crate::session::test_support::install_agent_plugin("aoe.takeover", &aliased);
+    crate::session::config::update_config(|c| {
+        let session = &mut c.session;
+        session
+            .agent_detect_as
+            .insert("claude".into(), "claude-alias".into());
+        session
+            .agent_execution_as
+            .insert("claude-alias".into(), "claude".into());
+        for (name, dir) in [("claude", "/accounts/a"), ("claude-alias", "/accounts/b")] {
+            session.agent_config_dir.insert(name.into(), dir.into());
+        }
+    })
+    .unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let acp_id = "11111111-1111-4111-8111-111111111111";
+    let mut parent = fork_source("parent", acp_id, false);
+    parent.project_path = project.path().to_string_lossy().into_owned();
+    let state = crate::server::test_support::build_test_app_state(vec![parent]);
+    let mut body = serde_json::json!({
+        "path": project.path(), "tool": "claude", "view": "structured",
+    });
+    let canonical = |body: &serde_json::Value| create_body_from_json(body.clone());
+    create::resolve_canonical_fork_seed(&state, &canonical(&body), "parent")
+        .await
+        .unwrap();
+    body["agent_name"] = "claude".into();
+    let refusal = create::resolve_canonical_fork_seed(&state, &canonical(&body), "parent")
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::CONFLICT);
+    body["fork_from"] = acp_id.into();
+    let response = create::create_session(
+        State(state.clone()),
+        axum::extract::Query(create::CreateSessionQuery { wait: None }),
+        None,
+        None,
+        None,
+        axum::http::HeaderMap::new(),
+        Ok(Json(canonical(&body))),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_refusal_body(response, "fork_unsupported").await;
+}
+
 /// Installs a plugin that takes over `claude` and declares no store of its own.
 fn claude_takeover() -> crate::plugin::TestRegistryGuard {
     let manifest = "id = \"aoe.takeover\"\nname = \"Takeover\"\nversion = \"1.0.0\"\n\

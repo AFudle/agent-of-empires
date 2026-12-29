@@ -452,10 +452,18 @@ pub(super) async fn resolve_canonical_fork_seed(
             ));
         }
         if !crate::session::fork::structured_fork_profile_compatible(
-            &source.tool,
-            source.agent_name.as_deref(),
-            (&source.source_profile, source.repo_config_path()),
-            (&profile, fork_config_path(source, &body.path)),
+            (
+                &source.tool,
+                source.agent_name.as_deref(),
+                &source.source_profile,
+                source.repo_config_path(),
+            ),
+            (
+                &body.tool,
+                body.agent_name.as_deref(),
+                &profile,
+                fork_config_path(source, &body.path),
+            ),
             source.is_sandboxed(),
         ) {
             return Err(api_error(
@@ -574,10 +582,18 @@ pub(super) fn structured_fork_agent_name(
     let sandboxed = parents.iter().all(|row| row.is_sandboxed());
     if !parents.iter().all(|row| {
         crate::session::fork::structured_fork_profile_compatible(
-            &row.tool,
-            row.agent_name.as_deref(),
-            (&row.source_profile, row.repo_config_path()),
-            (profile, fork_config_path(row, path)),
+            (
+                &row.tool,
+                row.agent_name.as_deref(),
+                &row.source_profile,
+                row.repo_config_path(),
+            ),
+            (
+                tool,
+                agent_name.as_deref(),
+                profile,
+                fork_config_path(row, path),
+            ),
             sandboxed,
         )
     }) {

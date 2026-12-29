@@ -389,8 +389,12 @@ fn needs_known_store(
     }
 }
 
-/// Whether a structured fork of a parent running `tool`/`agent_name` in the `parent`
-/// profile and project may run in the `child` ones. Two spellings launch the same when they
+/// The `tool`, `agent_name`, profile and project one side of a fork launches with.
+pub type ForkLaunch<'a> = (&'a str, Option<&'a str>, &'a str, &'a std::path::Path);
+
+/// Whether a structured fork of the `parent` launch may run as the `child` one. Both name
+/// the same agent, but an omitted `agent_name` can launch another one than an explicit
+/// name equal to the tool, so each side is judged by its own. Two spellings launch the same when they
 /// run the same row and command over the same configured store. Across profiles only a
 /// built-in, or a takeover launching its own row the same way in both, may go: a custom
 /// agent launches what its profile declares. A takeover's own name, or any name that is no
@@ -399,22 +403,21 @@ fn needs_known_store(
 /// here. A `sandboxed` source's own store is copied into the fork, so no host folder or hook
 /// counts.
 pub fn structured_fork_profile_compatible(
-    tool: &str,
-    agent_name: Option<&str>,
-    parent: (&str, &std::path::Path),
-    child: (&str, &std::path::Path),
+    parent: ForkLaunch,
+    child: ForkLaunch,
     sandboxed: bool,
 ) -> bool {
+    let (tool, agent_name, ..) = parent;
     let resolved = agent_name.filter(|s| !s.is_empty()).unwrap_or(tool);
-    let same_profile = crate::session::config::effective_profile(parent.0)
-        == crate::session::config::effective_profile(child.0);
+    let same_profile = crate::session::config::effective_profile(parent.2)
+        == crate::session::config::effective_profile(child.2);
     let registry = crate::acp::AgentRegistry::with_defaults();
     // A built-in row runs the same adapter wherever it is launched from.
     let builtin_row = registry.builtin_row(resolved).is_some();
     if builtin_row && structured_fork_capable(tool, agent_name) {
         return true;
     }
-    let launch = |(profile, project_path): (&str, &std::path::Path)| {
+    let launch = |(tool, agent_name, profile, project_path): ForkLaunch| {
         let config = crate::session::config::repo_config::resolve_config_with_repo_or_warn(
             profile,
             project_path,
@@ -969,10 +972,8 @@ mod tests {
         let forks = || structured_fork_capable_in("default", path, "claude", None);
         let forks_elsewhere = || {
             structured_fork_profile_compatible(
-                "claude",
-                None,
-                ("default", path),
-                ("other", path),
+                ("claude", None, "default", path),
+                ("claude", None, "other", path),
                 false,
             )
         };
@@ -1004,10 +1005,8 @@ mod tests {
             None
         );
         assert!(structured_fork_profile_compatible(
-            "claude",
-            alias,
-            ("default", path),
-            ("other", path),
+            ("claude", alias, "default", path),
+            ("claude", alias, "other", path),
             false
         ));
         // A fail-closed takeover whose proxy is gone refuses every launch, so no Fork.
@@ -1044,10 +1043,8 @@ mod tests {
         .unwrap();
         let into_repo = |profile| {
             structured_fork_profile_compatible(
-                "claude",
-                None,
-                ("default", path),
-                (profile, repo.path()),
+                ("claude", None, "default", path),
+                ("claude", None, profile, repo.path()),
                 false,
             )
         };
@@ -1096,10 +1093,8 @@ mod tests {
             .unwrap();
             assert!(
                 !structured_fork_profile_compatible(
-                    "claude",
-                    alias,
-                    ("default", path),
-                    ("other", path),
+                    ("claude", alias, "default", path),
+                    ("claude", alias, "other", path),
                     false
                 ),
                 "{other}"
@@ -1119,10 +1114,8 @@ mod tests {
             .unwrap();
             let in_place = |agent_name| {
                 structured_fork_profile_compatible(
-                    "claude",
-                    agent_name,
-                    ("other", path),
-                    ("other", path),
+                    ("claude", agent_name, "other", path),
+                    ("claude", agent_name, "other", path),
                     false,
                 )
             };
@@ -1148,10 +1141,8 @@ mod tests {
             // A sandbox copies the source's own store, so neither one matters there.
             assert!(
                 structured_fork_profile_compatible(
-                    "claude",
-                    alias,
-                    ("other", path),
-                    ("other", path),
+                    ("claude", alias, "other", path),
+                    ("claude", alias, "other", path),
                     true
                 ),
                 "{unknown}"
@@ -1175,7 +1166,11 @@ mod tests {
         };
         let admitted = || {
             let here = ("other", path);
-            structured_fork_profile_compatible("claude", alias, here, here, false)
+            structured_fork_profile_compatible(
+                ("claude", alias, here.0, here.1),
+                ("claude", alias, here.0, here.1),
+                false,
+            )
         };
         // The alias's own command may still find another store under the hook.
         crate::session::config::update_config(|config| {
@@ -1199,7 +1194,9 @@ mod tests {
         .unwrap();
         let here = ("other", path);
         assert!(!structured_fork_profile_compatible(
-            "claude", None, here, here, false
+            ("claude", None, here.0, here.1),
+            ("claude", None, here.0, here.1),
+            false
         ));
         assert!(!offered_as("claude", None));
         // A command the launch ignores does not stand in for the name it picks.
@@ -1254,10 +1251,8 @@ mod tests {
         assert!(forks_elsewhere());
         for profile in ["default", "other"] {
             assert!(!structured_fork_profile_compatible(
-                "claude",
-                None,
-                ("default", path),
-                (profile, repo.path()),
+                ("claude", None, "default", path),
+                ("claude", None, profile, repo.path()),
                 false
             ));
         }
