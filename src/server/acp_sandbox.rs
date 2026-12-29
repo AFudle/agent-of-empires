@@ -663,6 +663,22 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn refused_start(
+        store: &dyn crate::session::SessionStore,
+        instance: &mut Instance,
+    ) -> anyhow::Error {
+        instance
+            .ensure_container_with_hook_in(
+                store,
+                &tokio_util::sync::CancellationToken::new(),
+                None,
+                Instance::mint_before_start_env,
+            )
+            .err()
+            .expect("the start is refused")
+    }
+
+    #[cfg(unix)]
     fn seed_running_resource(root: &std::path::Path, id: &str, name: &str) {
         let resource = root.join("resources").join(id);
         std::fs::create_dir(&resource).unwrap();
@@ -762,6 +778,24 @@ mod tests {
         assert!(old.exists(), "the old container was removed");
         drop(failing);
 
+        // A write can land and still fail, on the directory sync that follows it.
+        let (_state, store) = native(&instance).await;
+        let mut unsynced = instance.clone();
+        let profile_dir = crate::session::get_profile_dir("default").unwrap();
+        let refused = tokio::task::spawn_blocking(move || {
+            crate::session::anchored_fs::FAIL_SYNC_ONCE
+                .set(Some(profile_dir.canonicalize().unwrap()));
+            refused_start(&*store, &mut unsynced)
+        })
+        .await
+        .unwrap();
+        assert!(
+            format!("{refused:#}").contains("injected anchored directory sync"),
+            "{refused:#}"
+        );
+        assert!(old.exists(), "the old container was removed");
+        assert_eq!(stored(), None);
+
         // A write that applies and is not adopted leaves the store refusing the undo.
         let (state, store) = native(&instance).await;
         let refused = tokio::task::spawn_blocking(move || {
@@ -769,17 +803,10 @@ mod tests {
                 state.canonical_metadata.blocking_write().profiles.clear();
             });
             let mut instance = instance;
-            instance.ensure_container_with_hook_in(
-                &*store,
-                &tokio_util::sync::CancellationToken::new(),
-                None,
-                Instance::mint_before_start_env,
-            )
+            refused_start(&*store, &mut instance)
         })
         .await
-        .unwrap()
-        .err()
-        .expect("the start is refused");
+        .unwrap();
         assert!(
             refused.is::<crate::session::SessionCommitApplied>(),
             "{refused:#}"

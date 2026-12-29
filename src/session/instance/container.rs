@@ -605,8 +605,8 @@ impl Instance {
         Ok(())
     }
 
-    /// Undoes a `written` error for a container that stays. A write that applied can leave the
-    /// store refusing the next one, which then goes to disk directly.
+    /// Undoes a `written` error for a container that stays, if the stored row holds it. A write
+    /// that applied can leave the store refusing the next one, which then goes to disk directly.
     fn restore_sandbox_image_error(
         &mut self,
         store: &dyn SessionStore,
@@ -945,7 +945,7 @@ impl Instance {
         if let Some((id, force)) = replaced {
             checkpoint()?;
             let previous = self.sandbox_image_error;
-            let mut stored = false;
+            let mut written = false;
             // The hook ran without the launch locks.
             let removed = (|| -> Result<()> {
                 anyhow::ensure!(
@@ -953,13 +953,9 @@ impl Instance {
                     "This Session's sandbox changed while it was starting, so the start was stopped. Start the Session again."
                 );
                 // Last before the removal, so a refused write keeps the old container.
-                let write = self.store_sandbox_image_error(store, layered.error);
-                // A refused write left nothing to undo.
-                stored = write
-                    .as_ref()
-                    .err()
-                    .is_none_or(|error| error.is::<crate::session::SessionCommitApplied>());
-                write?;
+                // A failed write may still have landed, so it is undone like a successful one.
+                written = true;
+                self.store_sandbox_image_error(store, layered.error)?;
                 checkpoint()?;
                 Ok(container.remove(force)?)
             })();
@@ -969,7 +965,7 @@ impl Instance {
                 let exists = container.exists();
                 if !matches!(exists, Ok(false)) {
                     // The stored error describes the container that is still there.
-                    let restored = if stored {
+                    let restored = if written {
                         self.restore_sandbox_image_error(store, layered.error, previous)
                     } else {
                         Ok(())
