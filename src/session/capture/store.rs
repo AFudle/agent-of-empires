@@ -112,7 +112,7 @@ pub fn host_transcript_lookup(
     declared: Option<&Path>,
 ) -> Option<bool> {
     let layout = transcript_layout(agent)?;
-    let store = host_store(agent, declared, host_env).ok()?;
+    let store = host_store(agent, project_path, declared, host_env).ok()?;
     let cwd = super::canonicalize_or_raw(project_path);
     transcript_lookup(layout, &store, &cwd.to_string_lossy(), session_id)
 }
@@ -121,7 +121,13 @@ pub fn host_transcript_lookup(
 /// `session.agent_config_dir`, which wrappers export after AoE hands the launch
 /// its environment, then `config_dir_env` from the host environment or AoE's
 /// own, then the default, as `crate::hooks::agent_settings_path_in` resolves it.
-pub fn host_store(agent: &str, declared: Option<&Path>, host_env: &[String]) -> Result<PathBuf> {
+/// A relative directory is the project's, as the launched agent resolves it.
+pub fn host_store(
+    agent: &str,
+    project_path: &str,
+    declared: Option<&Path>,
+    host_env: &[String],
+) -> Result<PathBuf> {
     let store =
         declared_store(agent).with_context(|| format!("{agent} declares no native store"))?;
     let ambient = crate::hooks::resolve_config_dir_override(&store.config_dir_env, host_env)
@@ -134,7 +140,8 @@ pub fn host_store(agent: &str, declared: Option<&Path>, host_env: &[String]) -> 
         home: home.as_deref(),
         container: false,
     };
-    Ok(resolve(&store, &inputs, |path| Ok(path.to_path_buf()))?.dir)
+    let dir = resolve(&store, &inputs, |path| Ok(path.to_path_buf()))?.dir;
+    Ok(super::canonicalize_or_raw(project_path).join(dir))
 }
 
 /// The file name `layout` gives `session_id`.

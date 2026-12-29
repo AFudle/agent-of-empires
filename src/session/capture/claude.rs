@@ -6,10 +6,11 @@ use anyhow::Result;
 
 /// [`super::store::host_store`] for Claude.
 pub fn claude_home_for_host_environment(
+    project_path: &str,
     declared: Option<&Path>,
     host_env: &[String],
 ) -> Result<PathBuf> {
-    super::store::host_store("claude", declared, host_env)
+    super::store::host_store("claude", project_path, declared, host_env)
 }
 
 /// The store and export provenance pinned by a conversation binding of any agent that

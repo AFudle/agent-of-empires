@@ -5373,6 +5373,24 @@ mod tests {
             .selected_claude_store_pin()
             .expect("the committed row keeps the store");
         assert_eq!(pin.store, recorded);
+
+        // An unrecorded relative store is the project's, as the launch resolves it.
+        let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", "relative")]);
+        std::fs::create_dir_all(home.path().join("relative/sessions")).unwrap();
+        std::fs::rename(
+            &dir,
+            home.path()
+                .join("relative/sessions")
+                .join(dir.file_name().unwrap()),
+        )
+        .unwrap();
+        row.acp_session_id = None;
+        row.agent_session_binding = None;
+        row.acp_store_binding = None;
+        assert_eq!(
+            carried_conversation(&row, "zeta-acp", Some(SWITCHED_SID)),
+            Some((SWITCHED_SID.to_string(), true))
+        );
     }
 
     /// A sandbox whose store the host can't resolve yet says nothing about the transcript.
