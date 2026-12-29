@@ -1125,6 +1125,7 @@ pub struct AgentPaneRuleDeclaration {
     pub region: Option<String>,
     /// The match is the agent's live chrome, so the status publishes without a second poll and
     /// a `waiting` skips the check for a shell left behind by an agent that exited. Needs `region`.
+    /// Ignored on a rule that reads the title.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub visible: bool,
     /// Case-insensitive substrings, all of which must appear.

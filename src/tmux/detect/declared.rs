@@ -366,6 +366,30 @@ mod tests {
         }
     }
 
+    /// A title can outlive its agent, so `visible` would skip the exited-agent shell check.
+    #[test]
+    fn a_declared_rule_reading_the_title_is_not_visible() {
+        for (clause, visible) in [
+            ("region = \"osc_title\"\ncontains = \"ready\"", false),
+            (
+                "region = \"whole_recent\"\nall = [{ region = \"osc_title\", contains = \"ready\" }]",
+                false,
+            ),
+            ("region = \"whole_recent\"\ncontains = \"ready\"", true),
+        ] {
+            let rules = toml::from_str(&format!(
+                "mode = \"native_or_pane\"\n[[pane]]\nstatus = \"waiting\"\n\
+                 visible = true\n{clause}\n"
+            ))
+            .unwrap();
+            let declared: &'static Detector = Box::leak(Box::new(compile("t", &rules).unwrap()));
+            let observation = super::super::Observation::new("ready", None);
+            let detection = declared.detect("ready", &observation);
+            assert_eq!(detection.rule, "declared_0", "{clause}");
+            assert_eq!(detection.visible, visible, "{clause}");
+        }
+    }
+
     #[test]
     fn a_running_hook_rule_is_bounded() {
         for (status, age, expected) in [

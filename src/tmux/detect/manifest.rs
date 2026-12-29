@@ -875,7 +875,14 @@ impl Manifest {
             mode: None,
             rules,
         };
-        Self::compile(raw, &[])
+        let mut manifest = Self::compile(raw, &[])?;
+        // A title can outlive its agent, so it is never proof of live chrome.
+        for rule in &mut manifest.rules {
+            if rule.region.is_title() || rule.matcher.reads(Region::is_title) {
+                rule.visible = false;
+            }
+        }
+        Ok(manifest)
     }
 
     #[cfg(test)]

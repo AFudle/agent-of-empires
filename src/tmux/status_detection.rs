@@ -507,9 +507,11 @@ mod tests {
         let detector = super::super::detect::detector("claude").expect("claude has a manifest");
         let core = detector.detect(clean, &observation);
         let port = DetectionPlan::takeover(*CLAUDE_PORT, detector).detect(clean, &observation);
+        // A declared title rule is never `visible`.
+        let visible = core.visible && core.rule != "osc_title_working";
         assert_eq!(
             (port.status, port.visible),
-            (core.status, core.visible),
+            (core.status, visible),
             "port rule {}, core rule {}, hook {hook:?}, title {title:?}: {clean}",
             port.rule,
             core.rule
