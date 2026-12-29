@@ -953,8 +953,13 @@ impl Instance {
                     "This Session's sandbox changed while it was starting, so the start was stopped. Start the Session again."
                 );
                 // Last before the removal, so a refused write keeps the old container.
-                stored = true;
-                self.store_sandbox_image_error(store, layered.error)?;
+                let write = self.store_sandbox_image_error(store, layered.error);
+                // A refused write left nothing to undo.
+                stored = write
+                    .as_ref()
+                    .err()
+                    .is_none_or(|error| error.is::<crate::session::SessionCommitApplied>());
+                write?;
                 checkpoint()?;
                 Ok(container.remove(force)?)
             })();
