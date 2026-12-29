@@ -105,11 +105,10 @@ fn resolve_config_dir(
     config: &crate::session::Config,
     profile: &str,
 ) -> PathBuf {
-    let host_env = host_environment(config, profile);
-    let agent_home = crate::hooks::agent_home(home, &host_env);
-    if let Some(root) = config.session.agent_config_dir_for(tool, &agent_home) {
+    if let Some(root) = config.session.agent_config_dir_for(tool, home) {
         return resolved_root(&root);
     }
+    let host_env = host_environment(config, profile);
     if let Some(value) = declaration
         .config_dir_env_var
         .as_deref()
