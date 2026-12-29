@@ -222,8 +222,11 @@ export function Composer(props: Props) {
   const scheduleAttempt = useScheduleAttempt(sessionId);
   const awaitingSave = scheduleAttempt?.text.trim() === composerText.trim();
   const scheduleSendBlocked = !!scheduled?.pending || awaitingSave;
-  // A send with files waiting behind it would be a waiting row, which a reload loses with its files.
-  const filesWait = !!props.resendHeld && attachments.supported.length > 0;
+  // While a Clear settles, submitting keeps a recalled message as it is, so Send saves nothing.
+  const saves = !clearing && savesRecalled(queuedPrompts, recall.recallId, composerText);
+  // A send with files waiting behind it would be a waiting row, which a reload loses with its files. A save sends
+  // nothing.
+  const filesWait = !!props.resendHeld && attachments.supported.length > 0 && !saves;
   const canSubmitDraft =
     !props.blockedReason &&
     !filesWait &&
@@ -233,8 +236,6 @@ export function Composer(props: Props) {
   const canSend = canSubmitDraft && !scheduleSendBlocked;
   // Send's name says what it will do, and the field keeps the line as its description. A save of a recalled queued
   // message needs no line: the strip above the field says Enter saves.
-  // While a Clear settles, submitting keeps a recalled message as it is, so Send saves nothing.
-  const saves = !clearing && savesRecalled(queuedPrompts, recall.recallId, composerText);
   // A recalled message whose delivery went unconfirmed meanwhile is held and can't be saved: submitting leaves editing
   // and keeps the text as a draft.
   const recalledHeld = !clearing && queuedPrompts.some((p) => p.id === recall.recallId && p.held);

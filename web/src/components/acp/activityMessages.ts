@@ -147,6 +147,7 @@ export function activityToThreadMessages(
           row.neverSent ||
           row.unconfirmed ||
           row.outcomeUnknown ||
+          row.sending ||
           attachmentSizes
             ? {
                 custom: {
@@ -156,6 +157,7 @@ export function activityToThreadMessages(
                   neverSent: row.neverSent,
                   unconfirmed: row.unconfirmed,
                   outcomeUnknown: row.outcomeUnknown,
+                  sending: row.sending,
                   attachmentsNotKept: row.attachmentsNotKept,
                   sendFailure: row.sendFailure,
                   promptSeq: row.promptSeq,

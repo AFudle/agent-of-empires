@@ -333,6 +333,8 @@ export interface SendPlace {
   release(): void;
 }
 const placesInOrder = new WeakMap<SendPlace, Promise<void> | undefined>();
+// When each send in an order runs out, so a waiting row can carry it to another page.
+const sendUntil = new WeakMap<Promise<void>, number>();
 // Each Session's held places, by the id of the message each sends again; a new array on every change.
 const heldPlaces = new Map<string, readonly string[]>();
 const heldPlaceListeners = new Set<() => void>();
@@ -366,20 +368,29 @@ export function reserveSendPlace(
   let finish!: () => void;
   const mine = new Promise<void>((resolve) => (finish = resolve));
   order.lastSend = mine;
+  // Claimed, the place's send then has the write deadline.
+  sendUntil.set(mine, Date.now() + deadlineMs + WRITE_RECEIPT_DEADLINE_MS);
   // Keeps the order, and its last send, from being forgotten while the place is held.
   const key = newRandomId();
   order.pending.add(key);
   holdPlace(sessionId, forId, true);
+  let marked = true;
+  const unmark = () => {
+    if (marked) holdPlace(sessionId, forId, false);
+    marked = false;
+  };
   const done = () => {
     finish();
     if (order.lastSend === mine) order.lastSend = undefined;
     if (order.pending.delete(key)) forgetSettledOrder(sessionId, order);
-    holdPlace(sessionId, forId, false);
+    unmark();
   };
   let state: "held" | "claimed" | "released" = "held";
+  // A given-up place stops being sent again at once; only the order still waits for the place ahead.
   const giveUp = () => {
     state = "released";
     clearTimeout(timer);
+    unmark();
     if (ahead) void ahead.then(done);
     else done();
   };
@@ -422,6 +433,8 @@ function orderPromptSend(
   place?: SendPlace,
 ): Promise<boolean> {
   const order = admissionOrder(sessionId);
+  const uploadBytes = (attachments ?? []).reduce((sum, a) => sum + a.dataB64.length, 0);
+  const limitMs = WRITE_RECEIPT_DEADLINE_MS + Math.ceil(uploadBytes / UPLOAD_BYTES_PER_MS);
   let earlier: Promise<void> | undefined;
   let done: () => void;
   if (place) {
@@ -432,6 +445,7 @@ function orderPromptSend(
     let finish!: () => void;
     const mine = new Promise<void>((resolve) => (finish = resolve));
     order.lastSend = mine;
+    sendUntil.set(mine, Date.now() + limitMs);
     done = () => {
       finish();
       if (order.lastSend === mine) order.lastSend = undefined;
@@ -439,14 +453,13 @@ function orderPromptSend(
   }
   let mustWait = earlier !== undefined;
   void earlier?.then(() => (mustWait = false));
-  const uploadBytes = (attachments ?? []).reduce((sum, a) => sum + a.dataB64.length, 0);
-  const limitMs = WRITE_RECEIPT_DEADLINE_MS + Math.ceil(uploadBytes / UPLOAD_BYTES_PER_MS);
   const run = orderQueueAdmission(sessionId, async (id) => {
     let current = text;
     if (mustWait) {
       heldBackIds.add(id);
       order.waiting.set(id, text);
-      dispatchQueueAction(sessionId, { kind: "enqueue_prompt", id, text, attachments });
+      const holdUntil = earlier && sendUntil.get(earlier);
+      dispatchQueueAction(sessionId, { kind: "enqueue_prompt", id, text, attachments, holdUntil });
       await earlier;
       const edited = order.waiting.get(id);
       if (edited === undefined) return;
@@ -778,12 +791,26 @@ async function postQueuedRow(
   return "confirmed";
 }
 
-function migrateQueue(sessionId: string, pending: QueuedPrompt[], skipped: Set<string>): Promise<void> {
+function migrateQueue(
+  sessionId: string,
+  pending: QueuedPrompt[],
+  skipped: Set<string>,
+  refresh: () => void,
+  live: () => boolean,
+): Promise<void> {
   const waiting = queueAdmissionOrder.get(sessionId)?.waiting;
   for (const { id } of pending) {
     if (heldBackIds.has(id) && !waiting?.has(id)) dispatchQueueAction(sessionId, { kind: "dequeue_prompt", id });
   }
-  const rows = pending.filter((q) => !heldBackIds.has(q.id));
+  // A row another page holds behind its own send waits until that send runs out; if that page sends it first, the
+  // Daemon replays its id.
+  const now = Date.now();
+  const held = (q: QueuedPrompt) => (q.holdUntil ?? 0) > now;
+  for (const q of pending.filter((p) => !heldBackIds.has(p.id) && held(p))) {
+    const post = () => live() && resumeDeferredPosts(sessionId, new Set([q.id]), refresh, skipped);
+    setTimeout(post, q.holdUntil! - now);
+  }
+  const rows = pending.filter((q) => !heldBackIds.has(q.id) && !held(q));
   if (rows.length === 0) return Promise.resolve();
   return postQueuedInOrder(sessionId, async (entry) => {
     for (const q of rows) {
@@ -1411,6 +1438,12 @@ export function useAcpSession(
 
   // Start replays once per Session. Polls share the same deadline while the replays continue in order.
   const queueMigrationRef = useRef(new Map<string, { ready: Promise<void>; skipped: Set<string> }>());
+  // A held row's later post belongs to this page only while it is open.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => void (mountedRef.current = false);
+  }, []);
   useEffect(() => {
     if (!sessionId) return;
     const targets = queueAckTargets.get(sessionId) ?? new Set<Dispatch<Action>>();
@@ -1454,7 +1487,8 @@ export function useAcpSession(
     if (!migration) {
       const pending = queuedPromptsRef.current.filter((q) => q.pending);
       const skipped = new Set<string>();
-      const ready = waitForReplays(migrateQueue(sessionId, pending, skipped), refreshQueue);
+      const live = () => mountedRef.current;
+      const ready = waitForReplays(migrateQueue(sessionId, pending, skipped, refreshQueue, live), refreshQueue);
       migration = { ready, skipped };
       queueMigrationRef.current.set(sessionId, migration);
     }
