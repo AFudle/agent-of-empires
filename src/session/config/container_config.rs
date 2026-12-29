@@ -1938,13 +1938,7 @@ fn sandbox_skills_target(
     // The sandbox mirrors the default layout, wherever the host store is.
     let roots = crate::session::skills_model::skill_roots(Path::new("/"), |_| None, |_| None);
     let root = crate::session::skills_model::primary_root_for_agent(&roots, mount.tool_name)?;
-    let suffix = match root.relative_path.strip_prefix(mount.host_rel.as_str()) {
-        // Codex's root is `~/.agents/skills`, which no sandbox mounts, but it also reads
-        // `$CODEX_HOME/skills`.
-        None if mount.tool_name == "codex" => Some("skills"),
-        suffix => suffix,
-    };
-    let Some(suffix) = suffix else {
+    let Some(suffix) = root.relative_path.strip_prefix(mount.host_rel.as_str()) else {
         tracing::debug!(target: "session.skills",
             agent = mount.tool_name,
             root = %root.id,
@@ -5364,7 +5358,7 @@ mod tests {
             ("opencode", ".local/share/opencode", false),
             ("kimi", ".kimi-code", true),
             ("prime-agent", ".prime/agent", true),
-            ("codex", ".codex", true),
+            ("codex", ".codex", false),
         ]
         .into_iter()
         .enumerate()
