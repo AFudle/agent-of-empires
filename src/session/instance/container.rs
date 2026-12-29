@@ -491,11 +491,20 @@ impl Instance {
         for (snapshot, id) in &records {
             let runtime = snapshot.runtime();
             if !runtime.file_mount_drops_directory() {
-                runtimes.extend(runtime.is_installed().then_some(runtime));
+                if runtime.is_installed()
+                    && !found
+                        .iter()
+                        .any(|other| other.runtime().kind == runtime.kind)
+                {
+                    found.push(DockerContainer::new(&self.id, "", runtime));
+                }
                 continue;
             }
             let container = DockerContainer::recorded(snapshot, id);
-            match found.iter_mut().find(|other| other.name == *id) {
+            match found
+                .iter_mut()
+                .find(|other| other.runtime().is_recorded() && other.name == *id)
+            {
                 // Any recorded program that is still there answers for the same container.
                 Some(other) if !other.runtime().is_installed() => *other = container,
                 Some(_) => {}
@@ -3613,6 +3622,7 @@ mod tests {
             (ContainerRuntimeName::Docker, false),
             (ContainerRuntimeName::Docker, true),
             (ContainerRuntimeName::AppleContainer, false),
+            (ContainerRuntimeName::AppleContainer, true),
         ] {
             let case = format!("{old:?}, agent runs: {agent_runs}");
             let temp = tempfile::tempdir().unwrap();
@@ -3672,7 +3682,7 @@ mod tests {
             );
             assert_eq!(row.sandbox_launch, agent_runs.then_some(launch), "{case}");
             std::fs::remove_file(program).unwrap();
-            if old == ContainerRuntimeName::AppleContainer {
+            if old == ContainerRuntimeName::AppleContainer && !agent_runs {
                 row.ensure_sandbox_removable()
                     .expect("the older container was checked");
             }

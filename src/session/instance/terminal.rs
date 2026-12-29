@@ -556,7 +556,7 @@ impl Instance {
         })();
         match result {
             Ok(outcome) => {
-                store.update(|rows, _| {
+                self.sandbox_launch = store.update(|rows, _| {
                     let row = rows
                         .iter_mut()
                         .find(|row| row.id == self.id)
@@ -576,7 +576,7 @@ impl Instance {
                         LifecycleOperation::Launch,
                         generation,
                     );
-                    Ok(())
+                    Ok(row.sandbox_launch.clone())
                 })?;
                 self.lifecycle_reservation = None;
                 Ok(outcome)
