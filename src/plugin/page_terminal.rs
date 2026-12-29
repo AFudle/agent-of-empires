@@ -1,7 +1,7 @@
 //! The tmux pane behind a plugin page's terminal view: one per page, started on request and
 //! kept until the plugin no longer provides it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use aoe_plugin_api::UiSlot;
 
 use super::launch::{LaunchResolver, OsLaunchResolver};
-use super::registry::PluginRegistry;
+use super::registry::{PluginRegistry, ValidationState};
 use super::ui_state::{TerminalPage, TerminalPageState};
 use crate::session::environment::shell_escape;
 use crate::session::Config;
@@ -21,6 +21,10 @@ use crate::tmux::utils::{
 use crate::tmux::{
     append_session_kind_args, run_tmux_command_with_timeout, SessionKind, PAGE_PREFIX,
 };
+
+/// The version whose program a view runs, as a JSON string, or `null` for a dev install, which no
+/// withdrawal applies to. On the tmux session, because the view outlives updates and Daemons.
+const VERSION_OPTION: &str = "@aoe_plugin_version";
 
 /// Keeps a start from landing between a cleanup's read of the plugins and its kills. Holds whether
 /// a view may be running, at first from an earlier Daemon, so that cleanup asks tmux only then.
@@ -104,10 +108,12 @@ pub fn open(
     }
     super::install::check_recovery_evidence()
         .context("plugin terminal view fenced pending manual recovery")?;
-    let name = session_name(&name_prefix()?, plugin_id, page_id);
+    let prefix = name_prefix()?;
+    let name = session_name(&prefix, plugin_id, page_id);
     let pane = probe_pane(&name);
+    let reuse = pane == PaneProbe::Alive && !restart && of_withdrawn(&prefix, &[&name])?.is_empty();
     match pane {
-        PaneProbe::Alive if !restart => {
+        PaneProbe::Alive if reuse => {
             let input_pane = input_pane(&name);
             if only_if_running && input_pane.is_none() {
                 return Err(if crate::tmux::utils::pane_ended(&name) {
@@ -145,13 +151,22 @@ pub fn open(
         stop(&name)?;
     }
     *may_run = true;
-    start(&name, &format!("exec {}", words.join(" ")), size, &config)?;
+    let version = (plugin.validation != ValidationState::Dev).then_some(&plugin.manifest.version);
+    let version = serde_json::to_string(&version).context("naming the plugin's version")?;
+    let command = format!("exec {}", words.join(" "));
+    start(&name, &command, size, &config, Some(&version))?;
     tracing::info!(target: "plugin.host", plugin = plugin_id, page = page_id, "started plugin terminal view");
     let input_pane = input_pane(&name);
     Ok((name, true, input_pane))
 }
 
-fn start(name: &str, command: &str, size: Option<(u16, u16)>, config: &Config) -> Result<()> {
+fn start(
+    name: &str,
+    command: &str,
+    size: Option<(u16, u16)>,
+    config: &Config,
+    version: Option<&str>,
+) -> Result<()> {
     // Not the plugin's folder, which an update replaces under a running view.
     let cwd = dirs::home_dir().unwrap_or_else(|| "/".into());
     let mut args: Vec<String> = ["new-session", "-d", "-s", name, "-c"]
@@ -165,6 +180,9 @@ fn start(name: &str, command: &str, size: Option<(u16, u16)>, config: &Config) -
     let target = format!("={name}:");
     append_session_setup_args(&mut args, &target, config, None);
     append_session_kind_args(&mut args, &target, SessionKind::Page);
+    if let Some(version) = version {
+        args.extend([";", "set-option", "-t", &target, VERSION_OPTION, version].map(str::to_owned));
+    }
     let output = run_tmux_command_with_timeout(crate::tmux::tmux_command().args(&args))?;
     if !output.status.success() {
         bail!(
@@ -209,7 +227,8 @@ pub fn mark_views(pages: &mut [TerminalPage]) {
 }
 
 /// Stop the views of pages no active plugin declares: removed, turned off, or approval withdrawn.
-/// An update keeps its running view, which may hold text not sent yet.
+/// An update keeps its running view, which may hold text not sent yet, until the version that
+/// started it is withdrawn.
 pub fn stop_undeclared() {
     let mut may_run = lock();
     if !*may_run {
@@ -246,35 +265,24 @@ fn try_stop_undeclared() -> Result<Option<bool>> {
     if running.is_empty() {
         return Ok(Some(false));
     }
+    // First, because an unreadable config must not keep the views of a withdrawn version.
+    let gone = of_withdrawn(&prefix, &running)?;
+    let mut done = stop_all(&gone);
+    let running: Vec<&str> = running.into_iter().filter(|n| !gone.contains(n)).collect();
     // Asked twice: an update that ends while the config and the plugins are read can make an active
     // plugin look unapproved.
     let mut updating = false;
     let stale = undeclared(&prefix, &running, &mut updating)
-        .and_then(|names| undeclared(&prefix, &names, &mut updating))
-        .or_else(|error| {
-            // An unreadable config must not keep the views of a withdrawn plugin. Read from the
-            // lockfile, because a registry loaded without the config doesn't know its source.
-            let featured = super::featured::FeaturedIndex::load()?;
-            let gone: Vec<String> = super::lockfile::Lockfile::load()?
-                .plugins
-                .iter()
-                .filter(|(id, p)| p.trust != "dev" && featured.is_revoked(id, &p.version))
-                .map(|(id, _)| plugin_prefix(&prefix, id))
-                .collect();
-            let of_gone = |name: &str| {
-                name.rsplit_once('_')
-                    .is_some_and(|(plugin, _)| gone.iter().any(|id| id == plugin))
-            };
-            let names: Vec<&str> = running.iter().copied().filter(|n| of_gone(n)).collect();
-            if names.is_empty() {
-                Err(error)
-            } else {
-                Ok(names)
-            }
-        })?;
+        .and_then(|names| undeclared(&prefix, &names, &mut updating))?;
+    done &= stop_all(&stale);
     // An update that is rolled back runs no cleanup of its own.
-    let mut done = !updating;
-    for name in stale {
+    Ok((done && !updating).then_some(true))
+}
+
+/// Whether every view could be stopped.
+fn stop_all(names: &[&str]) -> bool {
+    let mut done = true;
+    for name in names {
         match stop(name) {
             Ok(()) => {
                 tracing::info!(target: "plugin.host", session = name, "stopped plugin terminal view")
@@ -285,8 +293,54 @@ fn try_stop_undeclared() -> Result<Option<bool>> {
             }
         }
     }
-    crate::tmux::refresh_session_cache();
-    Ok(done.then_some(true))
+    if !names.is_empty() {
+        crate::tmux::refresh_session_cache();
+    }
+    done
+}
+
+/// The views among `running` that a withdrawn version started, whichever one is installed now.
+/// A view of an earlier build names no version: it counts once any version of its plugin is
+/// withdrawn, unless the plugin is a dev install.
+fn of_withdrawn<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
+    let featured = super::featured::FeaturedIndex::load()?;
+    let suspects: Vec<_> = featured
+        .revoked()
+        .flat_map(|(id, revoked)| {
+            let plugin = plugin_prefix(prefix, id);
+            running
+                .iter()
+                .filter(move |name| name.rsplit_once('_').is_some_and(|(p, _)| p == plugin))
+                .map(move |name| (*name, id, revoked))
+        })
+        .collect();
+    if suspects.is_empty() {
+        return Ok(Vec::new());
+    }
+    let format = format!("#{{session_name}}|#{{{VERSION_OPTION}}}");
+    let output = run_tmux_command_with_timeout(crate::tmux::tmux_query_command().args([
+        "list-sessions",
+        "-F",
+        &format,
+    ]))?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    let output = String::from_utf8_lossy(&output.stdout);
+    let versions: HashMap<&str, Option<String>> = output
+        .lines()
+        .filter_map(|line| line.split_once('|'))
+        .filter_map(|(name, version)| Some((name, serde_json::from_str(version).ok()?)))
+        .collect();
+    let installed = super::lockfile::Lockfile::load().unwrap_or_default();
+    Ok(suspects
+        .into_iter()
+        .filter(|(name, id, revoked)| match versions.get(name) {
+            Some(version) => version.as_ref().is_some_and(|v| revoked.contains(v)),
+            None => installed.get(id).is_none_or(|p| p.trust != "dev"),
+        })
+        .map(|(name, ..)| name)
+        .collect())
 }
 
 /// The views among `running` whose page no active plugin declares. Leaves out those of a plugin
@@ -323,12 +377,13 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str], skipped: &mut bool) -> Resu
         .collect())
 }
 
-/// A running view of `plugin_id`'s page `board`, as an earlier Daemon would leave it.
+/// A running view of `plugin_id`'s page `board`, as an earlier build would leave it.
 #[cfg(all(any(test, debug_assertions), unix))]
 pub fn start_test_view(plugin_id: &str) -> crate::tmux::test_helpers::TmuxTestSession {
     let name = session_name(&name_prefix().unwrap(), plugin_id, "board");
     let session = crate::tmux::test_helpers::TmuxTestSession::from_name(name);
-    start(session.name(), "exec sleep 600", None, &Config::default()).unwrap();
+    let config = Config::default();
+    start(session.name(), "exec sleep 600", None, &config, None).unwrap();
     *lock() = true;
     session
 }
@@ -440,7 +495,8 @@ mod tests {
 
         // Another app dir's view on the same tmux server.
         let foreign = TmuxTestSession::from_name(format!("{PAGE_PREFIX}00000000_x"));
-        start(foreign.name(), "exec sleep 600", None, &Config::default()).unwrap();
+        let config = Config::default();
+        start(foreign.name(), "exec sleep 600", None, &config, None).unwrap();
         // Both hold `PANES`, so a tmux that hangs must not hang them.
         let bounded = crate::tmux::TMUX_COMMAND_EXECUTIONS.get();
         let _ = fork_probe::take();
@@ -525,6 +581,39 @@ mod tests {
         let _probe = fork_probe::arm();
         stop_undeclared();
         assert_eq!(fork_probe::take(), 0);
+    }
+
+    /// An earlier build recorded no version, so its view may run a withdrawn one.
+    #[test]
+    #[serial_test::serial]
+    fn a_view_of_unknown_version_is_replaced_once_its_plugin_has_a_withdrawal() {
+        require_tmux!();
+        let home = crate::session::test_support::isolate_app_dir();
+        install(&["bin/view"], true, true);
+        let program = crate::plugin::plugins_dir()
+            .unwrap()
+            .join(ID)
+            .join("bin/view");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 600\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        install(&["bin/view"], true, true);
+        let index = home.path().join("featured.toml");
+        let withdraw = |revoked: &str| {
+            let entry =
+                format!("[plugins.\"{ID}\"]\nsource = \"gh:acme/board\"\nversions = {{}}\n");
+            std::fs::write(&index, format!("{entry}revoked = [{revoked}]\n")).unwrap();
+        };
+        withdraw("");
+        let _featured = EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
+        let _view = start_test_view(ID);
+        let created = || open(ID, "board", None, false, false).unwrap().1;
+        assert!(!created());
+
+        withdraw("\"0.9.0\"");
+        let attached = open(ID, "board", None, false, true);
+        assert!(matches!(attached, Err(OpenError::NotRunning(_))));
+        assert!(created());
+        assert!(!created(), "the new view names its version");
     }
 
     #[test]

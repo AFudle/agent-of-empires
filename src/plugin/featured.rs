@@ -172,6 +172,12 @@ impl FeaturedIndex {
             .find(|e| e.source.eq_ignore_ascii_case(slug))
     }
 
+    /// The withdrawn versions of each plugin that has some.
+    pub fn revoked(&self) -> impl Iterator<Item = (&str, &BTreeSet<String>)> {
+        let plugins = self.plugins.iter().map(|(id, e)| (id.as_str(), &e.revoked));
+        plugins.filter(|(_, revoked)| !revoked.is_empty())
+    }
+
     pub fn is_revoked(&self, id: &str, version: &str) -> bool {
         self.get(id).is_some_and(|e| e.revoked.contains(version))
     }

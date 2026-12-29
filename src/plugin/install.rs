@@ -5001,6 +5001,18 @@ mod tests {
         commit.release();
         update.await.unwrap().unwrap();
 
+        // Withdrawing the version that started the view ends it, though the installed one is fine.
+        let index = source.path().join("featured.toml");
+        let entry = format!("[plugins.\"{id}\"]\nsource = \"gh:acme/board\"\nversions = {{}}\n");
+        std::fs::write(&index, entry + "revoked = [\"1.0.0\"]\n").unwrap();
+        let _featured =
+            crate::session::test_support::EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
+        tokio::task::spawn_blocking(stop_undeclared).await.unwrap();
+        assert_eq!(probe_pane(&name), PaneProbe::Missing);
+        assert!(open(id, "board", None, false, false).unwrap().1);
+        tokio::task::spawn_blocking(stop_undeclared).await.unwrap();
+        assert!(!open(id, "board", None, false, false).unwrap().1);
+
         // An old version that could not be removed must not keep the view of a plugin turned off.
         std::fs::create_dir(&old).unwrap();
         set_enabled(id, false).unwrap();
