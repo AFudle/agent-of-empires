@@ -5213,6 +5213,8 @@ fn reloaded_with_apple_evidence(
     pin.runtime.program = root.join("recorded/container");
     let mut pin = serde_json::to_value(&pin).unwrap();
     pin["runtime"]["routing"] = serde_json::json!([["AOE_TEST_ROUTE", "recorded"]]);
+    pin["runtime"]["cwd"] = "/deleted/since".into();
+    pin["runtime"]["endpoint"] = "local://apple-container".into();
     let launch = serde_json::json!({"launch_id": "launch-1", "container": {
         "runtime": pin["runtime"], "name": "old-container", "id": "old-container",
         "mounts": [], "shadow_mounts": [],
@@ -5220,7 +5222,7 @@ fn reloaded_with_apple_evidence(
     let mut value = serde_json::to_value(row).unwrap();
     let id = match evidence {
         "pin" => Some("old-container".to_owned()),
-        "launch, other id" => Some("a-docker-id".to_owned()),
+        "launch, other id" | "pin, other id" => Some("a-docker-id".to_owned()),
         "pin, no id" | "launch, no id" => None,
         // Apple Container's id is the name.
         "id only" => Some(crate::containers::DockerContainer::generate_name(&row.id)),
@@ -5237,8 +5239,8 @@ fn reloaded_with_apple_evidence(
     reloaded
 }
 
-/// Moves the fake `container` to where the records say, reached only with their routing. The
-/// one left on the `PATH` knows no container.
+/// Moves the fake `container` to where the records say, reached only with their routing and
+/// container id. The one left on the `PATH` knows no container.
 #[cfg(unix)]
 fn record_apple_runtime(root: &std::path::Path) {
     let (recorded, path) = (root.join("recorded"), root.join("bin/container"));
@@ -5253,8 +5255,8 @@ fn record_apple_runtime(root: &std::path::Path) {
     script(
         &recorded.join("container"),
         &format!(
-            "[ \"$AOE_TEST_ROUTE\" = recorded ] || {{ echo 'container not found' >&2; exit 1; }}\n\
-             exec '{}' \"$@\"",
+            "case \"$AOE_TEST_ROUTE $* \" in 'recorded '*' old-container '*) exec '{}' \"$@\" ;; esac\n\
+             echo 'container not found' >&2; exit 1",
             real.display()
         ),
     );
@@ -5347,6 +5349,28 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
     for evidence in APPLE_RECORDS {
         assert_guarded(evidence, "moved", "couldn't check", "Recreate container");
     }
+    let replaced = reloaded_with_apple_evidence(&row, "pin, other id", home.path());
+    assert!(replaced.ensure_sandbox_removable().is_ok());
+    // A start on the Apple Container installed elsewhere refreshes the record.
+    let use_runtime = |runtime| {
+        crate::session::config::update_config(|c| c.sandbox.container_runtime = runtime).unwrap();
+    };
+    let bin = home.path().join("bin/container");
+    std::fs::copy(home.path().join("recorded/real"), &bin).unwrap();
+    use_runtime(ContainerRuntimeName::AppleContainer);
+    let labels = [
+        ("com.agent-of-empires.sandbox-store-generation", "2"),
+        ("com.agent-of-empires.agent-tool", "claude"),
+        ("com.agent-of-empires.shared-credential-mounts", "seen"),
+    ];
+    for evidence in APPLE_RECORDS {
+        apple.create_old(&row.id, true, true, &labels);
+        let mut row = reloaded_with_apple_evidence(&row, evidence, home.path());
+        assert!(row.ensure_sandbox_removable().is_err(), "{evidence}");
+        row.get_container_for_instance().expect(evidence);
+        assert!(row.ensure_sandbox_removable().is_ok(), "{evidence}");
+    }
+    use_runtime(ContainerRuntimeName::Docker);
 
     let broken = "#!/bin/sh\necho 'XPC connection error: Connection invalid' >&2\nexit 1\n";
     for program in ["recorded/container", "bin/container"] {

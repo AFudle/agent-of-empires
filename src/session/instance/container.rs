@@ -451,8 +451,8 @@ impl Instance {
     }
 
     /// Every container the stored row names, with the runtime that was asked for it. A launch
-    /// record counts whatever the container id says: a recovered launch stores no id. The pin
-    /// is stored with its id, so another id means that the pin is older.
+    /// record counts whatever the container id says: a recovered launch stores no id. A pin does
+    /// not beside another id: only a launch stores one, after it checked the pinned container.
     fn recorded_containers(&self) -> Vec<(&containers::RuntimeExecutionSnapshot, &str)> {
         let id = self
             .sandbox_info
