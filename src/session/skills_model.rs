@@ -1,11 +1,13 @@
 //! Always-compiled model of skills discovered by AoE.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -15,7 +17,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use super::capture::store::{self, declared_store, StoreInputs};
-use super::AnchoredDir;
+use super::{try_acquire_storage_flock, AnchoredDir, StorageFlock};
 
 /// Reject a `SKILL.md` larger than this before parsing, so a pathological file
 /// cannot make the host read an unbounded amount into memory.
@@ -110,7 +112,11 @@ impl SkillRoot {
 /// How long a skills folder has to answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 
-/// The folders asked and not heard from yet, with when they were asked.
+/// How long work on a folder that answers may go without progress, as on a hung mount below it.
+const STALL_WAIT: Duration = Duration::from_secs(10);
+
+/// The folders asked and not heard from yet, with when they were asked. One with work that was
+/// given up counts as silent until that work ends.
 static ASKED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 static ANSWERED: Condvar = Condvar::new();
 
@@ -160,15 +166,83 @@ fn unanswered(dirs: HashSet<PathBuf>) -> HashSet<PathBuf> {
     }
 }
 
-/// Runs `work` on `dir` on a thread of its own, however long it takes, but stops waiting for it
-/// (`None`) once `dir` no longer answers. The thread cannot be stopped, so `work` may still finish.
+/// What [`while_answering`] and the thread it waits for tell each other.
+struct Work {
+    dir: PathBuf,
+    given_up: AtomicBool,
+    progress: Mutex<Instant>,
+}
+
+thread_local! {
+    static WORK: RefCell<Option<Arc<Work>>> = const { RefCell::new(None) };
+}
+
+impl Work {
+    fn progressed() {
+        WORK.with_borrow(|work| {
+            if let Some(work) = work {
+                *work.progress.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+            }
+        });
+    }
+
+    /// Whether the caller was told that this work failed, so it may change nothing more.
+    fn given_up() -> bool {
+        WORK.with_borrow(|work| {
+            (work.as_ref()).is_some_and(|work| work.given_up.load(Ordering::SeqCst))
+        })
+    }
+
+    fn stalled(&self) -> bool {
+        let progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        progress.elapsed() >= STALL_WAIT
+    }
+}
+
+/// Lets a folder answer again when the work that was given up on it ends.
+struct WorkEnd(Arc<Work>);
+
+impl Drop for WorkEnd {
+    fn drop(&mut self) {
+        let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.0.given_up.load(Ordering::SeqCst) {
+            asked.remove(&self.0.dir);
+            ANSWERED.notify_all();
+        }
+    }
+}
+
+/// Counts every read as progress.
+struct Progressing<R>(R);
+
+impl<R: Read> Read for Progressing<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.0.read(buf)?;
+        Work::progressed();
+        Ok(read)
+    }
+}
+
+/// Runs `work` on `dir` on a thread of its own, however long it takes, but gives up on it (`None`)
+/// once `dir` no longer answers or the work makes no progress. The thread cannot be stopped, so
+/// `work` checks [`Work::given_up`] before each change.
 fn while_answering<T: Send + 'static>(
     dir: &Path,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     const ASK_EVERY: Duration = Duration::from_millis(500);
     let (done, result) = mpsc::channel();
+    let shared = Arc::new(Work {
+        dir: dir.to_path_buf(),
+        given_up: AtomicBool::new(false),
+        progress: Mutex::new(Instant::now()),
+    });
+    let own = shared.clone();
     let work = move || {
+        WORK.set(Some(own.clone()));
+        // Dropped after `done`, so nobody gives up on work whose end already passed.
+        let _end = WorkEnd(own);
+        let done = done;
         let _ = done.send(work());
     };
     let name = "aoe-skills-work".to_string();
@@ -183,9 +257,21 @@ fn while_answering<T: Send + 'static>(
         match result.recv_timeout(ASK_EVERY) {
             Ok(value) => return Some(value),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !unanswered(HashSet::from([dir.to_path_buf()])).is_empty() {
-                    return None;
+                let silent = !unanswered(HashSet::from([dir.to_path_buf()])).is_empty();
+                if !silent && !shared.stalled() {
+                    continue;
                 }
+                let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+                match result.try_recv() {
+                    Ok(value) => return Some(value),
+                    Err(mpsc::TryRecvError::Disconnected) => continue,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                shared.given_up.store(true, Ordering::SeqCst);
+                let now = Instant::now();
+                (asked.entry(dir.to_path_buf()))
+                    .or_insert(now.checked_sub(ANSWER_WAIT).unwrap_or(now));
+                return None;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
                 Err(panic) => std::panic::resume_unwind(panic),
@@ -726,6 +812,7 @@ fn collect_from_dir(
         }
     };
     for entry in entries.flatten() {
+        Work::progressed();
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with('.') {
             continue;
@@ -1020,7 +1107,7 @@ fn package_digest(dir: &AnchoredDir) -> Result<String, SkillError> {
             .open_regular(path, usize::MAX)
             .map_err(SkillError::Io)?
             .ok_or_else(|| SkillError::InvalidInput(format!("{rel} changed while it was read")))?;
-        let mut reader = file.take(allowed + 1);
+        let mut reader = Progressing(file.take(allowed + 1));
         let mut buf = [0u8; 64 * 1024];
         let mut len: u64 = 0;
         loop {
@@ -1140,6 +1227,7 @@ fn entries_in(dir: &AnchoredDir) -> Result<Vec<(std::ffi::OsString, EntryKind)>,
     }
     let mut entries = Vec::with_capacity(names.len());
     for name in names {
+        Work::progressed();
         if let Some(kind) = entry_kind(dir, Path::new(&name))? {
             entries.push((name, kind));
         }
@@ -1274,6 +1362,22 @@ pub fn sandboxed_sync_skips(config_dir: &Path, target: &Path, app_dir: &Path) ->
     }
 }
 
+/// Admits one sync at a time to the physical folder `location`, in any AoE process. The holder can
+/// be work that was given up. `None` when it does not end in time.
+fn lock_folder(app_dir: &Path, location: &Path) -> Result<Option<StorageFlock>> {
+    let digest = Sha256::digest(location.as_os_str().as_encoded_bytes());
+    let id: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let started = Instant::now();
+    loop {
+        let lock = try_acquire_storage_flock(app_dir, &format!(".skills-sync-{id}.lock"))?;
+        if lock.is_some() || started.elapsed() >= ANSWER_WAIT {
+            return Ok(lock);
+        }
+        Work::progressed();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Every write goes through the descriptor `open` returns, so a folder swapped for a symlink
 /// meanwhile cannot redirect one.
 fn sync_into(
@@ -1291,15 +1395,23 @@ fn sync_into(
         return out;
     }
     let in_scope = |skill: &&String| !scoped || options.only.contains(*skill);
-    let target = match open() {
-        Ok(target) => target,
-        Err(error) => {
-            warn!(target: "session.skills", dir = %target_dir.display(), error = %format_args!("{error:#}"), "could not open a skills folder");
-            let message = format!(
-                "AoE could not open the skills folder {}, so nothing was changed there. Check \
-                 that it is a folder you can write to, then try again.",
-                target_dir.display()
-            );
+    let opened = open().and_then(|target| Ok((lock_folder(app_dir, target.path())?, target)));
+    let (_lock, target) = match opened {
+        Ok((Some(lock), target)) => (lock, target),
+        refused => {
+            let dir = target_dir.display();
+            let message = if let Err(error) = refused {
+                warn!(target: "session.skills", %dir, error = %format_args!("{error:#}"), "could not open a skills folder");
+                format!(
+                    "AoE could not open the skills folder {dir}, so nothing was changed there. \
+                     Check that it is a folder you can write to, then try again."
+                )
+            } else {
+                format!(
+                    "AoE is still copying skills to {dir} for an earlier request, so nothing was \
+                     changed there. Try again in a moment."
+                )
+            };
             let failed = |skill: &String| SyncOutcome {
                 root: markers[0].to_string(),
                 location: physical_location(target_dir),
@@ -1311,6 +1423,11 @@ fn sync_into(
             return managed.iter().filter(in_scope).map(failed).collect();
         }
     };
+    if Work::given_up() {
+        return out;
+    }
+    // The sync that held the lock can have copied a skill created since.
+    let managed = list_managed(&managed_root);
     recover_abandoned(&target, ABANDONED_AFTER);
     for skill in managed.iter().filter(in_scope) {
         out.push(sync_one(
@@ -1458,6 +1575,10 @@ fn install(
         let _ = target.remove_staged_dir(&staging);
         return Err(SkillError::Io(e));
     }
+    if Work::given_up() {
+        let _ = target.remove_staged_dir(&staging);
+        return Err(SkillError::Unanswered("given up".to_string()));
+    }
 
     let backup = target
         .entry_stat(dest)
@@ -1540,6 +1661,7 @@ fn remove_orphans(
             message,
         };
         match ownership(target, Path::new(&entry), markers, &name) {
+            Ownership::Clean { .. } if Work::given_up() => break,
             Ownership::Clean { .. } => match target.remove_staged_dir(Path::new(&entry)) {
                 Ok(()) => out.push(outcome(SyncStatus::Removed, None)),
                 Err(e) => out.push(outcome(SyncStatus::Error, Some(format!("{e:#}")))),
@@ -1940,7 +2062,7 @@ fn write_new(
     let mut file = dir
         .create_new_regular(name)?
         .with_context(|| format!("{} already exists", name.display()))?;
-    let written = std::io::copy(content, &mut file)?;
+    let written = std::io::copy(&mut Progressing(content), &mut file)?;
     file.set_permissions(permissions)?;
     Ok(written)
 }
@@ -2183,6 +2305,23 @@ mod tests {
         });
         assert!(given_up.is_none());
 
+        // The folder itself answers, but what the work reads in it does not.
+        let folder = tempfile::tempdir().unwrap();
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let given_up = while_answering(folder.path(), move || {
+            stall_for_test();
+            blocked.recv()
+        });
+        assert!(given_up.is_none());
+        let silent = || !unanswered(HashSet::from([folder.path().to_path_buf()])).is_empty();
+        assert!(silent(), "no second thread may get stuck there");
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while silent() {
+            assert!(Instant::now() < deadline, "the work ended");
+            std::thread::yield_now();
+        }
+
         // One that still answers can take longer than the pause between two checks.
         let folder = tempfile::tempdir().unwrap();
         let slow = Instant::now() + Duration::from_millis(700);
@@ -2192,6 +2331,59 @@ mod tests {
             }
         });
         assert!(finished.is_some());
+    }
+
+    fn stall_for_test() {
+        let long_ago = Instant::now().checked_sub(STALL_WAIT).unwrap();
+        WORK.with_borrow(|work| *work.as_ref().unwrap().progress.lock().unwrap() = long_ago);
+    }
+
+    #[test]
+    fn a_sync_that_was_given_up_cannot_overwrite_a_later_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (app, target) = (tmp.path().join("app"), tmp.path().join("skills"));
+        let body = |text: &str| format!("---\nname: s\ndescription: d\n---\n\n{text}\n");
+        let sync = |app: &Path, target: &Path| {
+            sync_skills_into(
+                target,
+                app,
+                &["claude-user".into()],
+                &SyncOptions::default(),
+            )
+        };
+        let deployed = || std::fs::read_to_string(target.join("s/SKILL.md")).unwrap();
+        create_skill(&app, "s", None).unwrap();
+        std::fs::create_dir(&target).unwrap();
+
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let (ended, late) = std::sync::mpsc::channel();
+        let (own_app, own_target) = (app.clone(), target.clone());
+        let given_up = while_answering(&target, move || {
+            let options = SyncOptions::default();
+            let markers = ["claude-user".into()];
+            let outcomes = sync_into(&own_target, &own_app, &markers, &options, || {
+                stall_for_test();
+                let _ = blocked.recv();
+                open_located(&own_target)
+            });
+            ended.send(outcomes).unwrap();
+        });
+        assert!(given_up.is_none());
+
+        edit_skill(&app, "s", &body("second")).unwrap();
+        assert_eq!(status_of(&sync(&app, &target), "s"), SyncStatus::Created);
+        edit_skill(&app, "s", &body("third")).unwrap();
+        drop(release);
+        assert!(late.recv().unwrap().is_empty());
+        assert_eq!(deployed(), body("second"));
+
+        // One that is past its last check keeps the folder until it ends.
+        let folder = std::fs::canonicalize(&target).unwrap();
+        let held = lock_folder(&app, &folder).unwrap().unwrap();
+        assert_eq!(status_of(&sync(&app, &target), "s"), SyncStatus::Error);
+        assert_eq!(deployed(), body("second"));
+        drop(held);
+        assert_eq!(status_of(&sync(&app, &target), "s"), SyncStatus::Updated);
     }
 
     #[test]
