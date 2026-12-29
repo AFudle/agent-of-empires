@@ -1533,8 +1533,8 @@ fn config_root(
     home: &Path,
 ) -> Option<PathBuf> {
     let config = resolve_config_or_warn(profile);
-    let declared = config.session.agent_config_dir_for(tool, home);
     if instance.is_sandboxed() {
+        let declared = config.session.agent_config_dir_for(tool, home);
         return container_config::sandbox_store_dir(
             agent.name,
             home,
@@ -1544,12 +1544,12 @@ fn config_root(
         .ok()
         .flatten();
     }
-    host_store(
-        agent.name,
-        declared.as_deref(),
-        &instance.host_environment_under(profile, config.environment),
-    )
-    .ok()
+    let environment = instance.host_environment_under(profile, config.environment);
+    // `~/` follows the HOME the launch gives the agent, not the Daemon's.
+    let declared = config
+        .session
+        .agent_config_dir_for(tool, &crate::hooks::agent_home(home, &environment));
+    host_store(agent.name, declared.as_deref(), &environment).ok()
 }
 
 /// A profile swap copies the transcript to the store the incoming profile's launch reads.
@@ -1573,6 +1573,12 @@ fn a_profile_swap_resolves_each_store_under_its_own_home() {
         let root = |profile| host_account_root(&row, profile, "claude").unwrap();
         assert_eq!((&root(from), &root(to)), (source, target), "{from} to {to}");
     }
+    let declared = serde_json::json!({ "agent_config_dir": { "claude": "~/acct" } });
+    work.overrides.insert("session".into(), declared);
+    crate::session::save_profile_config("work", &work).unwrap();
+    let row = Instance::new("swap", "/tmp");
+    let root = host_account_root(&row, "work", "claude").unwrap();
+    assert_eq!(root, work_home.join("acct"));
 }
 
 /// The config root `tool` reads for this host session, which identifies the account behind it.
