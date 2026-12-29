@@ -623,6 +623,8 @@ fn spawn_agent(
                         );
                         continue;
                     }
+                    let value =
+                        crate::acp::acp_client::configured_env_value(&key, &value, &args.path_dirs);
                     cmd.env(&key, value);
                     applied.push(key);
                 }
