@@ -41,7 +41,7 @@ pub struct ProxySpec {
     pub bundled: Option<AgentSpec>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SpawnConfig {
     /// Registry key of the resolved ACP backend; selects the `AgentProfile`.
     pub agent_key: String,

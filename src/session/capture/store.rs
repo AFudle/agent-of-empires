@@ -92,7 +92,9 @@ pub fn host_store(agent: &str, declared: Option<&Path>, host_env: &[String]) -> 
         declared_store(agent).with_context(|| format!("{agent} declares no native store"))?;
     let ambient = crate::hooks::resolve_config_dir_override(&store.config_dir_env, host_env)
         .map(PathBuf::from);
-    let home = dirs::home_dir();
+    let home = crate::session::environment::resolve_host_environment_value(host_env, "HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir);
     let inputs = StoreInputs {
         recorded: None,
         declared,

@@ -1728,18 +1728,39 @@ async fn launch_definition(
     .await
     .map_err(|e| SupervisorError::InvalidAgentCommand(format!("config load task failed: {e}")))?;
     let registry = crate::acp::AgentRegistry::with_defaults();
+    let definition = definition_in(
+        &registry,
+        &policy,
+        &resolved_cfg,
+        agent,
+        tool,
+        command_override,
+        proxy,
+    )?;
+    Ok((resolved_cfg, definition))
+}
+
+fn definition_in(
+    registry: &crate::acp::AgentRegistry,
+    policy: &AgentPolicy,
+    resolved_cfg: &crate::session::Config,
+    agent: &str,
+    tool: &str,
+    command_override: Option<&super::AgentCommandOverride>,
+    proxy: Option<crate::acp::acp_client::ProxySpec>,
+) -> Result<LaunchDefinition, SupervisorError> {
     let SpawnSpec {
         mut spec,
         from_registry: spec_from_registry,
         proxy: registry_proxy,
-    } = resolve_agent_spec(&registry, agent, &resolved_cfg.session, &policy)?;
+    } = resolve_agent_spec(registry, agent, &resolved_cfg.session, policy)?;
     prepare_agent_command(agent, spec_from_registry, command_override, &mut spec)?;
     // Resolved here, before the worker is installed, so no await sits between the install
     // and `set_mode`, and pinned on the worker for its prompts.
     let resolved =
-        crate::acp::agent_profiles::resolve_session(&registry, &resolved_cfg.session, agent);
+        crate::acp::agent_profiles::resolve_session(registry, &resolved_cfg.session, agent);
     let wrapper_substitution = wrapper_substitution_for(
-        &registry,
+        registry,
         tool,
         agent,
         spec_from_registry,
@@ -1749,15 +1770,56 @@ async fn launch_definition(
         .launched_row(agent, &resolved_cfg.session)
         .filter(|row| row.source != AcpAgentSource::Builtin)
         .map(|row| Box::new(row.clone()));
-    let definition = LaunchDefinition {
+    Ok(LaunchDefinition {
         spec,
         proxy: proxy.or(registry_proxy),
         command_override: command_override.cloned().filter(|_| spec_from_registry),
         resolved,
         wrapper_substitution,
         admitted,
-    };
-    Ok((resolved_cfg, definition))
+    })
+}
+
+/// The agent a launch of the host `row` runs now and the native store it reads, for a row no
+/// conversation pins to one. Starts nothing, so a `before_session` hook, which can route the
+/// store, makes it an error.
+pub fn unpinned_host_store(row: &crate::session::Instance) -> anyhow::Result<(String, PathBuf)> {
+    let cfg = resolve_config_with_repo_or_warn(&row.source_profile, row.repo_config_path());
+    anyhow::ensure!(
+        cfg.host_hooks.before_session.is_empty(),
+        "a before_session hook can choose the store"
+    );
+    let registry = crate::acp::AgentRegistry::with_defaults();
+    let agent = crate::acp::pick_acp_agent_name(
+        &registry,
+        &cfg.session,
+        &cfg.acp,
+        &row.tool,
+        row.agent_name.as_deref(),
+    );
+    let definition = definition_in(
+        &registry,
+        &AgentPolicy::load(),
+        &cfg,
+        &agent,
+        &row.tool,
+        super::command_override_for_spawn(&row.tool, &row.command).as_ref(),
+        None,
+    )?;
+    let mut host_environment =
+        crate::session::environment::resolve_host_environment_pairs(&cfg.environment);
+    let (target, native) = launch_keys(&agent, &definition.wrapper_substitution);
+    apply_declared_config_dir(&mut host_environment, &cfg, &row.tool, target, native);
+    let store = crate::acp::acp_client::host_store(&SpawnConfig {
+        agent_key: agent.clone(),
+        spec: definition.spec,
+        cwd: PathBuf::from(&row.project_path),
+        host_environment,
+        source_profile: Some(row.source_profile.clone()),
+        ..Default::default()
+    })
+    .context("the agent's store does not resolve")?;
+    Ok((agent, store))
 }
 
 /// Move a launch whose plugin row changed to the current one, prepared in full like a first

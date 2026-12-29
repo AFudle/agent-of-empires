@@ -813,8 +813,7 @@ pub fn observe_host_store(row: &mut crate::session::Instance, sid: &str, store: 
 }
 
 /// As [`install_zeta_acp_plugin`], for the plugin `aoe.<tool>`; a bundled `tool` is taken over.
-#[cfg(test)]
-pub(crate) fn install_acp_plugin(tool: &str, extra: &str) {
+pub fn install_acp_plugin(tool: &str, extra: &str) {
     let id = format!("aoe.{tool}");
     let dir = crate::plugin::plugins_dir().unwrap().join(&id);
     std::fs::create_dir_all(dir.join("bin")).unwrap();

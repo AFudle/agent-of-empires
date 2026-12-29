@@ -1427,26 +1427,19 @@ impl Instance {
         )
     }
 
-    /// Whether the store this host row's structured agent reads holds a transcript of `sid`, in
-    /// any working directory: a trashed worktree no longer has the one the agent ran in. Links are
-    /// followed, as the agent does. `false` when that can't be told, as for an agent that declares
-    /// no transcript.
+    /// Whether the store this unbound host row's structured worker reads holds a transcript of
+    /// `sid`, in any working directory: a trashed worktree no longer has the one the agent ran in.
+    /// Links are followed, as the agent does. `false` when that can't be told.
     pub fn agent_holds_transcript(&self, sid: &str) -> bool {
         use crate::session::capture::store;
         use std::io::ErrorKind;
         if self.is_sandboxed() {
             return false;
         }
-        let agent = self.effective_acp_agent();
-        let Some(layout) = store::transcript_layout(&agent) else {
-            return false;
-        };
         let lookup = || -> Result<bool> {
-            let root = store::host_store(
-                &agent,
-                self.declared_agent_config_dir_for(&self.tool).as_deref(),
-                &self.resolved_host_environment(),
-            )?;
+            let (agent, root) = crate::acp::supervisor::unpinned_host_store(self)?;
+            let layout = store::transcript_layout(&agent)
+                .with_context(|| format!("{agent} declares no transcript"))?;
             let name = store::transcript_name(layout, sid)?;
             let dirs = match std::fs::read_dir(root.join(layout.directory)) {
                 Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),

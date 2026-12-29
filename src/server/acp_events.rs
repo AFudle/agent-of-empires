@@ -1754,7 +1754,9 @@ fn owed_since_older_build(
 /// Whether an older build logged the only conversation `row` ever had, through seq `last`, but did
 /// not save it. A tool swap, an agent switch, a terminal and the sandbox migration can empty a row
 /// without logging it, so a row with a trace of one does not count. A swap of an empty row leaves
-/// no trace and the log names no tool, so the row's own agent must hold the transcript.
+/// no trace and the log names no tool, so the store the row's own worker reads must hold the
+/// transcript. A store that can't be told leaves the row empty for good: its next launch starts a
+/// new conversation.
 fn lost_first_assignment(
     store: &crate::acp::event_store::EventStore,
     row: &Instance,
@@ -6216,8 +6218,9 @@ mod tests {
     }
 
     /// A row an older build saved without a sequence keeps what it holds whatever that build
-    /// logged, except that an empty one takes the only id ever logged for it when its agent holds
-    /// that transcript. A change logged later still lands when the channel drops it.
+    /// logged, except that an empty one takes the only id ever logged for it when the store its
+    /// worker reads holds that transcript; the Daemon's own store proves nothing. A change logged
+    /// later still lands when the channel drops it.
     #[tokio::test]
     #[serial_test::serial]
     async fn a_row_from_an_older_build_keeps_its_id_and_lands_later_changes() {
@@ -6233,9 +6236,32 @@ mod tests {
             (None, true, "agent switch", None),
             (None, true, "unproven", None),
             (None, true, "linked store", new),
+            (None, true, "profile HOME, in the worker's store", new),
+            (None, true, "profile HOME, in the Daemon's store", None),
+            (None, true, "adapter store, in the worker's store", new),
+            (None, true, "adapter store, in the Daemon's store", None),
+            (None, true, "before_session hook", None),
         ] {
             let case = format!("{held:?} {only_new} {emptied_by}");
+            let _reload = crate::plugin::ReloadRegistryOnDrop;
             let home = crate::session::test_support::isolate_app_dir();
+            let worker_home = home.path().join("worker");
+            let worker_store = worker_home.join(".claude");
+            crate::session::config::update_config(|config| {
+                if emptied_by.starts_with("profile HOME") {
+                    config.environment = vec![format!("HOME={}", worker_home.display())];
+                } else if emptied_by == "before_session hook" {
+                    config.host_hooks.before_session = vec!["true".into()];
+                }
+            })
+            .unwrap();
+            if emptied_by.starts_with("adapter store") {
+                let env = format!(
+                    "[agent_integrations.acp.env]\ndefaults = {{ CLAUDE_CONFIG_DIR = \"{}\" }}\n",
+                    worker_store.display()
+                );
+                crate::session::test_support::install_acp_plugin("claude", &env);
+            }
             if emptied_by == "linked store" {
                 let (store, projects) = (home.path().join("store"), home.path().join("projects"));
                 std::fs::create_dir(&store).unwrap();
@@ -6249,7 +6275,12 @@ mod tests {
                 row.swap_tool("codex");
             }
             if emptied_by != "unproven" {
-                let moved_from = dirs::home_dir().unwrap().join(".claude/projects/-moved");
+                let store = if emptied_by.ends_with("in the worker's store") {
+                    worker_store
+                } else {
+                    home.path().join(".claude")
+                };
+                let moved_from = store.join("projects/-moved");
                 std::fs::create_dir_all(&moved_from).unwrap();
                 std::fs::write(moved_from.join("new.jsonl"), "{}\n").unwrap();
             }
