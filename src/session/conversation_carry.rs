@@ -1247,6 +1247,7 @@ fn fork_store(instance: &Instance) -> Option<(&'static AgentDef<'static>, PathBu
 pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
     const NOT_MOVED: &str = "This fork wasn't created, because the source session's sandbox hasn't moved to its own folder yet. Stop the other sandboxed sessions of this agent, run `aoe migrate`, then fork again.";
     const UNCHECKED: &str = "This fork wasn't created, because AoE couldn't check the source session's sandbox. The Daemon's log says why.";
+    const STORE_UNCHECKED: &str = "This fork wasn't created, because AoE couldn't check whether the source session's conversation is saved only inside its sandbox container. Check that Apple Container is installed and running, then fork again. If you don't need what is only in that container, open the source session's menu in the web dashboard, choose More > Recreate container, then fork again.";
     const ONLY_COPY: &str = "This fork wasn't created, because the source session's conversation is saved only inside its sandbox container, where a fork can't read it. Start the source session if it is stopped, follow the steps in its warning about the sandbox container, then fork again.";
     let profile = source.effective_profile();
     let agent_name = source.agent_name.as_deref();
@@ -1278,7 +1279,7 @@ pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
             Ok(Some(_)) => return Err(ONLY_COPY),
             Err(error) => {
                 tracing::warn!(target: "session.store", session = %source.id, error = %format_args!("{error:#}"), "could not check whether the fork source's store is mounted");
-                return Err(UNCHECKED);
+                return Err(STORE_UNCHECKED);
             }
         }
     }

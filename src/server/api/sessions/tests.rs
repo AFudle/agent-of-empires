@@ -5270,13 +5270,22 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
         let fork = crate::session::conversation_carry::fork_source_store(&row);
         let reason = fork.expect_err(&case);
         assert!(reason.contains(fork_reason), "{case}: {reason}");
-        assert!(row.ensure_sandbox_removable().is_err(), "{case}");
-        assert!(
-            crate::session::worktree_edit::ensure_sandbox_container_released(&row).is_err(),
-            "{case}"
-        );
-        let error = row.get_container_for_instance().err().expect(&case);
-        assert!(error.to_string().contains(step), "{case}: {error:#}");
+        for view in [
+            crate::session::View::Structured,
+            crate::session::View::Terminal,
+        ] {
+            row.view = view;
+            assert!(row.ensure_sandbox_removable().is_err(), "{case}, {view:?}");
+            assert!(
+                crate::session::worktree_edit::ensure_sandbox_container_released(&row).is_err(),
+                "{case}, {view:?}"
+            );
+            let error = row.get_container_for_instance().err().expect(&case);
+            assert!(
+                error.to_string().contains(step),
+                "{case}, {view:?}: {error:#}"
+            );
+        }
     };
     for evidence in APPLE_EVIDENCE {
         for (running, state) in [(true, "running"), (false, "stopped")] {
