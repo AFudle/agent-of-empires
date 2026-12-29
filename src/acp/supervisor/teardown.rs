@@ -138,6 +138,15 @@ impl RetirementResources {
         }));
     }
 
+    /// The store this construction's client opened, which outlives its worker handle.
+    pub(super) fn native_store(&self) -> Option<crate::session::ExecutionBinding> {
+        lock_recover(&self.clients)
+            .iter()
+            .flatten()
+            .next()
+            .and_then(|entry| entry.client.native_store.clone())
+    }
+
     pub(super) fn record_worker(&self, handle: WorkerHandle) {
         if is_test_worker(&handle) {
             self.emit_events

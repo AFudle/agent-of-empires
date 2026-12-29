@@ -321,12 +321,6 @@ impl<S: BroadcastSink> Drain<S> {
                                     crate::session::capture::ClaudeStorePin::of(store);
                             }
                         }
-                        if let Some(store) = &handle.client.native_store {
-                            lock_recover(&self.assigned_stores).insert(
-                                self.session_id.clone(),
-                                (acp_session_id.clone(), store.clone()),
-                            );
-                        }
                         if self.clear_pending_context_reset() {
                             self.notify.notify_waiters();
                         }
@@ -414,6 +408,11 @@ impl<S: BroadcastSink> Drain<S> {
                                     .retirement()
                                     .assigned_seq
                                     .store(seq, std::sync::atomic::Ordering::Release);
+                                // Bound to this assignment before anyone can see its frame.
+                                if let Some(store) = lease.retirement().native_store() {
+                                    lock_recover(&self.assigned_stores)
+                                        .insert((self.session_id.clone(), seq), store);
+                                }
                             }
                             writes.enqueue(
                                 self.sink.as_ref(),
@@ -423,7 +422,7 @@ impl<S: BroadcastSink> Drain<S> {
                                 generation,
                                 receipt,
                             )
-                        }))
+                        }));
                     }
                 }
             }
@@ -4518,6 +4517,63 @@ exit 0
         );
     }
 
+    /// Stop removes the handle while the assignment is still queued: it keeps its client's store.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_assignment_published_after_its_handle_is_retired_keeps_the_store() {
+        let _home = isolate_home();
+        let sink = VecSink::new();
+        let sup = Supervisor::new(sink.clone());
+        let id = "retired-store";
+        let store = crate::session::ExecutionBinding {
+            agent: "zeta".into(),
+            stores: vec!["/opened".into()],
+            configuration: Vec::new(),
+            cwd: "/tmp/x".into(),
+            cwd_filesystem: "host".into(),
+            filesystem: "host".into(),
+            exported_default_store: Some(false),
+        };
+        sup.test_insert_worker_with_native_handoff(id, "sid", Some(store.clone()))
+            .await;
+        let (events, inbound) = mpsc::channel(4);
+        events
+            .send(Event::AcpSessionAssigned {
+                acp_session_id: "sid".into(),
+            })
+            .await
+            .unwrap();
+        drop(events);
+        // The drain cannot publish while the workers lock is held.
+        let mut workers = sup.workers.lock().await;
+        let mut handle = workers.remove(id).unwrap();
+        let lease = handle.lease.clone();
+        handle.drain_task = sup.start_drain_task(id.into(), lease.clone(), inbound, None);
+        lock_recover(&sup.lifecycle).begin_stop(id, "user_stopped", false);
+        super::super::teardown::retain_worker(&lease, handle, None);
+        drop(workers);
+
+        let seq = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let assigned = sink
+                    .frames
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find_map(|(_, seq, event)| {
+                        matches!(event, Event::AcpSessionAssigned { .. }).then_some(*seq)
+                    });
+                match assigned {
+                    Some(seq) => break seq,
+                    None => tokio::task::yield_now().await,
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(sup.assigned_store(id, seq), Some(store));
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     async fn respawn_keeps_the_store_a_new_conversation_opened_before_native_mcp_discovery() {
@@ -4636,8 +4692,7 @@ exit 0
 
         sup.shutdown_idle("s-store", None).await.expect("shutdown");
         assert_eq!(
-            sup.assigned_store("s-store", "acp-sid")
-                .map(|store| store.stores),
+            sup.assigned_store("s-store", 1).map(|store| store.stores),
             Some(vec![selected.clone()])
         );
         held_senders.lock().unwrap().clear();

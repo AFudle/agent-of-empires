@@ -1091,7 +1091,7 @@ async fn persist_assigned_observation(
     }
     let published = state
         .acp_supervisor
-        .assigned_store(&frame.session_id, &assigned_id);
+        .assigned_store(&frame.session_id, frame.seq);
     let observed = match published {
         Some(store) => Some(store),
         None => {
@@ -3960,7 +3960,7 @@ mod tests {
         crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
         state.acp_supervisor.set_assigned_store(
             &row.id,
-            "sid",
+            1,
             crate::session::ExecutionBinding {
                 agent: "zeta".into(),
                 stores: vec!["/opened".into()],
