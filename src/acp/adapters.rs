@@ -907,7 +907,7 @@ pub fn prebuilt_dir() -> Option<PathBuf> {
 /// The prebuilt adapter `binary` in `dir`, when it is an executable file.
 pub fn prebuilt_bin(dir: &Path, binary: &str) -> Option<PathBuf> {
     let path = dir.join(binary);
-    crate::acp::command_lookup::find_in_path(&path.to_string_lossy()).map(|_| path)
+    which::which(&path).is_ok().then_some(path)
 }
 
 /// Why `binary` in the prebuilt `dir` can't be run.
@@ -2034,5 +2034,18 @@ mod tests {
             "PATH".into(),
             "/usr/bin".into()
         )]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prebuilt_bin_accepts_a_non_utf8_dir() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"adapters-\xff"));
+        std::fs::create_dir(&dir).unwrap();
+        crate::session::test_support::write_stub_adapter(&dir, "stub");
+        assert_eq!(super::prebuilt_bin(&dir, "stub"), Some(dir.join("stub")));
     }
 }
