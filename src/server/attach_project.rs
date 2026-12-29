@@ -844,7 +844,11 @@ mod tests {
             parent.id = "parent-row".into();
             parent.source_profile = "default".into();
             let store = dirs::home_dir().unwrap().join(".claude");
-            support::observe_host_store(&mut parent, "parent-conversation", store);
+            crate::session::test_support::observe_host_store(
+                &mut parent,
+                "parent-conversation",
+                store,
+            );
             support::seed_instances_on_disk_for_test("default", vec![inst.clone(), parent.clone()]);
             let (launcher, seen) = support::capturing_launcher(|config| {
                 let children = config.fork_children.iter().map(|c| c.session_id.clone());

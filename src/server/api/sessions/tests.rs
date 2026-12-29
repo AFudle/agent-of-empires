@@ -5195,7 +5195,7 @@ async fn a_structured_fork_create_hands_the_parents_subagents_to_the_launch() {
             std::fs::write(transcript(id, acp), format!("{id}\n")).unwrap();
         } else {
             let store = dirs::home_dir().unwrap().join(".claude");
-            support::observe_host_store(&mut row, acp, store);
+            crate::session::test_support::observe_host_store(&mut row, acp, store);
         }
         row
     });
@@ -5276,7 +5276,7 @@ async fn a_host_fork_copies_children_only_from_the_store_its_agent_reads() {
     let rows = ["main", "work", "unproven"].map(|id| {
         let mut row = fork_source(id, acp, false);
         if id != "unproven" {
-            support::observe_host_store(&mut row, acp, store_of(id));
+            crate::session::test_support::observe_host_store(&mut row, acp, store_of(id));
         }
         row
     });

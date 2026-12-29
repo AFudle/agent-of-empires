@@ -409,30 +409,6 @@ impl<S: BroadcastSink> Supervisor<S> {
             self.publish_next(session_id, notice);
         }
 
-        // The agent forks a host parent's live transcript, so each launch reads its children
-        // again. `spawn_config` captured a sandboxed fork's with its copy of the transcript.
-        let host = !req.sandbox_info.as_ref().is_some_and(|info| info.enabled);
-        if let (true, Some(from), Some(parent)) =
-            (host, &config.fork_from, &req.fork_parent_session_id)
-        {
-            let capture = self
-                .fork_capture(&req, parent.clone(), from.clone(), Some(&config))
-                .await;
-            let roster = tokio::task::spawn_blocking(capture)
-                .await
-                .unwrap_or_else(|error| Err(error.into()));
-            match roster {
-                Ok(children) => config.fork_children = children,
-                Err(error) => {
-                    let error = AcpError::Spawn(format!("{error:#}"));
-                    publish_rejection(&error, |event| {
-                        self.publish_next(session_id, &event);
-                    });
-                    self.reap_failed_launch(&lease).await;
-                    return Err(SupervisorError::Acp(error));
-                }
-            }
-        }
         config.logged_subagents = self
             .sink
             .logged_subagent_parents(session_id)
@@ -440,15 +416,16 @@ impl<S: BroadcastSink> Supervisor<S> {
             .collect();
         // The client observes the Lease cancellation during its handshake.
         // Retain its result so retirement can still delete adapter-side state.
-        let mut launched =
-            (self.launcher)(config.clone(), AcpSessionId(session_id.to_string())).await;
+        let fork_roster = ForkRosterSlot::default();
+        let launcher = self.fork_launcher(&req, &fork_roster);
+        let mut launched = launcher(config.clone(), AcpSessionId(session_id.to_string())).await;
         let mut restarted = false;
         if definition_changed(&launched) {
             restarted = true;
             let relaunched = match readmission.redefine(&mut config).await {
                 Ok(()) => {
                     set_up_and_launch(
-                        &self.launcher,
+                        &launcher,
                         installer,
                         &mut config,
                         session_id,
@@ -473,7 +450,7 @@ impl<S: BroadcastSink> Supervisor<S> {
         let fallback = fall_back_after_failure(
             &self.lifecycle,
             &*self.process_control,
-            &self.launcher,
+            &launcher,
             installer,
             &mut config,
             &mut launched,
@@ -500,7 +477,7 @@ impl<S: BroadcastSink> Supervisor<S> {
                 Ok(()) => {
                     config.execution = Some(core_execution_of(&resolved));
                     set_up_and_launch(
-                        &self.launcher,
+                        &launcher,
                         installer,
                         &mut config,
                         session_id,
@@ -516,7 +493,7 @@ impl<S: BroadcastSink> Supervisor<S> {
                 booted = match readmission.redefine(&mut config).await {
                     Ok(()) => {
                         set_up_and_launch(
-                            &self.launcher,
+                            &launcher,
                             installer,
                             &mut config,
                             session_id,
@@ -568,6 +545,11 @@ impl<S: BroadcastSink> Supervisor<S> {
                 return Err(SupervisorError::Acp(err));
             }
         };
+
+        // A reattach to this runner publishes the roster its own start read.
+        if let Some(children) = lock_recover(&fork_roster).take() {
+            config.fork_children = children;
+        }
 
         let inbound = client
             .take_inbound()
@@ -709,61 +691,49 @@ impl<S: BroadcastSink> Supervisor<S> {
         Some(lock.lock_owned().await)
     }
 
-    /// The blocking read of the `parent` row's children for a fork of `from`, which stores them
-    /// on the fork's row, so a retry or an adopted runner can use the same ones. A fork on the
-    /// host passes its `host` launch, whose agent resolves the transcript itself: it gets no
-    /// children unless that launch reads the store the parent row proves holds `from`.
-    async fn fork_capture(
-        &self,
-        req: &SpawnRequest,
-        parent: String,
-        from: String,
-        host: Option<&SpawnConfig>,
-    ) -> impl FnOnce() -> anyhow::Result<Vec<crate::acp::state::SubagentRecord>> + Send + 'static
-    {
-        let (sink, id) = (Arc::clone(&self.sink), req.session_id.clone());
-        let admission = req.launch_admission.clone();
-        let host = host.cloned();
-        let namespace = match admission.as_ref().and_then(|a| a.namespace.clone()) {
-            Some(namespace) => Some(namespace.read_owned().await),
-            None => None,
+    /// The launcher for `req`. The agent of a host fork finds the parent's live transcript
+    /// itself, in the store its launch names, and a retry can name another one. So each start
+    /// reads the children for the exact config it runs, and leaves them in `roster`.
+    /// `spawn_config` reads a sandboxed fork's with its copy of the transcript.
+    fn fork_launcher(&self, req: &SpawnRequest, roster: &ForkRosterSlot) -> super::Launcher {
+        let start = Arc::clone(&self.launcher);
+        let host = !req.sandbox_info.as_ref().is_some_and(|info| info.enabled);
+        let (true, Some(from), Some(parent)) = (
+            host,
+            req.fork_from.clone(),
+            req.fork_parent_session_id.clone(),
+        ) else {
+            return start;
         };
-        move || {
-            let _namespace = namespace;
-            let same_store = match (&host, &admission) {
-                (None, _) => true,
-                (Some(_), None) => false,
-                (Some(launch), Some(admission)) => {
-                    let rows = admission
-                        .store
-                        .load()
-                        .context("read the fork's parent row")?;
-                    let proven = rows
-                        .iter()
-                        .find(|row| row.id == parent)
-                        .and_then(|row| row.proven_host_store(&from));
-                    proven.is_some() && proven == crate::acp::acp_client::host_store(launch)
-                }
-            };
-            let children = if same_store {
-                sink.latest_subagents(&parent, &from)
-                    .context("read the fork parent's subagents")?
-            } else {
-                warn!(
-                    target: "acp.supervisor",
-                    session = %id,
-                    %parent,
-                    "the fork's agent is not proven to read the parent's conversation store; copying no subagent children"
-                );
-                Vec::new()
-            };
-            if let Some(admission) = admission {
-                let (store, generation) = (&*admission.store, admission.generation);
-                record_fork_children(store, generation, &id, &from, &children)
-                    .context("record the fork's subagent roster")?;
-            }
-            Ok(children)
-        }
+        let (sink, admission) = (Arc::clone(&self.sink), req.launch_admission.clone());
+        let roster = Arc::clone(roster);
+        Arc::new(move |mut config: SpawnConfig, id: AcpSessionId| {
+            let (start, roster) = (Arc::clone(&start), Arc::clone(&roster));
+            let capture = fork_capture(
+                Arc::clone(&sink),
+                admission.clone(),
+                id.0.clone(),
+                parent.clone(),
+                from.clone(),
+                Some(Box::new(config.clone())),
+            );
+            Box::pin(async move {
+                let children = tokio::task::spawn_blocking(capture.await)
+                    .await
+                    .unwrap_or_else(|error| Err(error.into()))
+                    .map_err(|error| {
+                        warn!(
+                            target: "acp.supervisor",
+                            session = %id.0,
+                            "could not capture the fork's subagents: {error:#}"
+                        );
+                        AcpError::ForkChildren
+                    })?;
+                *lock_recover(&roster) = Some(children.clone());
+                config.fork_children = children;
+                start(config, id).await
+            })
+        })
     }
 
     async fn spawn_config(
@@ -926,7 +896,17 @@ impl<S: BroadcastSink> Supervisor<S> {
                     (context.fork_copy, context.fork_from.clone())
                 {
                     let capture = match child.fork_parent_session_id.clone() {
-                        Some(row) => Some(self.fork_capture(req, row, parent.clone(), None).await),
+                        Some(row) => Some(
+                            fork_capture(
+                                Arc::clone(&self.sink),
+                                req.launch_admission.clone(),
+                                req.session_id.clone(),
+                                row,
+                                parent.clone(),
+                                None,
+                            )
+                            .await,
+                        ),
                         None => None,
                     };
                     fork_children = tokio::task::spawn_blocking(move || {
@@ -1536,6 +1516,63 @@ impl<S: BroadcastSink> Supervisor<S> {
             "reattached to existing structured view worker"
         );
         Ok(())
+    }
+}
+
+/// The roster the last start of a host fork read.
+type ForkRosterSlot = Arc<std::sync::Mutex<Option<Vec<crate::acp::state::SubagentRecord>>>>;
+
+/// The blocking read of the `parent` row's children for a fork of `from`, which stores them
+/// on the fork's row, so a retry or an adopted runner can use the same ones. A fork on the
+/// host passes its `host` launch, whose agent resolves the transcript itself: it gets no
+/// children unless that launch reads the store the parent row proves holds `from`.
+async fn fork_capture<S: BroadcastSink>(
+    sink: Arc<S>,
+    admission: Option<super::LaunchAdmission>,
+    id: String,
+    parent: String,
+    from: String,
+    host: Option<Box<SpawnConfig>>,
+) -> impl FnOnce() -> anyhow::Result<Vec<crate::acp::state::SubagentRecord>> + Send + 'static {
+    let namespace = match admission.as_ref().and_then(|a| a.namespace.clone()) {
+        Some(namespace) => Some(namespace.read_owned().await),
+        None => None,
+    };
+    move || {
+        let _namespace = namespace;
+        let same_store = match (&host, &admission) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(launch), Some(admission)) => {
+                let rows = admission
+                    .store
+                    .load()
+                    .context("read the fork's parent row")?;
+                let proven = rows
+                    .iter()
+                    .find(|row| row.id == parent)
+                    .and_then(|row| row.proven_host_store(&from));
+                proven.is_some() && proven == crate::acp::acp_client::host_store(launch)
+            }
+        };
+        let children = if same_store {
+            sink.latest_subagents(&parent, &from)
+                .context("read the fork parent's subagents")?
+        } else {
+            warn!(
+                target: "acp.supervisor",
+                session = %id,
+                %parent,
+                "the fork's agent is not proven to read the parent's conversation store; copying no subagent children"
+            );
+            Vec::new()
+        };
+        if let Some(admission) = admission {
+            let (store, generation) = (&*admission.store, admission.generation);
+            record_fork_children(store, generation, &id, &from, &children)
+                .context("record the fork's subagent roster")?;
+        }
+        Ok(children)
     }
 }
 
@@ -7156,6 +7193,133 @@ time.sleep(60)
             assert_eq!(result.is_ok(), starts, "{result:?}");
             assert_eq!(*launches.lock().unwrap(), expected);
             let _ = sup.shutdown("s-definition").await;
+        }
+    }
+
+    /// Each start of one host fork launch reads the parent's children for the store that start
+    /// names: after a plugin update of its env alone, and after a neutral boot, which drops the
+    /// plugin's env. The row keeps the last roster, and one it refuses fails the launch.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn each_start_of_a_host_fork_copies_children_only_from_its_own_store() {
+        use crate::session::test_support::install_acp_plugin;
+        let version = |store: &std::path::Path| {
+            let store = store.display();
+            format!(
+                "[agent_integrations.acp.env]\ndefaults = {{ CLAUDE_CONFIG_DIR = \"{store}\" }}\n"
+            )
+        };
+        let (c1, none) = (&["c1"][..], &[][..]);
+        // (the parent's store, the plugin's first one, what the first start meets, rosters)
+        for (parent, first, meets, expected) in [
+            ("main", "main", "update", vec![c1, none]),
+            ("work", "main", "update", vec![none, c1]),
+            ("main", "main", "bad hello", vec![c1, none]),
+            ("main", "main", "refused row", vec![c1]),
+        ] {
+            let case = format!("{parent} {meets}");
+            let _reload = crate::plugin::ReloadRegistryOnDrop;
+            let (_home, temp) = isolate_home();
+            let store_of = |name: &str| temp.path().join(name);
+            install_acp_plugin("claude", &version(&store_of(first)));
+            let mut fork = crate::session::Instance::new("fork", "/tmp");
+            fork.view = crate::session::View::Structured;
+            fork.fork_pending = Some("forked".into());
+            fork.fork_parent_session_id = Some("parent".into());
+            let id = fork.id.clone();
+            let mut row = crate::session::Instance::new("parent", "/tmp");
+            row.id = "parent".into();
+            crate::session::test_support::observe_host_store(&mut row, "forked", store_of(parent));
+            let storage = crate::session::Storage::new_unwatched("default").unwrap();
+            let seeded = storage.update(|rows, _| {
+                rows.extend([fork, row]);
+                Ok(())
+            });
+            seeded.unwrap();
+
+            let launches: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Default::default();
+            let (seen, control) = (launches.clone(), Arc::new(FakeProcessControl::default()));
+            let (failed, updated) = (control.clone(), version(&store_of("work")));
+            let launcher: super::super::Launcher =
+                Arc::new(move |mut config: SpawnConfig, id: AcpSessionId| {
+                    let children = config.fork_children.iter().map(|c| c.session_id.clone());
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(children.collect());
+                    let first = seen.len() == 1;
+                    if first && meets != "bad hello" {
+                        install_acp_plugin("claude", &updated);
+                    }
+                    if first && meets == "refused row" {
+                        let moved = storage.update(|rows, _| {
+                            rows[0].lifecycle_generation += 1;
+                            Ok(())
+                        });
+                        moved.unwrap();
+                    }
+                    let launched = if first && meets == "bad hello" {
+                        let lease = config.launch_lease.as_ref().unwrap();
+                        lease.record_scope(worker_registry::ScopeOwnership::Unscoped);
+                        assert!(
+                            lease.record_runner(attested_test_identity(4401, config.generation))
+                        );
+                        save_attested_test_record(&id.0, 4401, config.generation);
+                        failed.alive(4401);
+                        Err(bad_hello())
+                    } else {
+                        crate::acp::acp_client::check_admitted_plugin_adapter(&mut config).map(
+                            |()| {
+                                save_record(&id.0, 4345, config.generation);
+                                AcpClient::fake_for_test(id).0.with_runner_pid(4345)
+                            },
+                        )
+                    };
+                    Box::pin(async move { launched })
+                });
+            control.alive(4345);
+            let (sink, store, _rx, _store_tmp) = channel_sink();
+            let child = serde_json::from_value(serde_json::json!({ "SubagentUpdated": {
+                "subagent": { "session_id": "c1", "parent_session_id": "forked" },
+                "at": crate::time::Timestamp::now(),
+            }}));
+            store.record("parent", 1, &child.unwrap()).unwrap();
+            let sup = Supervisor::new(sink)
+                .with_process_control(control)
+                .with_launcher(launcher)
+                .without_adapter_installs();
+            let mut request = spawn_request(&id);
+            (request.agent, request.tool) = ("claude".into(), "claude".into());
+            request.source_profile = Some("default".into());
+            request.fork_from = Some("forked".into());
+            request.fork_parent_session_id = Some("parent".into());
+            let explicit = crate::process::worker_registry::ResumeAuthority::Explicit;
+            let result = sup.spawn(request, explicit).await;
+
+            assert_eq!(*launches.lock().unwrap(), expected, "{case}");
+            let ids = |children: &[crate::acp::state::SubagentRecord]| {
+                let ids = children.iter().map(|c| c.session_id.clone());
+                ids.collect::<Vec<_>>()
+            };
+            let rows = crate::session::Storage::new_unwatched("default")
+                .unwrap()
+                .load();
+            let row = rows.unwrap().remove(0);
+            assert_eq!(row.fork_pending.as_deref(), Some("forked"), "{case}");
+            let last = *expected.last().unwrap();
+            assert_eq!(ids(&row.fork_children.unwrap()), last, "{case}");
+            if meets == "refused row" {
+                let refused = matches!(result, Err(SupervisorError::Acp(AcpError::ForkChildren)));
+                assert!(refused, "{case}: {result:?}");
+                continue;
+            }
+            result.expect(&case);
+            // What a reattach to this runner publishes.
+            let workers = sup.workers.lock().await;
+            let WorkerKind::Runner { spawn_config } = &workers[&id].kind else {
+                panic!("{case}: runner worker");
+            };
+            assert_eq!(ids(&spawn_config.fork_children), last, "{case}");
+            drop(workers);
+            let _ = sup.shutdown(&id).await;
         }
     }
 
