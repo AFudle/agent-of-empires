@@ -26,6 +26,7 @@ use anyhow::{Context, Result};
 use aoe_plugin_api::agent_integration::{AgentStoreDeclaration, TranscriptLayout};
 use nix::errno::Errno;
 
+use crate::acp::AgentRegistry;
 use crate::agents::{native_definition, AgentDef};
 use crate::session::anchored_fs::missing_or_hostile;
 use crate::session::capture::is_valid_session_id;
@@ -34,6 +35,12 @@ use crate::session::capture::store::{
 };
 use crate::session::config::container_config;
 use crate::session::config::profile_config::resolve_config_or_warn;
+use crate::session::config::repo_config::resolve_config_with_repo_or_warn;
+use crate::session::config::SessionConfig;
+use crate::session::fork::{
+    row_structured_fork_capable, sandbox_fork_refusal_for, structured_fork_native_agent,
+    STRUCTURED_FORK_NEEDS_FORKING_AGENT,
+};
 use crate::session::{
     AnchoredDir, ConversationBinding, ConversationProvenance, ExecutionBinding, Instance,
 };
@@ -1331,16 +1338,22 @@ enum ForkCopyRefusal {
 
 /// The native agent whose store a structured fork of the sandboxed `instance` reads or writes,
 /// and that store.
-fn fork_store(instance: &Instance) -> Option<(&'static AgentDef<'static>, PathBuf)> {
-    let profile = instance.effective_profile();
-    let agent = crate::session::fork::structured_fork_native_agent(
-        &crate::acp::AgentRegistry::with_defaults(),
+fn fork_store(
+    instance: &Instance,
+    registry: &AgentRegistry,
+    session: &SessionConfig,
+) -> Option<(&'static AgentDef<'static>, PathBuf)> {
+    let agent = structured_fork_native_agent(
+        registry,
         &instance.tool,
         instance.agent_name.as_deref(),
-        &resolve_config_or_warn(&profile).session,
+        session,
     )?;
     let home = dirs::home_dir()?;
-    let store = config_root(instance, &profile, &instance.tool, agent, &home)?;
+    let declared = session.agent_config_dir_for(&instance.tool, &home);
+    let store =
+        container_config::sandbox_store_dir(agent.name, &home, declared.as_deref(), &instance.id)
+            .ok()??;
     Some((agent, store))
 }
 
@@ -1349,15 +1362,15 @@ fn fork_store(instance: &Instance) -> Option<(&'static AgentDef<'static>, PathBu
 pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
     const NOT_MOVED: &str = "This fork wasn't created, because the source session's sandbox hasn't moved to its own folder yet. Stop the other sandboxed sessions of this agent, stop the Daemon (`aoe serve --stop`, or systemd or launchd if they run it), run `aoe migrate`, start the Daemon again, then fork again.";
     const UNCHECKED: &str = "This fork wasn't created, because AoE couldn't check the source session's sandbox. The Daemon's log says why.";
-    let profile = source.effective_profile();
+    let session =
+        resolve_config_with_repo_or_warn(&source.effective_profile(), source.repo_config_path())
+            .session;
+    let registry = AgentRegistry::with_defaults();
     let agent_name = source.agent_name.as_deref();
-    let path = source.repo_config_path();
-    if !crate::session::fork::structured_fork_capable_in(&profile, path, &source.tool, agent_name) {
-        return Err(crate::session::fork::STRUCTURED_FORK_NEEDS_FORKING_AGENT);
+    if !row_structured_fork_capable(&registry, &source.tool, agent_name, &session) {
+        return Err(STRUCTURED_FORK_NEEDS_FORKING_AGENT);
     }
-    if let Some(reason) =
-        crate::session::fork::sandbox_fork_refusal_in(&profile, path, &source.tool, agent_name)
-    {
+    if let Some(reason) = sandbox_fork_refusal_for(&registry, &source.tool, agent_name, &session) {
         return Err(reason);
     }
     let ready = crate::migrations::v033_isolate_sandbox_content::instance_ready(source)
@@ -1368,7 +1381,7 @@ pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
     if !ready {
         return Err(NOT_MOVED);
     }
-    let (agent, store) = fork_store(source).ok_or(UNCHECKED)?;
+    let (agent, store) = fork_store(source, &registry, &session).ok_or(UNCHECKED)?;
     if crate::migrations::v033_isolate_sandbox_content::structured_reset_pending(source, agent.name)
     {
         return Err("This fork wasn't created, because the source session's conversation is waiting to be reset. Start the source session once, then fork it again.");
@@ -1378,12 +1391,13 @@ pub fn fork_source_store(source: &Instance) -> Result<PathBuf, &'static str> {
 
 /// Put the newest file the agent keeps for `session_id` in `source_store` at the same path in
 /// the sandboxed fork `child`'s store, up to its last complete line.
-pub fn copy_fork_conversation(
+pub(crate) fn copy_fork_conversation(
     source_store: &Path,
     child: &Instance,
     session_id: &str,
+    session: &SessionConfig,
 ) -> Result<()> {
-    try_copy_fork_conversation(source_store, child, session_id).map_err(|error| {
+    try_copy_fork_conversation(source_store, child, session_id, session).map_err(|error| {
         if error.downcast_ref::<ForkCopyRefusal>().is_some() {
             error
         } else {
@@ -1396,10 +1410,12 @@ fn try_copy_fork_conversation(
     source_store: &Path,
     child: &Instance,
     session_id: &str,
+    session: &SessionConfig,
 ) -> Result<()> {
     // The id names a file, and an ACP id can be any string.
     anyhow::ensure!(is_valid_session_id(session_id), ForkCopyRefusal::UnsafeId);
-    let (agent, child_store) = fork_store(child).context("the fork has no sandbox store")?;
+    let (agent, child_store) = fork_store(child, &AgentRegistry::with_defaults(), session)
+        .context("the fork has no sandbox store")?;
     let layout = agent
         .native_store
         .and_then(AgentStoreDeclaration::transcript_layout)
@@ -2146,7 +2162,7 @@ esac
         }
         let restore = locked.map(|relative| lock(bin, source.join(relative)));
         let (child, store) = fork_child();
-        let result = copy_fork_conversation(&source, &child, FORK_SID);
+        let result = copy_fork_conversation(&source, &child, FORK_SID, &SessionConfig::default());
         drop(restore);
 
         let mut wrong = Vec::new();
@@ -2182,7 +2198,9 @@ esac
 
     #[test]
     #[serial_test::serial]
-    fn a_fork_under_a_takeovers_own_name_copies_into_its_sandbox() {
+    fn a_sandbox_fork_uses_the_checkout_mapping_over_the_profile() {
+        use crate::migrations::v033_isolate_sandbox_content as isolation;
+        use crate::session::config::{profile_config, repo_config};
         let _reload = crate::plugin::ReloadRegistryOnDrop;
         let _app = crate::session::test_support::isolate_app_dir();
         crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
@@ -2193,13 +2211,37 @@ esac
             .unwrap()
             .replace("display_name", "aliases = [\"claude-alias\"]\ndisplay_name");
         crate::session::test_support::install_agent_plugin("aoe.takeover", &aliased);
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().canonicalize().unwrap();
-        seed_transcript(&source, "real", FORK_SID, "a\n");
-        let (mut child, store) = fork_child();
-        child.agent_name = Some("claude-alias".into());
+        let checkout = tempfile::tempdir().unwrap();
+        let profile = "fork-test";
+        let mapping = |base| format!("[session.agent_detect_as]\nclaude-alias = {base:?}\n");
+        profile_config::save_profile_config(profile, &toml::from_str(&mapping("codex")).unwrap())
+            .unwrap();
+        repo_config::save_repo_config(
+            checkout.path(),
+            &toml::from_str(&mapping("claude")).unwrap(),
+        )
+        .unwrap();
+        let prepare = |mut row: Instance| {
+            row.source_profile = profile.into();
+            row.project_path = checkout.path().to_str().unwrap().into();
+            row.agent_name = Some("claude-alias".into());
+            row
+        };
+        let (source, source_store) = fork_child();
+        let source = prepare(source);
+        let app = crate::session::get_app_dir().unwrap();
+        for root in isolation::instance_roots(&source).unwrap() {
+            std::fs::create_dir_all(&root.path).unwrap();
+            let roles: Vec<_> = root.roles.iter().map(String::as_str).collect();
+            isolation::certify_test_content(&app, &source.id, &root.path, &roles).unwrap();
+        }
+        seed_transcript(&source_store, "real", FORK_SID, "a\n");
+        let (child, store) = fork_child();
+        let child = prepare(child);
+        let config = resolve_config_with_repo_or_warn(profile, child.repo_config_path());
 
-        copy_fork_conversation(&source, &child, FORK_SID).unwrap();
+        let source_store = fork_source_store(&source).unwrap();
+        copy_fork_conversation(&source_store, &child, FORK_SID, &config.session).unwrap();
 
         let copied = store.join(format!("projects/real/{FORK_SID}.jsonl"));
         assert_eq!(std::fs::read_to_string(copied).unwrap(), "a\n");
@@ -2228,7 +2270,8 @@ esac
         std::fs::write(source.join("projects/escape.jsonl"), "secret\n").unwrap();
         let (child, store) = fork_child();
 
-        let error = copy_fork_conversation(&source, &child, "../escape").unwrap_err();
+        let error = copy_fork_conversation(&source, &child, "../escape", &SessionConfig::default())
+            .unwrap_err();
         assert!(format!("{error:#}").contains("file name"), "{error:#}");
         assert!(contents(&store).is_empty());
     }
@@ -2246,7 +2289,8 @@ esac
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink("elsewhere", &link).unwrap();
 
-        let error = copy_fork_conversation(&source, &child, FORK_SID).unwrap_err();
+        let error = copy_fork_conversation(&source, &child, FORK_SID, &SessionConfig::default())
+            .unwrap_err();
         assert!(format!("{error:#}").contains("already has"), "{error:#}");
     }
 

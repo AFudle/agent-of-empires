@@ -2619,15 +2619,13 @@ pub(crate) async fn create_session_with(
             .unwrap_or_default();
     }
 
-    // The source passed under its own profile; the fork launches under this one.
     if sandboxed_source.is_some() {
         let profile = validation_profile.to_string();
-        let path = std::path::PathBuf::from(&body.path);
         let (tool, agent_name) = (body.tool.clone(), body.agent_name.clone());
         let refusal = tokio::task::spawn_blocking(move || {
             crate::session::fork::sandbox_fork_refusal_in(
                 &profile,
-                &path,
+                &config_path,
                 &tool,
                 agent_name.as_deref(),
             )

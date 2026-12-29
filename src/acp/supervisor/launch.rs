@@ -821,11 +821,13 @@ impl<S: BroadcastSink> Supervisor<S> {
                 if let (Some((source_store, child)), Some(parent)) =
                     (context.fork_copy, context.fork_from.clone())
                 {
+                    let session = resolved_cfg.session;
                     tokio::task::spawn_blocking(move || {
                         crate::session::conversation_carry::copy_fork_conversation(
                             &source_store,
                             &child,
                             &parent,
+                            &session,
                         )
                     })
                     .await

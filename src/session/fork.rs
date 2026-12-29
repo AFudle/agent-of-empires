@@ -589,7 +589,7 @@ pub fn structured_fork_source_refusal(
 }
 
 /// [`configured_structured_fork_capable`], except that config cannot replace a built-in row.
-fn row_structured_fork_capable(
+pub(crate) fn row_structured_fork_capable(
     registry: &crate::acp::AgentRegistry,
     tool: &str,
     agent_name: Option<&str>,
