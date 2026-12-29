@@ -980,8 +980,9 @@ a host Session, a plugin that takes over a bundled Agent and can't run it. A
 `409` with `error: "adapter_changed"` means that, for a sandboxed Session, the
 plugin's approval, the Session's connector or the `PATH` or directory it starts
 with changed during the install, or could not be confirmed. A plugin's connector
-is not replaced; a bundled one may be installed where the Session no longer finds
-it. Send the request again. The command by hand installs only the
+is not replaced when the change is seen before the switch. After a change during
+the switch, or for a bundled connector, the install may be where the Session no
+longer finds it. Send the request again. The command by hand installs only the
 files that were approved when AoE made it, and stops when they have changed
 since. It does not check the approval again.
 

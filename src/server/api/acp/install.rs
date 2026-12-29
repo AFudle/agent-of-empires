@@ -489,6 +489,10 @@ async fn install_in_container(
     }
     // npm's output is the first step's.
     if published.status.success() {
+        // Settings aren't under the grant lock, so they can change while the switch runs.
+        if !launch_unchanged(state, session_id, options, resolved).await {
+            return Err(changed());
+        }
         return Ok(staged);
     }
     // Without an exit code the switch may still run.
@@ -1059,9 +1063,12 @@ package_dir = "adapter"
             let fake = tempfile::tempdir().unwrap();
             let dir = fake.path();
             let script = format!(
-                "#!/bin/sh\ncd '{}'\ncase \"$*\" in\n'container inspect'*) echo true;;\n\
-                 'exec -i'*) cat >/dev/null; : > staging; while [ ! -e go ]; do sleep 0.01; done;;\n\
-                 *'npm install -g'*) : > staging; while [ ! -e go ]; do sleep 0.01; done;;\n\
+                "#!/bin/sh\ncd '{}'\n\
+                 step() {{ [ \"$(cat hold)\" = \"$1\" ] || return 0; : > held; while [ ! -e go ]; do sleep 0.01; done; }}\n\
+                 case \"$*\" in\n'container inspect'*) echo true;;\n\
+                 'exec -i'*) cat >/dev/null; step npm;;\n\
+                 *'npm install -g'*) step npm;;\n\
+                 *' timeout 30 '*) echo \"$*\" >> after; step switch;;\n\
                  *) echo \"$*\" >> after;;\nesac\n",
                 dir.display()
             );
@@ -1101,34 +1108,40 @@ package_dir = "adapter"
             let restore_session_path = || set_session_env(None);
             let nothing = || {};
             let conflict = StatusCode::CONFLICT;
-            let changes: [(&str, &dyn Fn(), &dyn Fn(), StatusCode); 7] = [
-                ("plugin", &turn_off, &turn_on, conflict),
-                ("plugin", &take_over, &give_back, conflict),
-                ("plugin", &move_path, &restore_path, conflict),
+            // Session, the step held, a change and its undo, and the answer.
+            type Race<'a> = (&'a str, &'a str, &'a dyn Fn(), &'a dyn Fn(), StatusCode);
+            let changes: [Race; 8] = [
+                ("plugin", "npm", &turn_off, &turn_on, conflict),
+                ("plugin", "npm", &take_over, &give_back, conflict),
+                ("plugin", "npm", &move_path, &restore_path, conflict),
                 (
                     "plugin",
+                    "npm",
                     &move_session_path,
                     &restore_session_path,
                     conflict,
                 ),
                 // A bundled connector has no staged step, but its install is refused alike.
-                ("sandboxed", &move_path, &restore_path, conflict),
+                ("sandboxed", "npm", &move_path, &restore_path, conflict),
+                // Settings can still be written while the switch runs.
+                ("plugin", "switch", &move_path, &restore_path, conflict),
                 // An unchanged Session is not refused.
-                ("plugin", &nothing, &nothing, StatusCode::OK),
-                ("sandboxed", &nothing, &nothing, StatusCode::OK),
+                ("plugin", "switch", &nothing, &nothing, StatusCode::OK),
+                ("sandboxed", "npm", &nothing, &nothing, StatusCode::OK),
             ];
-            for (case, (id, change, undo, expected)) in changes.into_iter().enumerate() {
-                for file in ["staging", "go", "after"] {
+            for (case, (id, hold, change, undo, expected)) in changes.into_iter().enumerate() {
+                for file in ["held", "go", "after"] {
                     let _ = std::fs::remove_file(dir.join(file));
                 }
+                std::fs::write(dir.join("hold"), hold).unwrap();
                 let installing = tokio::spawn(install_agent(State(state.clone()), Path(id.into())));
                 tokio::time::timeout(std::time::Duration::from_secs(30), async {
-                    while !dir.join("staging").exists() {
+                    while !dir.join("held").exists() {
                         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                     }
                 })
                 .await
-                .unwrap_or_else(|_| panic!("no install step for {id}, case {}", case));
+                .unwrap_or_else(|_| panic!("no {hold} step for {id}, case {case}"));
                 change();
                 std::fs::write(dir.join("go"), "").unwrap();
                 let response = installing.await.unwrap().into_response();
@@ -1137,7 +1150,7 @@ package_dir = "adapter"
                 let published = after.contains(" timeout 30 ");
                 assert_eq!(
                     published,
-                    expected == StatusCode::OK && id == "plugin",
+                    id == "plugin" && (hold == "switch" || expected == StatusCode::OK),
                     "case {case}: {after}"
                 );
                 undo();
