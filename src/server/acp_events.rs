@@ -6232,9 +6232,17 @@ mod tests {
             (None, true, "tool swap after a lost save", None),
             (None, true, "agent switch", None),
             (None, true, "unproven", None),
+            (None, true, "linked store", new),
         ] {
             let case = format!("{held:?} {only_new} {emptied_by}");
-            let _home = crate::session::test_support::isolate_app_dir();
+            let home = crate::session::test_support::isolate_app_dir();
+            if emptied_by == "linked store" {
+                let (store, projects) = (home.path().join("store"), home.path().join("projects"));
+                std::fs::create_dir(&store).unwrap();
+                std::fs::create_dir(&projects).unwrap();
+                std::os::unix::fs::symlink(projects, store.join("projects")).unwrap();
+                std::os::unix::fs::symlink(store, home.path().join(".claude")).unwrap();
+            }
             let mut row = Instance::new("legacy", "/tmp");
             if emptied_by.starts_with("tool swap") {
                 row.acp_session_id = (emptied_by == "tool swap").then(|| "new".into());

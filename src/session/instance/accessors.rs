@@ -1428,10 +1428,12 @@ impl Instance {
     }
 
     /// Whether the store this host row's structured agent reads holds a transcript of `sid`, in
-    /// any working directory: a trashed worktree no longer has the one the agent ran in. `false`
-    /// when that can't be told, as for an agent that declares no transcript.
+    /// any working directory: a trashed worktree no longer has the one the agent ran in. Links are
+    /// followed, as the agent does. `false` when that can't be told, as for an agent that declares
+    /// no transcript.
     pub fn agent_holds_transcript(&self, sid: &str) -> bool {
         use crate::session::capture::store;
+        use std::io::ErrorKind;
         if self.is_sandboxed() {
             return false;
         }
@@ -1445,9 +1447,27 @@ impl Instance {
                 self.declared_agent_config_dir_for(&self.tool).as_deref(),
                 &self.resolved_host_environment(),
             )?;
-            let root = crate::session::AnchoredDir::open(&root)?;
-            let (found, _) = store::transcripts_by_id(layout, &root, sid)?;
-            Ok(!store::regular_transcripts(found).0.is_empty())
+            let name = store::transcript_name(layout, sid)?;
+            let dirs = match std::fs::read_dir(root.join(layout.directory)) {
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+                dirs => dirs?,
+            };
+            let mut unknown = None;
+            for dir in dirs {
+                match dir.and_then(|dir| std::fs::metadata(dir.path().join(&name))) {
+                    Ok(found) if found.is_file() => return Ok(true),
+                    Err(error)
+                        if !matches!(
+                            error.kind(),
+                            ErrorKind::NotFound | ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        unknown.get_or_insert(error);
+                    }
+                    _ => {}
+                }
+            }
+            unknown.map_or(Ok(false), |error| Err(error.into()))
         };
         lookup().unwrap_or_else(|error| {
             tracing::warn!(target: "session.store", session = %self.id, error = %format_args!("{error:#}"), "could not look for a logged conversation in the agent's store");
