@@ -1,7 +1,7 @@
 //! The tmux pane behind a plugin page's terminal view: one per page, started on request and
 //! kept until the plugin no longer provides it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -16,7 +16,7 @@ use crate::session::Config;
 pub use crate::tmux::utils::input_pane;
 use crate::tmux::utils::{
     append_session_setup_args, name_digest, probe_pane, running_by_kind, sanitize_session_name,
-    PaneProbe,
+    sessions_by_kind, PaneProbe,
 };
 use crate::tmux::{
     append_session_kind_args, run_tmux_command_with_timeout, SessionKind, PAGE_PREFIX,
@@ -86,6 +86,68 @@ fn session_name(prefix: &str, plugin_id: &str, page_id: &str) -> String {
     )
 }
 
+/// A view as one look at tmux found it. Stopping it goes by `server` and `id`, which never name a
+/// later view of the same page.
+struct View {
+    name: String,
+    /// The tmux server's pid: a new server gives out the same ids again.
+    server: String,
+    id: String,
+    /// `None` when nothing was recorded, `Some(None)` for a dev install.
+    version: Option<Option<String>>,
+}
+
+impl View {
+    fn fields() -> String {
+        format!("#{{pid}}|#{{session_id}}|#{{{VERSION_OPTION}}}")
+    }
+
+    fn parse(name: &str, fields: &str) -> Option<Self> {
+        let mut fields = fields.splitn(3, '|');
+        let server = fields.next()?;
+        let id = fields.next()?;
+        server.parse::<u32>().ok().filter(|pid| *pid > 1)?;
+        let digits = id.strip_prefix('$')?;
+        if digits.is_empty() || !digits.bytes().all(|ch| ch.is_ascii_digit()) {
+            return None;
+        }
+        Some(Self {
+            name: name.to_owned(),
+            server: server.to_owned(),
+            id: id.to_owned(),
+            version: fields.next().and_then(|v| serde_json::from_str(v).ok()),
+        })
+    }
+}
+
+/// The page views tmux has now; `None` without tmux.
+fn views(prefix: &str) -> Result<Option<Vec<View>>> {
+    let sessions = sessions_by_kind(SessionKind::Page, prefix, &View::fields())?;
+    Ok(sessions.map(|sessions| {
+        sessions
+            .iter()
+            .filter_map(|(name, fields)| View::parse(name, fields))
+            .collect()
+    }))
+}
+
+/// The view `name` names, also one that a failed start left without its kind.
+fn view_named(name: &str) -> Result<View> {
+    let output = run_tmux_command_with_timeout(crate::tmux::tmux_query_command().args([
+        "list-panes",
+        "-s",
+        "-t",
+        &format!("={name}:"),
+        "-F",
+        &View::fields(),
+    ]))?;
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .and_then(|fields| View::parse(name, fields))
+        .context("tmux did not answer")
+}
+
 /// The page's tmux session, whether this call started it, and its input pane, read before another
 /// open can replace it. A view that ended starts again, and with `restart` so does a running one;
 /// with `only_if_running` nothing starts.
@@ -96,7 +158,14 @@ pub fn open(
     restart: bool,
     only_if_running: bool,
 ) -> Result<Opened, OpenError> {
+    // The id names a lock file below.
+    aoe_plugin_api::PluginId::new(plugin_id).map_err(|_| OpenError::Unknown)?;
     let mut may_run = lock();
+    // Snapshot the command and its version before the update state can change.
+    let publication = crate::session::try_acquire_storage_flock(
+        &crate::session::get_app_dir()?,
+        &super::install::publication_lock_name(plugin_id),
+    )?;
     let (config, registry) = plugins_on_disk()?;
     let plugin = registry.get(plugin_id).ok_or(OpenError::Unknown)?;
     let command = plugin
@@ -111,7 +180,16 @@ pub fn open(
     let prefix = name_prefix()?;
     let name = session_name(&prefix, plugin_id, page_id);
     let pane = probe_pane(&name);
-    let reuse = pane == PaneProbe::Alive && !restart && of_withdrawn(&prefix, &[&name])?.is_empty();
+    let view = match pane {
+        PaneProbe::Alive | PaneProbe::Dead => Some(view_named(&name)?),
+        PaneProbe::Missing | PaneProbe::Unknown => None,
+    };
+    let reuse = match &view {
+        Some(view) if pane == PaneProbe::Alive && !restart => {
+            of_withdrawn(&prefix, &[view])?.is_empty()
+        }
+        _ => false,
+    };
     match pane {
         PaneProbe::Alive if reuse => {
             let input_pane = input_pane(&name);
@@ -128,8 +206,8 @@ pub fn open(
         _ if only_if_running => return Err(OpenError::NotRunning(crate::session::PaneNotRunning)),
         _ => {}
     }
-    // Accepted: tmux runs the path, so an update landing after this check gets its new, approved
-    // program started with the old arguments.
+    let publication = publication
+        .context("This plugin is being updated. Open its view again when the update finishes.")?;
     let program = super::contributions::resolve_under_dir(plugin, &command[0])
         .filter(|path| OsLaunchResolver::default().is_executable(path))
         .with_context(|| {
@@ -142,22 +220,85 @@ pub fn open(
         .to_str()
         .context("the plugin's path is not UTF-8")?
         .to_owned();
-    let words: Vec<String> = std::iter::once(&program)
-        .chain(&command[1..])
-        .map(|word| shell_escape(word))
-        .collect();
+    let command = launch_command(plugin_id, &program, &command[1..])?;
     // Accepted: a tmux error in `start` after this still leaves the page with no view.
-    if pane != PaneProbe::Missing {
-        stop(&name)?;
+    if let Some(view) = &view {
+        stop(view)?;
     }
     *may_run = true;
     let version = (plugin.validation != ValidationState::Dev).then_some(&plugin.manifest.version);
     let version = serde_json::to_string(&version).context("naming the plugin's version")?;
-    let command = format!("exec {}", words.join(" "));
+    drop(publication);
     start(&name, &command, size, &config, Some(&version))?;
     tracing::info!(target: "plugin.host", plugin = plugin_id, page = page_id, "started plugin terminal view");
     let input_pane = input_pane(&name);
     Ok((name, true, input_pane))
+}
+
+/// Updates replace the installed directory, so an asynchronous tmux launch must not just
+/// resolve the same program path again under the old version's arguments.
+#[cfg(unix)]
+fn installed_directory_id(app: &std::path::Path, plugin_id: &str) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = super::plugins_dir_in(app).join(plugin_id);
+    let metadata = std::fs::metadata(dir)?;
+    Ok(format!("{}:{}", metadata.dev(), metadata.ino()))
+}
+
+fn launch_command(plugin_id: &str, program: &str, args: &[String]) -> Result<String> {
+    let mut command = String::from("exec");
+    #[cfg(all(unix, not(test)))]
+    {
+        let app = crate::session::get_app_dir()?;
+        let dir = installed_directory_id(&app, plugin_id)?;
+        let exe = std::env::current_exe()?;
+        for word in [
+            exe.to_str().context("AoE's path is not UTF-8")?,
+            "__plugin-page-exec",
+            app.to_str().context("AoE's data path is not UTF-8")?,
+            plugin_id,
+            &dir,
+        ] {
+            command.push(' ');
+            command.push_str(&shell_escape(word));
+        }
+    }
+    #[cfg(any(test, not(unix)))]
+    let _ = plugin_id;
+    for word in std::iter::once(program).chain(args.iter().map(String::as_str)) {
+        command.push(' ');
+        command.push_str(&shell_escape(word));
+    }
+    Ok(command)
+}
+
+#[doc(hidden)]
+pub fn exec_view(args: &[std::ffi::OsString]) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let [app, id, expected, program, args @ ..] = args else {
+            bail!("Incomplete terminal view command.");
+        };
+        let app = std::path::Path::new(app);
+        let id = aoe_plugin_api::PluginId::new(id.to_str().context("Missing plugin id.")?)?;
+        let id = id.as_str();
+        let _publication = crate::session::try_acquire_storage_flock(
+            app,
+            &super::install::publication_lock_name(id),
+        )?
+        .context("This plugin is being updated. Open its view again when the update finishes.")?;
+        if expected != std::ffi::OsStr::new(&installed_directory_id(app, id)?) {
+            bail!("This plugin changed before its view could start. Open the view again.");
+        }
+        // The lock's file descriptor is closed at exec, not before path lookup.
+        Err(std::process::Command::new(program).args(args).exec().into())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        bail!("Plugin terminal views are not supported on this platform.");
+    }
 }
 
 fn start(
@@ -194,11 +335,49 @@ fn start(
     Ok(())
 }
 
-fn stop(name: &str) -> Result<()> {
-    if let Some(pid) = crate::process::get_pane_pid(name) {
+fn stop(view: &View) -> Result<()> {
+    let panes = run_tmux_command_with_timeout(crate::tmux::tmux_query_command().args([
+        "list-panes",
+        "-s",
+        "-t",
+        &view.id,
+        "-F",
+        "#{pid}|#{pane_dead}|#{pane_pid}",
+    ]))?;
+    let program = String::from_utf8_lossy(&panes.stdout)
+        .lines()
+        .next()
+        .and_then(|pane| pane.strip_prefix(&view.server)?.strip_prefix("|0|"))
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .filter(|pid| *pid > 1 && i32::try_from(*pid).is_ok());
+    if let Some(pid) = program {
         crate::process::kill_process_tree(pid);
     }
-    crate::tmux::utils::kill_session_if_present(name)
+    let same_server = format!("#{{==:#{{pid}},{}}}", view.server);
+    let kill = format!("kill-session -t '{}'", view.id);
+    let output = crate::tmux::run_kill(crate::tmux::tmux_query_command().args([
+        "if-shell",
+        "-F",
+        &same_server,
+        &kill,
+    ]))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    // It may have ended already.
+    match views(&name_prefix()?)? {
+        Some(views)
+            if !views
+                .iter()
+                .any(|v| v.server == view.server && v.id == view.id) =>
+        {
+            Ok(())
+        }
+        _ => bail!(
+            "tmux could not stop the terminal view: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+    }
 }
 
 /// The tmux session, whether it was started, and the pane to type into.
@@ -258,32 +437,36 @@ pub(super) fn retry_due_cleanup() {
 /// the plugins are read, so one whose plugin was turned on in between isn't taken for undeclared.
 fn try_stop_undeclared() -> Result<Option<bool>> {
     let prefix = name_prefix()?;
-    let Some(running) = running_by_kind(SessionKind::Page, &prefix)? else {
+    let Some(running) = views(&prefix)? else {
         return Ok(None);
     };
-    let running: Vec<&str> = running.keys().map(String::as_str).collect();
+    let running: Vec<&View> = running.iter().collect();
     if running.is_empty() {
         return Ok(Some(false));
     }
     // First, because an unreadable config must not keep the views of a withdrawn version.
     let gone = of_withdrawn(&prefix, &running)?;
     let mut done = stop_all(&gone);
-    let running: Vec<&str> = running.into_iter().filter(|n| !gone.contains(n)).collect();
+    let running: Vec<&View> = running
+        .into_iter()
+        .filter(|view| !gone.iter().any(|g| g.name == view.name))
+        .collect();
     // Asked twice: an update that ends while the config and the plugins are read can make an active
     // plugin look unapproved.
     let mut updating = false;
     let stale = undeclared(&prefix, &running, &mut updating)
-        .and_then(|names| undeclared(&prefix, &names, &mut updating))?;
+        .and_then(|views| undeclared(&prefix, &views, &mut updating))?;
     done &= stop_all(&stale);
     // An update that is rolled back runs no cleanup of its own.
     Ok((done && !updating).then_some(true))
 }
 
 /// Whether every view could be stopped.
-fn stop_all(names: &[&str]) -> bool {
+fn stop_all(views: &[&View]) -> bool {
     let mut done = true;
-    for name in names {
-        match stop(name) {
+    for view in views {
+        let name = &view.name;
+        match stop(view) {
             Ok(()) => {
                 tracing::info!(target: "plugin.host", session = name, "stopped plugin terminal view")
             }
@@ -293,7 +476,7 @@ fn stop_all(names: &[&str]) -> bool {
             }
         }
     }
-    if !names.is_empty() {
+    if !views.is_empty() {
         crate::tmux::refresh_session_cache();
     }
     done
@@ -303,7 +486,7 @@ fn stop_all(names: &[&str]) -> bool {
 /// A view of an earlier build names no version: it counts once any version of its plugin is
 /// withdrawn, unless the plugin is a dev install. Without a readable config, also the views of a
 /// plugin whose installed version is withdrawn, since their program may have started that one.
-fn of_withdrawn<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
+fn of_withdrawn<'a>(prefix: &str, running: &[&'a View]) -> Result<Vec<&'a View>> {
     let featured = super::featured::FeaturedIndex::load()?;
     let suspects: Vec<_> = featured
         .revoked()
@@ -311,28 +494,13 @@ fn of_withdrawn<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
             let plugin = plugin_prefix(prefix, id);
             running
                 .iter()
-                .filter(move |name| name.rsplit_once('_').is_some_and(|(p, _)| p == plugin))
-                .map(move |name| (*name, id, revoked))
+                .filter(move |view| view.name.rsplit_once('_').is_some_and(|(p, _)| p == plugin))
+                .map(move |view| (*view, id, revoked))
         })
         .collect();
     if suspects.is_empty() {
         return Ok(Vec::new());
     }
-    let format = format!("#{{session_name}}|#{{{VERSION_OPTION}}}");
-    let output = run_tmux_command_with_timeout(crate::tmux::tmux_query_command().args([
-        "list-sessions",
-        "-F",
-        &format,
-    ]))?;
-    if !output.status.success() {
-        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
-    }
-    let output = String::from_utf8_lossy(&output.stdout);
-    let versions: HashMap<&str, Option<String>> = output
-        .lines()
-        .filter_map(|line| line.split_once('|'))
-        .filter_map(|(name, version)| Some((name, serde_json::from_str(version).ok()?)))
-        .collect();
     let installed = super::lockfile::Lockfile::load().unwrap_or_default();
     // A readable config settles this in `undeclared`; an update writes the lockfile after it.
     let unreadable = Config::load().is_err();
@@ -342,18 +510,18 @@ fn of_withdrawn<'a>(prefix: &str, running: &[&'a str]) -> Result<Vec<&'a str>> {
     };
     Ok(suspects
         .into_iter()
-        .filter(|(name, id, revoked)| match versions.get(name) {
+        .filter(|(view, id, revoked)| match &view.version {
             Some(Some(version)) if revoked.contains(version) => true,
             Some(_) => installed_gone(id, revoked),
             None => installed.get(id).is_none_or(|p| p.trust != "dev"),
         })
-        .map(|(name, ..)| name)
+        .map(|(view, ..)| view)
         .collect())
 }
 
 /// The views among `running` whose page no active plugin declares. Leaves out those of a plugin
 /// being updated, and then sets `skipped`.
-fn undeclared<'a>(prefix: &str, running: &[&'a str], skipped: &mut bool) -> Result<Vec<&'a str>> {
+fn undeclared<'a>(prefix: &str, running: &[&'a View], skipped: &mut bool) -> Result<Vec<&'a View>> {
     // The plugins read during an update don't tell whether the one it replaces still has its view.
     let mut updating = super::install::plugins_being_updated()?;
     let (config, registry) = plugins_on_disk()?;
@@ -374,9 +542,10 @@ fn undeclared<'a>(prefix: &str, running: &[&'a str], skipped: &mut bool) -> Resu
     Ok(running
         .iter()
         .copied()
-        .filter(|name| !declared.contains(*name))
-        .filter(|name| {
-            let updates = name
+        .filter(|view| !declared.contains(&view.name))
+        .filter(|view| {
+            let updates = view
+                .name
                 .rsplit_once('_')
                 .is_some_and(|(plugin, _)| updating.iter().any(|id| id == plugin));
             *skipped |= updates;
@@ -525,6 +694,7 @@ mod tests {
         wait_for_program();
 
         let first = input_pane(&name).unwrap();
+        let seen = views(&name_prefix().unwrap()).unwrap().unwrap();
         std::fs::remove_file(&ran).unwrap();
         let (again, created, _) = open(ID, "board", None, true, false).unwrap();
         assert_eq!((again, created), (name.clone(), true));
@@ -532,6 +702,16 @@ mod tests {
         assert_ne!(second, first);
         // A pane still launching its shell would lose its program to the rename below.
         wait_for_program();
+        // A cleanup that looked before the restart ends nothing now.
+        assert!(stop_all(&seen.iter().collect::<Vec<_>>()));
+        assert_eq!(input_pane(&name).unwrap(), second);
+        // Nothing starts while an update holds the plugin's files.
+        let lock = super::super::install::publication_lock_name(ID);
+        let app_dir = crate::session::get_app_dir().unwrap();
+        let updating = crate::session::try_acquire_storage_flock(&app_dir, &lock).unwrap();
+        assert!(open(ID, "board", None, true, false).is_err());
+        assert_eq!(input_pane(&name).unwrap(), second);
+        drop(updating);
 
         // A restart that cannot start the program leaves the running one alone.
         std::fs::rename(bin.join("view"), bin.join("gone")).unwrap();

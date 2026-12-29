@@ -1153,6 +1153,7 @@ fn apply_prepared_install(
             p.id
         );
     }
+    ensure_not_withdrawn(&p.fetched.manifest, p.dev)?;
 
     log.line(&format!(
         "installing {} {}",
@@ -1191,18 +1192,19 @@ fn settle_install(
     prior: &PriorMetadata,
     mut journal: Option<&mut publication::Journal>,
 ) -> Result<()> {
-    before_publication_build(&mut journal, final_dir, &p.fetched.manifest)?;
-    if let Err(e) = build_in_place(
-        &p.id,
-        final_dir,
-        &p.fetched.manifest,
-        node_env,
-        log,
-        p.fetched.budget,
-    )
-    .and_then(|()| {
+    let built = (|| -> Result<()> {
+        before_publication_build(&mut journal, final_dir, &p.fetched.manifest, p.dev)?;
+        build_in_place(
+            &p.id,
+            final_dir,
+            &p.fetched.manifest,
+            node_env,
+            log,
+            p.fetched.budget,
+        )?;
         ensure_build_kept_adapter_inputs(&p.id, final_dir, &p.fetched.manifest, &p.adapter_digests)
-    }) {
+    })();
+    if let Err(e) = built {
         if e.downcast_ref::<super::execution::RecoveryRequired>()
             .is_some()
         {
@@ -1226,6 +1228,7 @@ fn settle_install(
         _grant_lock = Some(crate::acp::adapters::lock_grant(
             &crate::session::get_app_dir()?,
         )?);
+        ensure_not_withdrawn(&p.fetched.manifest, p.dev)?;
         persist_install(
             &p.persisted_source,
             &p.id,
@@ -1881,6 +1884,11 @@ fn apply_prepared(
     let id = prepared.id.as_str();
     let final_dir = super::plugins_dir()?.join(id);
     ensure_approved(id, prepared.needs_consent, grant.as_ref())?;
+    let _publication = crate::session::acquire_storage_flock(
+        &crate::session::get_app_dir()?,
+        &publication_lock_name(id),
+    )?;
+    ensure_not_withdrawn(&prepared.fetched.manifest, prepared.dev)?;
     log.line(&format!(
         "updating {id} to {}",
         prepared.fetched.manifest.version
@@ -1894,8 +1902,8 @@ fn apply_prepared(
     // Held through a rollback, so no adapter publishes for a grant that does not stand.
     let mut _grant_lock = None;
     let replaced = replace_and_build(
-        id,
         &prepared.fetched,
+        prepared.dev,
         &final_dir,
         node_env,
         log,
@@ -1917,6 +1925,7 @@ fn apply_prepared(
             _grant_lock = Some(crate::acp::adapters::lock_grant(
                 &crate::session::get_app_dir()?,
             )?);
+            ensure_not_withdrawn(&prepared.fetched.manifest, prepared.dev)?;
             persist_update(id, &prepared.source_str, grant)?;
             write_lock(
                 id,
@@ -2432,6 +2441,10 @@ fn is_installed_external(id: &str) -> Result<bool> {
 
 /// Drop the plugin's directory, config entry and lock entry.
 fn remove_external(id: &str) -> Result<()> {
+    let _publication = crate::session::acquire_storage_flock(
+        &crate::session::get_app_dir()?,
+        &publication_lock_name(id),
+    )?;
     // Outside the daemon the store is not ours to write: only the obligation is
     // recorded, first so an interruption cannot lose it. The daemon clears the
     // rows once no worker of this plugin runs, now or at its next start.
@@ -2568,6 +2581,33 @@ fn reject_reserved_or_builtin(
     })
 }
 
+/// Reload the index at apply time, since it can change after preparation or during the build.
+fn ensure_not_withdrawn(manifest: &PluginManifest, dev: bool) -> Result<()> {
+    if dev {
+        return Ok(());
+    }
+    reject_withdrawn(&FeaturedIndex::load()?, manifest)
+}
+
+fn reject_withdrawn(featured: &FeaturedIndex, manifest: &PluginManifest) -> Result<()> {
+    let id = manifest.id.as_str();
+    let version = &manifest.version;
+    if !featured.is_revoked(id, version) {
+        return Ok(());
+    }
+    let message = || {
+        format!("{id} {version} has been withdrawn, so AoE did not install it. Your plugins did not change.")
+    };
+    // Withdrawn versions are never pinned. Keep the existing typed refusal for a reserved id.
+    reject_reserved_or_builtin(manifest, FeaturedGate::Unpinned, false).with_context(message)?;
+    bail!("{}", message());
+}
+
+/// Excludes replacing or removing a plugin's files while its page command starts.
+pub(super) fn publication_lock_name(id: &str) -> String {
+    format!(".plugin-publication-{id}.lock")
+}
+
 /// What to do about an unpinned release. An installed plugin cannot be installed over.
 fn pinned_hint(id: &str) -> String {
     let index = FeaturedIndex::load().unwrap_or_default();
@@ -2696,7 +2736,9 @@ fn candidate_gate(fetched: &FetchedPlugin, dev: bool) -> Result<FeaturedGate> {
     if dev {
         return Ok(FeaturedGate::Unlisted);
     }
-    featured_gate(&FeaturedIndex::load()?, fetched)
+    let featured = FeaturedIndex::load()?;
+    reject_withdrawn(&featured, &fetched.manifest)?;
+    featured_gate(&featured, fetched)
 }
 
 /// How the featured index judges a fetched candidate.
@@ -3062,7 +3104,9 @@ fn before_publication_build(
     journal: &mut Option<&mut publication::Journal>,
     final_dir: &Path,
     manifest: &PluginManifest,
+    dev: bool,
 ) -> Result<()> {
+    ensure_not_withdrawn(manifest, dev)?;
     if build_steps(manifest).iter().any(|step| {
         step.platforms.is_empty() || step.platforms.iter().any(|os| os == std::env::consts::OS)
     }) {
@@ -3281,14 +3325,15 @@ fn run_build(
 }
 
 fn replace_and_build(
-    plugin_id: &str,
     fetched: &FetchedPlugin,
+    dev: bool,
     final_dir: &Path,
     node_env: &NodeEnv,
     log: &OperationLog,
     commit_metadata: impl FnOnce() -> Result<()>,
     prior: &PriorMetadata,
 ) -> Result<()> {
+    let plugin_id = fetched.manifest.id.as_str();
     let backup_dir = final_dir.with_file_name(format!("{plugin_id}.bak"));
 
     if backup_dir.exists() {
@@ -3322,7 +3367,7 @@ fn replace_and_build(
         let place_and_build = (|| -> Result<()> {
             place_publication_tree(journal.as_deref(), tree, final_dir)?;
             placed = true;
-            before_publication_build(&mut journal, final_dir, &fetched.manifest)?;
+            before_publication_build(&mut journal, final_dir, &fetched.manifest, dev)?;
             build_in_place(
                 plugin_id,
                 final_dir,
@@ -3530,8 +3575,8 @@ pub mod publication_crash {
                 write_lock(PUBLICATION_ID, &fetched, "old", "unpinned").unwrap();
                 let prior = PriorMetadata::capture(PUBLICATION_ID).unwrap();
                 replace_and_build(
-                    PUBLICATION_ID,
                     &fetched,
+                    false,
                     &final_dir,
                     &NodeEnv::new(),
                     &OperationLog::Inherit,
@@ -4411,8 +4456,8 @@ mod tests {
         let destination = final_dir.clone();
         let task = tokio::task::spawn_blocking(move || {
             let result = replace_and_build(
-                "acme.copy",
                 &prepared.fetched,
+                prepared.dev,
                 &destination,
                 &NodeEnv::new(),
                 &OperationLog::Inherit,
@@ -4482,8 +4527,8 @@ mod tests {
         let backup_prior = PriorMetadata::capture("acme.copy").unwrap();
         let backup_task = tokio::task::spawn_blocking(move || {
             let error = replace_and_build(
-                "acme.copy",
                 &prepared.fetched,
+                prepared.dev,
                 &backup_destination,
                 &NodeEnv::new(),
                 &OperationLog::Inherit,
@@ -4520,8 +4565,8 @@ mod tests {
             assert!(super::super::execution::needs_recovery(&panic));
             std::fs::write(fetched.tree.join("readonly/payload"), b"changed").unwrap();
             let mismatch = replace_and_build(
-                "acme.copy",
                 fetched,
+                prepared.dev,
                 &destination,
                 &NodeEnv::new(),
                 &OperationLog::Inherit,
@@ -4993,6 +5038,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let lock = publication_lock_name(id);
+        let app_dir = crate::session::get_app_dir().unwrap();
+        let free = crate::session::try_acquire_storage_flock(&app_dir, &lock).unwrap();
+        assert!(free.is_none(), "an update holds off view starts");
         // Folder order decides whether the old version, still approved, is loaded for the new one.
         let old = final_dir.with_file_name(format!("{id}.bak"));
         std::fs::remove_file(old.join("aoe-plugin.toml")).unwrap();
@@ -5092,21 +5141,113 @@ mod tests {
         let approved = prepare_update("acme.upd", true, true, Some(operation.clone()))
             .await
             .unwrap();
-        let grant = CapabilityGrant {
-            manifest_hash: approved.manifest_hash.clone(),
-            capabilities: approved.capabilities.clone(),
-            env_policy: approved.env_policy.clone(),
+        let grant_for = |p: &Prepared| CapabilityGrant {
+            manifest_hash: p.manifest_hash.clone(),
+            capabilities: p.capabilities.clone(),
+            env_policy: p.env_policy.clone(),
             run_files: Default::default(),
-            takeover_policy: approved.takeover_policy.clone(),
-            adapter_digests: approved.adapter_digests.clone(),
+            takeover_policy: p.takeover_policy.clone(),
+            adapter_digests: p.adapter_digests.clone(),
             granted_at: crate::time::Timestamp::now(),
         };
+        let grant = grant_for(&approved);
         finish_update(approved, Some(grant), operation, provision)
             .await
             .unwrap();
         assert_eq!(provisioned.load(Ordering::SeqCst), 1);
         assert!(installed.join("built").exists());
         assert_eq!(installed_version(), "0.2.0");
+
+        // A withdrawal after the publication copy must skip the build. One during the build
+        // must roll back, including the files, not just leave the old lockfile version in place.
+        let external = tempfile::tempdir().unwrap();
+        let index = external.path().join("featured.toml");
+        let withdrawn = external.path().join("withdrawn.toml");
+        let built = external.path().join("build-ran");
+        let _featured =
+            crate::session::test_support::EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
+        std::fs::write(
+            &withdrawn,
+            "[plugins.\"acme.upd\"]\nsource = \"gh:acme/upd\"\nversions = {}\nrevoked = [\"0.3.0\"]\n",
+        )
+        .unwrap();
+        let build = format!(
+            "\n[[runtime.build]]\ncommand = [\"cp\", \"aoe-plugin.toml\", {built:?}]\n\
+             [[runtime.build]]\ncommand = [\"cp\", {withdrawn:?}, {index:?}]\n"
+        );
+        let candidate = manifest("0.3.0", &build);
+        std::fs::write(&manifest_path, &candidate).unwrap();
+        let prior_manifest = std::fs::read(installed.join("aoe-plugin.toml")).unwrap();
+        for before_build in [true, false] {
+            std::fs::write(&index, "").unwrap();
+            let operation = begin_operation().unwrap();
+            let prepared = prepare_update("acme.upd", true, true, Some(operation))
+                .await
+                .unwrap();
+            let grant = Some(grant_for(&prepared));
+            let mut gate = before_build
+                .then(|| fetch::test_gate::install(&installed, "publication-displaced"));
+            let apply = tokio::task::spawn_blocking(move || {
+                let result =
+                    apply_prepared(&prepared, grant, &NodeEnv::new(), &OperationLog::Inherit);
+                prepared.fetched.close().unwrap();
+                result
+            });
+            if let Some(gate) = &mut gate {
+                tokio::time::timeout(std::time::Duration::from_secs(5), &mut gate.entered)
+                    .await
+                    .expect("update must reach the checkpoint after the copy")
+                    .unwrap();
+                std::fs::copy(&withdrawn, &index).unwrap();
+                gate.release();
+            }
+            let error = apply.await.unwrap().unwrap_err();
+            assert!(error.to_string().contains("withdrawn"), "{error:#}");
+            if before_build {
+                assert!(
+                    !built.exists(),
+                    "a withdrawn update must not start its build"
+                );
+            } else {
+                assert_eq!(std::fs::read_to_string(&built).unwrap(), candidate);
+            }
+            assert_eq!(installed_version(), "0.2.0");
+            assert_eq!(
+                std::fs::read(installed.join("aoe-plugin.toml")).unwrap(),
+                prior_manifest
+            );
+            assert_eq!(
+                std::fs::read(installed.join("built")).unwrap(),
+                prior_manifest
+            );
+            assert!(!installed.with_file_name("acme.upd.bak").exists());
+        }
+
+        let operation = begin_operation().unwrap();
+        let error = prepare_update("acme.upd", true, true, Some(operation.clone()))
+            .await
+            .err()
+            .expect("prepare must refuse an already withdrawn update");
+        assert!(error.to_string().contains("withdrawn"), "{error:#}");
+        let input = src.path().to_str().unwrap();
+        let error = prepare_install(input, false, Some(operation.clone()))
+            .await
+            .err()
+            .expect("prepare must refuse an already withdrawn install");
+        assert!(error.to_string().contains("withdrawn"), "{error:#}");
+
+        std::fs::write(&manifest_path, candidate.replace("acme.upd", "aoe.upd")).unwrap();
+        let policy = std::fs::read_to_string(&withdrawn).unwrap();
+        std::fs::write(&index, policy.replace("acme.upd", "aoe.upd")).unwrap();
+        let error = prepare_install(input, false, Some(operation))
+            .await
+            .err()
+            .expect("prepare must also refuse a withdrawn reserved id");
+        assert!(error.to_string().contains("withdrawn"), "{error:#}");
+        assert!(matches!(
+            error.downcast_ref::<ReservedNamespaceRefusal>(),
+            Some(ReservedNamespaceRefusal::UnpinnedVersion { .. })
+        ));
     }
 
     #[test]

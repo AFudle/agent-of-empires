@@ -49,6 +49,42 @@ fn write_plugin_dir(parent: &Path, manifest: &str) -> PathBuf {
     dir
 }
 
+#[cfg(unix)]
+#[test]
+fn a_delayed_page_launch_refuses_to_run_from_a_replacement_directory() {
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+
+    let app = TempDir::new().unwrap();
+    let id = "acme.board";
+    let dir = app.path().join("plugins").join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let metadata = dir.metadata().unwrap();
+    let generation = format!("{}:{}", metadata.dev(), metadata.ino());
+    let program = dir.join("view");
+    let launch = || {
+        Command::new(env!("CARGO_BIN_EXE_aoe"))
+            .arg("__plugin-page-exec")
+            .arg(app.path())
+            .args([id, &generation, "/bin/sh"])
+            .arg(&program)
+            .output()
+            .unwrap()
+    };
+    std::fs::write(&program, "echo old generation\n").unwrap();
+    let old = launch();
+    assert!(old.status.success(), "{old:?}");
+    assert_eq!(old.stdout, b"old generation\n");
+
+    std::fs::rename(&dir, dir.with_extension("old")).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(&program, "echo replacement generation\n").unwrap();
+    let delayed = launch();
+    assert!(!delayed.status.success(), "{delayed:?}");
+    assert!(delayed.stdout.is_empty(), "{delayed:?}");
+    assert!(String::from_utf8_lossy(&delayed.stderr).contains("changed before"));
+}
+
 fn load_registry() -> PluginRegistry {
     PluginRegistry::load(&Config::load().expect("config"))
 }
