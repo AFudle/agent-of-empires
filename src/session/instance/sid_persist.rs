@@ -140,7 +140,10 @@ impl Instance {
         }
         // Use stays durable only when no pane-scoped capture backend can observe a later `/new`.
         let mut committed = self.conversation_state();
-        let promote_one_shot = committed.promote_on_launch(self.launch_has_session_publisher());
+        let promote_one_shot = committed.promote_on_launch(
+            self.launch_has_session_publisher(),
+            self.plugin_captures_last_launch(),
+        );
 
         let instance_id = self.id.clone();
         let new_sid_for_closure = new_sid.clone();
@@ -444,15 +447,24 @@ pub fn persist_session_with_storage(
     observation: &crate::session::poller::SessionIdObservation,
     expected: &ConversationState,
 ) -> CaptureCommit {
-    persist_session_and(storage, instance_id, observation, expected, |_| {})
+    persist_session_guarded(
+        storage,
+        instance_id,
+        observation,
+        expected,
+        &|_| true,
+        |_| {},
+    )
 }
 
-/// Persist an observed conversation and run `applied` on its row in the same transaction.
-pub fn persist_session_and(
+/// `persist_session_with_storage`, skipped unless `guard` accepts the live row. `applied` runs
+/// on that row in the same transaction.
+pub fn persist_session_guarded(
     storage: &dyn crate::session::SessionStore,
     instance_id: &str,
     observation: &crate::session::poller::SessionIdObservation,
     expected: &ConversationState,
+    guard: &dyn Fn(&Instance) -> bool,
     applied: impl Fn(&mut Instance),
 ) -> CaptureCommit {
     let session_id = observation.sid.as_str();
@@ -471,7 +483,7 @@ pub fn persist_session_and(
             return Ok(CaptureCommit::unapplied(SidWrite::Failed));
         };
         let instance = &instances[index];
-        if !expected.matches(instance) {
+        if !expected.matches(instance) || !guard(instance) {
             return Ok(CaptureCommit::unapplied(SidWrite::Skipped));
         }
         let Some(completes_fork) = fork_capture_gate(&instance.resume_intent, expected, session_id)

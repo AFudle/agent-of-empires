@@ -1016,11 +1016,28 @@ impl Instance {
 
     /// That plugin says with `session.capture.exists` whether a conversation was written.
     pub(super) fn plugin_captures_last_launch(&self) -> bool {
-        let plugin = match (&self.active_execution, &self.unresolved_launch) {
-            (Some(active), _) => active.capture_plugin.as_deref(),
-            (None, unresolved) => unresolved.as_ref().map(|launch| launch.plugin.as_str()),
+        self.plugin_captures(
+            self.active_execution.as_ref(),
+            self.unresolved_launch.as_ref(),
+        )
+    }
+
+    /// `unresolved` stands in for a launch that has no `active` execution.
+    pub(super) fn plugin_captures(
+        &self,
+        active: Option<&ActiveExecution>,
+        unresolved: Option<&crate::session::UnresolvedLaunch>,
+    ) -> bool {
+        let plugin = match active {
+            Some(active) => active.capture_plugin.as_deref(),
+            None => unresolved.map(|launch| launch.plugin.as_str()),
         };
-        plugin.is_some_and(|plugin| crate::plugin::agent_integration::owns_capture(self, plugin))
+        plugin.is_some_and(|plugin| {
+            self.declared_agent().is_some_and(|agent| {
+                // An execution names its plugin only if that one can report.
+                agent.owns_capture(plugin) && (active.is_some() || agent.captures_launches())
+            })
+        })
     }
 
     fn transcript_on_disk(
@@ -1176,7 +1193,10 @@ impl Instance {
         }
         let on_disk = self.fork_child_on_disk();
         let spent = self.acp_session_id.is_some()
-            || self.conversation_state().pending_fork_parent().is_none()
+            || self
+                .conversation_state()
+                .pending_fork_parent(self.plugin_captures_last_launch())
+                .is_none()
             || self
                 .minted_launch
                 .as_ref()
