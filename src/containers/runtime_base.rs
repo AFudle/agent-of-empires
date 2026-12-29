@@ -211,8 +211,10 @@ fn joins_user_slice(output: &str, rootless_marker: &str) -> bool {
         && words.any(|word| word.trim_matches(['[', ']']) == rootless_marker)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct RuntimeBase {
+    /// The stored program and routing its commands use instead of this process's.
+    pub recorded: Option<std::sync::Arc<super::RuntimeExecutionSnapshot>>,
     pub binary: &'static str,
     pub name: &'static str,
     pub daemon_check_args: &'static [&'static str],
@@ -256,6 +258,7 @@ const ALL_RUN_FLAGS: &[RunFlag] = &[
 
 impl RuntimeBase {
     pub const DOCKER: Self = Self {
+        recorded: None,
         binary: "docker",
         name: "Docker",
         daemon_check_args: &["info"],
@@ -288,6 +291,7 @@ impl RuntimeBase {
     };
 
     pub const APPLE_CONTAINER: Self = Self {
+        recorded: None,
         binary: "container",
         name: "Apple Container",
         daemon_check_args: &["system", "status"],
@@ -314,6 +318,7 @@ impl RuntimeBase {
     };
 
     pub const PODMAN: Self = Self {
+        recorded: None,
         binary: "podman",
         name: "Podman",
         daemon_check_args: &["info"],
@@ -398,6 +403,9 @@ impl RuntimeBase {
     }
 
     pub fn command(&self) -> Command {
+        if let Some(recorded) = &self.recorded {
+            return recorded.command(&[]);
+        }
         let mut command = Command::new(self.binary);
         if self.is_podman() {
             command.env_remove("INVOCATION_ID");
@@ -2359,7 +2367,7 @@ mod tests {
             .build();
             fake.runtime = RuntimeBase {
                 binary: fake.runtime.binary,
-                ..*base
+                ..base.clone()
             };
             let config = ContainerConfig {
                 run_policy: RunPolicy {

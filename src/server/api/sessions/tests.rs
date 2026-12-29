@@ -5201,6 +5201,7 @@ fn a_fork_is_refused_while_only_the_source_container_has_the_conversation() {
 }
 
 /// `row` as a restarted Daemon reads it, with `evidence` the only record of its Apple container.
+/// A record names the runtime in [`record_apple_runtime`].
 #[cfg(unix)]
 fn reloaded_with_apple_evidence(
     row: &Instance,
@@ -5209,25 +5210,54 @@ fn reloaded_with_apple_evidence(
 ) -> Instance {
     let (mut pin, _) = crate::session::test_support::fake_sandbox_pin(root, "old-container", 0, "");
     pin.runtime.kind = crate::session::ContainerRuntimeName::AppleContainer;
+    pin.runtime.program = root.join("recorded/container");
+    let mut pin = serde_json::to_value(&pin).unwrap();
+    pin["runtime"]["routing"] = serde_json::json!([["AOE_TEST_ROUTE", "recorded"]]);
+    let launch = serde_json::json!({"launch_id": "launch-1", "container": {
+        "runtime": pin["runtime"], "name": "old-container", "id": "old-container",
+        "mounts": [], "shadow_mounts": [],
+    }});
     let mut value = serde_json::to_value(row).unwrap();
-    value["sandbox_info"]["container_id"] = "old-container".into();
-    match evidence {
-        "pin" => value["sandbox_pin"] = serde_json::to_value(&pin).unwrap(),
-        "launch record" => {
-            value["sandbox_launch"] = serde_json::json!({"launch_id": "launch-1", "container": {
-                "runtime": pin.runtime, "name": "old-container", "id": "old-container",
-                "mounts": [], "shadow_mounts": [],
-            }});
-        }
+    let id = match evidence {
+        "pin" => Some("old-container".to_owned()),
+        "launch, other id" => Some("a-docker-id".to_owned()),
+        "pin, no id" | "launch, no id" => None,
         // Apple Container's id is the name.
-        _ => {
-            let name = crate::containers::DockerContainer::generate_name(&row.id);
-            value["sandbox_info"]["container_id"] = name.into();
-        }
+        "id only" => Some(crate::containers::DockerContainer::generate_name(&row.id)),
+        other => panic!("{other}"),
+    };
+    value["sandbox_info"]["container_id"] = id.into();
+    if evidence.starts_with("pin") {
+        value["sandbox_pin"] = pin;
+    } else if evidence.starts_with("launch") {
+        value["sandbox_launch"] = launch;
     }
     let mut reloaded: Instance = serde_json::from_value(value).unwrap();
     reloaded.source_profile.clone_from(&row.source_profile);
     reloaded
+}
+
+/// Moves the fake `container` to where the records say, reached only with their routing. The
+/// one left on the `PATH` knows no container.
+#[cfg(unix)]
+fn record_apple_runtime(root: &std::path::Path) {
+    let (recorded, path) = (root.join("recorded"), root.join("bin/container"));
+    std::fs::create_dir_all(&recorded).unwrap();
+    std::fs::rename(&path, recorded.join("real")).unwrap();
+    let script = |path: &std::path::Path, body: &str| {
+        crate::session::test_support::write_stub_adapter(path.parent().unwrap(), "container");
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    };
+    script(&path, "echo 'container not found' >&2; exit 1");
+    let real = recorded.join("real");
+    script(
+        &recorded.join("container"),
+        &format!(
+            "[ \"$AOE_TEST_ROUTE\" = recorded ] || {{ echo 'container not found' >&2; exit 1; }}\n\
+             exec '{}' \"$@\"",
+            real.display()
+        ),
+    );
 }
 
 /// Leaves only the test's own commands and the system's on the `PATH`, also for a login shell,
@@ -5245,7 +5275,7 @@ fn uninstall_apple_container(root: &std::path::Path) -> crate::session::test_sup
 }
 
 #[cfg(unix)]
-const APPLE_EVIDENCE: [&str; 3] = ["pin", "launch record", "container id"];
+const APPLE_RECORDS: [&str; 4] = ["pin", "pin, no id", "launch, no id", "launch, other id"];
 
 /// The Daemon restarted with Docker configured: only the stored row still names Apple Container.
 #[cfg(unix)]
@@ -5290,7 +5320,7 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
             );
         }
     };
-    for evidence in APPLE_EVIDENCE {
+    let present = |evidence: &str| {
         for (running, state) in [(true, "running"), (false, "stopped")] {
             apple.create_old(&row.id, running, false, &[]);
             assert_guarded(
@@ -5300,20 +5330,35 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
                 "container cp",
             );
         }
+        assert!(apple.calls("delete").is_empty(), "{evidence}");
+        // What Recreate container and a delete remove.
+        let boxed = reloaded_with_apple_evidence(&row, evidence, home.path());
+        boxed.remove_sandbox_containers(|container| container.discard());
+        assert_eq!(apple.calls("delete").len(), 1, "{evidence}");
+        apple.forget_calls();
+    };
+    present("id only");
+    record_apple_runtime(home.path());
+    for evidence in APPLE_RECORDS {
+        present(evidence);
     }
-    assert!(apple.calls("delete").is_empty());
-    // What Recreate container and a delete remove.
-    let boxed = reloaded_with_apple_evidence(&row, "launch record", home.path());
-    boxed.remove_sandbox_containers(|container| container.discard());
-    assert_eq!(apple.calls("delete").len(), 1);
+    // Another `container` that knows no such container is no answer for the recorded one.
+    std::fs::remove_file(home.path().join("recorded/container")).unwrap();
+    for evidence in APPLE_RECORDS {
+        assert_guarded(evidence, "moved", "couldn't check", "Recreate container");
+    }
 
     let broken = "#!/bin/sh\necho 'XPC connection error: Connection invalid' >&2\nexit 1\n";
-    std::fs::write(home.path().join("bin/container"), broken).unwrap();
-    for evidence in APPLE_EVIDENCE {
+    for program in ["recorded/container", "bin/container"] {
+        std::fs::write(home.path().join(program), broken).unwrap();
+    }
+    let every = || APPLE_RECORDS.into_iter().chain(["id only"]);
+    for evidence in every() {
         assert_guarded(evidence, "off", "couldn't check", "Recreate container");
     }
     let _path = uninstall_apple_container(home.path());
-    for evidence in APPLE_EVIDENCE {
+    std::fs::remove_file(home.path().join("recorded/container")).unwrap();
+    for evidence in every() {
         assert_guarded(evidence, "missing", "couldn't check", "Recreate container");
         let row = reloaded_with_apple_evidence(&row, evidence, home.path());
         let deleted = row.remove_sandbox_containers(|container| container.discard());
@@ -5351,7 +5396,13 @@ async fn recreate_container_works_without_the_old_apple_runtime() -> anyhow::Res
         c.host_hooks.before_start = vec!["echo ANTHROPIC_API_KEY=sk-hook".into()];
     })?;
     let project = test_support::project_dir(home.path());
-    for (evidence, structured) in APPLE_EVIDENCE.into_iter().zip([true, false, false]) {
+    for (evidence, structured) in [
+        ("pin", true),
+        ("launch, no id", true),
+        ("launch, no id", false),
+        ("launch, other id", false),
+        ("id only", false),
+    ] {
         let mut row = Instance::new("no-apple", &project);
         row.source_profile = "default".into();
         row.tool = "claude".into();

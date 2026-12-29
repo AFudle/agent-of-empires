@@ -200,6 +200,15 @@ impl DockerContainer {
         format!("{SANDBOX_NAME_PREFIX}{}", truncate_id(session_id, 8))
     }
 
+    /// Container `id`, asked for with the program and routing a stored row recorded.
+    pub(crate) fn recorded(snapshot: &RuntimeExecutionSnapshot, id: &str) -> Self {
+        Self {
+            name: id.to_owned(),
+            image: String::new(),
+            runtime: ContainerRuntime::recorded(snapshot),
+        }
+    }
+
     pub fn from_session_id(session_id: &str) -> Self {
         Self::new(session_id, "", get_container_runtime())
     }

@@ -450,48 +450,78 @@ impl Instance {
                 .unwrap_or(false)
     }
 
-    /// The runtimes the stored row says its recorded container runs on. A Terminal launch keeps
-    /// only its launch record, and an older AoE neither, but Apple Container's id is the name.
-    fn recorded_runtimes(&self) -> Vec<containers::ContainerRuntime> {
-        let sandbox = self.sandbox_info.as_ref();
-        let Some(id) = sandbox.and_then(|sandbox| sandbox.container_id.as_ref()) else {
-            return Vec::new();
-        };
+    /// Every container the stored row names, with the runtime that was asked for it. A launch
+    /// record counts whatever the container id says: a recovered launch stores no id. The pin
+    /// is stored with its id, so another id means that the pin is older.
+    fn recorded_containers(&self) -> Vec<(&containers::RuntimeExecutionSnapshot, &str)> {
+        let id = self
+            .sandbox_info
+            .as_ref()
+            .and_then(|sandbox| sandbox.container_id.as_ref());
         let pinned = self
             .sandbox_pin
             .as_ref()
-            .filter(|pin| pin.container_id == *id)
-            .map(|pin| pin.runtime.runtime());
-        let launched = self
-            .sandbox_launch
+            .filter(|pin| id.is_none_or(|id| *id == pin.container_id))
+            .map(|pin| (&pin.runtime, pin.container_id.as_str()));
+        let unborn = self
+            .native_birth_checkpoint
             .as_ref()
-            .filter(|launch| launch.container.id == *id)
-            .map(|launch| launch.container.runtime.runtime());
-        let named = (*id == DockerContainer::generate_name(&self.id))
-            .then(containers::ContainerRuntime::apple_container);
-        pinned.into_iter().chain(launched).chain(named).collect()
+            .and_then(|checkpoint| checkpoint.sandbox_launch.as_ref());
+        let handed_off = self
+            .terminal_handoff
+            .as_ref()
+            .and_then(|handoff| handoff.launch.as_ref())
+            .and_then(|launch| launch.sandbox_launch.as_ref());
+        let launched = [self.sandbox_launch.as_ref(), unborn, handed_off]
+            .into_iter()
+            .flatten()
+            .map(|launch| (&launch.container.runtime, launch.container.id.as_str()));
+        pinned.into_iter().chain(launched).collect()
     }
 
-    /// Every container this session may have, the one it last ran in first: on the runtimes its
-    /// row records, then on the one of this process's last launch and the configured one. The
-    /// setting may have changed since. A recorded runtime that is no longer installed counts
-    /// only while its container may hold the only copy of the conversation.
+    /// Every container this session may have, the recorded ones first, then the session's name
+    /// on the runtime of this process's last launch and on the configured one: the setting may
+    /// have changed since. An Apple container is asked for exactly as it was recorded, also when
+    /// that program is gone, because it may hold the only copy of the conversation. Docker and
+    /// Podman containers never do, so for them only an installed runtime counts.
     pub fn sandbox_containers(&self) -> Vec<DockerContainer> {
-        let recorded = self
-            .recorded_runtimes()
-            .into_iter()
-            .filter(|runtime| runtime.file_mount_drops_directory() || runtime.is_on_path());
-        let launched = self.sandbox_info.as_ref().map(|sandbox| sandbox.runtime());
+        let records = self.recorded_containers();
         let mut found: Vec<DockerContainer> = Vec::new();
-        for runtime in recorded
-            .chain(launched)
-            .chain([containers::get_container_runtime()])
-        {
-            if found
-                .iter()
-                .all(|other| other.runtime().kind != runtime.kind)
-            {
-                found.push(DockerContainer::new(&self.id, "", runtime));
+        let mut runtimes = Vec::new();
+        for (snapshot, id) in &records {
+            let runtime = snapshot.runtime();
+            if !runtime.file_mount_drops_directory() {
+                runtimes.extend(runtime.is_installed().then_some(runtime));
+                continue;
+            }
+            let container = DockerContainer::recorded(snapshot, id);
+            match found.iter_mut().find(|other| other.name == *id) {
+                // Any recorded program that is still there answers for the same container.
+                Some(other) if !other.runtime().is_installed() => *other = container,
+                Some(_) => {}
+                None => found.push(container),
+            }
+        }
+        // An older AoE stored no record, but Apple Container's id is the name.
+        let sandbox = self.sandbox_info.as_ref();
+        let named = sandbox.is_some_and(|sandbox| {
+            sandbox.container_id.as_deref() == Some(&DockerContainer::generate_name(&self.id))
+        });
+        if records.is_empty() && named {
+            runtimes.push(containers::ContainerRuntime::apple_container());
+        }
+        runtimes.extend(sandbox.map(|sandbox| sandbox.runtime()));
+        runtimes.push(containers::get_container_runtime());
+        for runtime in runtimes {
+            let container = DockerContainer::new(&self.id, "", runtime);
+            let known = found.iter().any(|other| {
+                let other_runtime = other.runtime();
+                other_runtime.kind == container.runtime().kind
+                    && (!other_runtime.is_recorded()
+                        || (other.name == container.name && other_runtime.is_installed()))
+            });
+            if !known {
+                found.push(container);
             }
         }
         found
@@ -503,7 +533,7 @@ impl Instance {
         let mut containers = self.sandbox_containers();
         let reachable = containers
             .iter()
-            .position(|container| container.runtime().is_on_path());
+            .position(|container| container.runtime().is_installed());
         containers.swap_remove(reachable.unwrap_or(0))
     }
 
@@ -519,61 +549,107 @@ impl Instance {
     }
 
     /// Removes every container of the session, unchecked: for a removal the user asked for. One
-    /// on a runtime that is gone cannot be removed and does not hold it up.
+    /// whose runtime is gone cannot be removed and does not hold it up.
     pub fn remove_sandbox_containers(
         &self,
         remove: impl Fn(&DockerContainer) -> containers::Teardown,
     ) -> containers::Teardown {
-        use containers::Teardown;
+        use containers::{error::DockerError, Teardown};
         let configured = containers::get_container_runtime().kind;
         containers::remove_each(&self.sandbox_containers(), |container| {
             match remove(container) {
-                Teardown::Failed(containers::error::DockerError::NotInstalled)
-                    if container.runtime().kind != configured =>
+                Teardown::Failed(DockerError::NotInstalled)
+                    if container.runtime().is_recorded()
+                        || container.runtime().kind != configured =>
                 {
-                    tracing::warn!(target: "containers.runtime", session = %self.id, name = %container.name,
-                        "left the sandbox container on a runtime that is no longer installed");
-                    Teardown::AlreadyGone
+                    self.left_behind(container, &DockerError::NotInstalled)
                 }
                 outcome => outcome,
             }
         })
     }
 
-    /// Forgets the container a restart discarded, also in the store: the next launch must not
-    /// be refused because of it.
-    pub(super) fn forget_discarded_container(&mut self, store: &dyn SessionStore) -> Result<()> {
-        let forget = |row: &mut Self| {
-            row.sandbox_pin = None;
-            if let Some(sandbox) = row.sandbox_info.as_mut() {
-                sandbox.container_id = None;
-            }
-        };
-        forget(self);
-        store.commit_metadata(&mut |rows, _| {
-            if let Some(row) = rows.iter_mut().find(|row| row.id == self.id) {
-                forget(row);
-            }
-            Ok(())
-        })
-    }
-
-    /// Discards `containers` for a launch on `runtime`. The launch cannot reuse one on another
-    /// runtime, so a failure there does not stop it.
+    /// Discards `containers` for a launch on `runtime`. A failure stops it only where the launch
+    /// could reuse the container.
     pub fn discard_sandbox_containers_for(
         &self,
         containers: &[DockerContainer],
         runtime: containers::RuntimeKind,
     ) -> containers::Teardown {
-        use containers::Teardown;
+        use containers::{error::DockerError, Teardown};
         containers::remove_each(containers, |container| match container.discard() {
-            Teardown::Failed(error) if container.runtime().kind != runtime => {
-                tracing::warn!(target: "containers.runtime", session = %self.id, name = %container.name, %error,
-                    "left the old sandbox container on another runtime");
-                Teardown::AlreadyGone
+            Teardown::Failed(error)
+                if container.runtime().kind != runtime
+                    || (container.runtime().is_recorded()
+                        && matches!(error, DockerError::NotInstalled)) =>
+            {
+                self.left_behind(container, &error)
             }
             outcome => outcome,
         })
+    }
+
+    fn left_behind(
+        &self,
+        container: &DockerContainer,
+        error: &containers::error::DockerError,
+    ) -> containers::Teardown {
+        tracing::warn!(target: "containers.runtime", session = %self.id, name = %container.name, %error,
+            "left the old sandbox container behind");
+        containers::Teardown::AlreadyGone
+    }
+
+    /// Drops every record of the session's container once it was discarded on purpose. Records
+    /// that are only missing or disagree keep counting, see [`Self::recorded_containers`].
+    pub(crate) fn forget_sandbox_container(&mut self) {
+        self.sandbox_pin = None;
+        self.sandbox_launch = None;
+        if let Some(checkpoint) = self.native_birth_checkpoint.as_mut() {
+            checkpoint.sandbox_launch = None;
+        }
+        let handoff = self.terminal_handoff.as_mut();
+        if let Some(launch) = handoff.and_then(|handoff| handoff.launch.as_mut()) {
+            launch.sandbox_launch = None;
+        }
+        if let Some(sandbox) = self.sandbox_info.as_mut() {
+            sandbox.container_id = None;
+        }
+    }
+
+    /// [`Self::forget_sandbox_container`], also in the store.
+    pub(super) fn forget_discarded_container(&mut self, store: &dyn SessionStore) -> Result<()> {
+        self.forget_sandbox_container();
+        store.commit_metadata(&mut |rows, _| {
+            if let Some(row) = rows.iter_mut().find(|row| row.id == self.id) {
+                row.forget_sandbox_container();
+            }
+            Ok(())
+        })
+    }
+
+    /// Clears the record of a launch the row no longer describes, but keeps its Apple container
+    /// on record.
+    pub(super) fn retire_sandbox_launch(&mut self) {
+        let Some(launch) = self.sandbox_launch.take() else {
+            return;
+        };
+        let container = launch.container;
+        if container.runtime.runtime().file_mount_drops_directory() {
+            if let Some(sandbox) = self.sandbox_info.as_mut() {
+                sandbox.container_id = Some(container.id.clone());
+            }
+            self.sandbox_pin = Some(super::SandboxPin {
+                runtime: container.runtime,
+                container_id: container.id,
+            });
+        }
+    }
+
+    /// Takes the container `built` launches in. Its launch checked every older one.
+    pub fn adopt_built_sandbox(&mut self, built: &Self) {
+        self.sandbox_info.clone_from(&built.sandbox_info);
+        self.sandbox_pin.clone_from(&built.sandbox_pin);
+        self.sandbox_launch.clone_from(&built.sandbox_launch);
     }
 
     /// Refuses a launch while a container on another runtime holds, or may hold, the only copy.
@@ -690,6 +766,9 @@ impl Instance {
             .and_then(|s| s.container_id.clone());
         if let Some(id) = id {
             self.sandbox_pin = container.pin(&id, self.sandbox_pin.as_ref(), None);
+            // A record of another container is older, and that one was checked above.
+            self.sandbox_launch
+                .take_if(|launch| launch.container.id != id);
         }
         self.reconcile_container_workdir(container);
         container_config::ensure_folder_trust_config_for_active_agent(
@@ -1108,6 +1187,8 @@ impl Instance {
         );
 
         self.sandbox_pin = container.pin(&container_id, None, Some(&config));
+        // Every older container was checked above, and nothing ran in this one yet.
+        self.sandbox_launch = None;
         if let Some(ref mut sandbox) = self.sandbox_info {
             sandbox.container_id = Some(container_id);
             // Pin the workdir to exactly what the container was built with, so

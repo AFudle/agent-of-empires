@@ -353,8 +353,7 @@ fn record_built_sandbox(store: &NativeSessionStore, instance: &Instance) -> Resu
                 && row.agent_provider == instance.agent_provider,
             crate::session::LifecycleReservationError::Superseded
         );
-        row.sandbox_info = instance.sandbox_info.clone();
-        row.sandbox_pin = instance.sandbox_pin.clone();
+        row.adopt_built_sandbox(instance);
         Ok(())
     })?;
     store

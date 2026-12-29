@@ -2343,8 +2343,8 @@ pub(crate) fn reset_sandbox_container(
     let id = session_id.to_string();
     let cleared = storage.update(|instances, _groups| {
         if let Some(inst) = instances.iter_mut().find(|i| i.id == id) {
+            inst.forget_sandbox_container();
             if let Some(sandbox) = inst.sandbox_info.as_mut() {
-                sandbox.container_id = None;
                 sandbox.container_workdir = None;
             }
         }

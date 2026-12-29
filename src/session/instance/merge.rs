@@ -299,7 +299,7 @@ impl Instance {
         self.resume_binding = None;
         self.active_execution = None;
         self.unresolved_launch = None;
-        self.sandbox_launch = None;
+        self.retire_sandbox_launch();
         self.terminal_rebind_pending = false;
     }
 
@@ -391,7 +391,7 @@ impl Instance {
         // Both name a launch of the outgoing tool, which says nothing about a restored conversation.
         self.unwritten_pin = None;
         self.launch_declaration = None;
-        self.sandbox_launch = None;
+        self.retire_sandbox_launch();
         self.acp_effort = None;
         self.acp_model_config.clear();
         self.agent_model = None;
@@ -743,6 +743,16 @@ mod tests {
         }
         live.swap_tool("codex");
         assert_eq!(live.sandbox_launch, None);
+
+        // The tool changed, but an Apple container it ran in may still hold the conversation.
+        let mut launch = record("launch-3");
+        launch.container.runtime.kind = crate::session::ContainerRuntimeName::AppleContainer;
+        let id = launch.container.id.clone();
+        live.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+        live.sandbox_launch = Some(launch);
+        live.rebind_terminal_tool_fresh("codex");
+        assert_eq!(live.sandbox_launch, None);
+        assert_eq!(live.sandbox_containers()[0].name, id);
     }
 
     fn patch(

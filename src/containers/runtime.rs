@@ -92,9 +92,23 @@ impl ContainerRuntime {
         self.base.file_mount_drops_directory
     }
 
-    /// Whether the runtime's program is found, without running it.
-    pub fn is_on_path(&self) -> bool {
-        which::which(self.base.binary).is_ok()
+    /// The runtime as a stored row recorded it.
+    pub(super) fn recorded(snapshot: &super::RuntimeExecutionSnapshot) -> Self {
+        let mut runtime = snapshot.runtime();
+        runtime.base.recorded = Some(std::sync::Arc::new(snapshot.clone()));
+        runtime
+    }
+
+    pub fn is_recorded(&self) -> bool {
+        self.base.recorded.is_some()
+    }
+
+    /// Whether the runtime's program is there, without running it.
+    pub fn is_installed(&self) -> bool {
+        match &self.base.recorded {
+            Some(recorded) => recorded.program.is_file(),
+            None => which::which(self.base.binary).is_ok(),
+        }
     }
 
     pub fn is_available(&self) -> bool {
@@ -182,7 +196,7 @@ impl ContainerRuntime {
         mut now: impl FnMut() -> Instant + Send + 'static,
     ) -> image_pull::Waiter {
         let runtime = ContainerRuntime {
-            base: self.base,
+            base: self.base.clone(),
             kind: self.kind,
         };
         let pulled = image.to_string();
@@ -1130,7 +1144,7 @@ struct RuntimeImages<'a> {
 
 impl super::sandbox_image::ImageSource for RuntimeImages<'_> {
     fn exists_locally(&self, image: &str) -> bool {
-        let base = self.runtime.base;
+        let base = &self.runtime.base;
         let exists = base.image_exists_locally(image);
         if exists {
             tracing::info!(target: "containers.runtime", "Using local {} image '{}'", base.name, image);

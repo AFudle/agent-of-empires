@@ -38,9 +38,8 @@ pub(crate) fn run_container_script(
         .map(|arg| (*arg).to_owned())
         .collect();
     let argv = container.build_exec_argv("", &script);
-    let (program, args) = argv.split_first().context("empty container command")?;
-    let mut command = std::process::Command::new(program);
-    command.args(args).stdin(std::process::Stdio::null());
+    let mut command = container.runtime().base.command();
+    command.args(&argv[1..]).stdin(std::process::Stdio::null());
     crate::process::run_with_timeout(&mut command, CONTAINER_SCRIPT_TIMEOUT)?
         .context("the container runtime did not answer in time")
 }

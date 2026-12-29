@@ -2990,8 +2990,10 @@ command = "prime-agent"
                 plugin: "recovered-plugin".into(),
                 command: "claude".into(),
             };
-            let sandbox_launch =
+            let mut sandbox_launch =
                 crate::session::test_support::sandbox_launch_record(root.path(), "recovered");
+            sandbox_launch.container.runtime.kind =
+                crate::session::ContainerRuntimeName::AppleContainer;
             storage
                 .update(|rows, _| {
                     let stored = rows.iter_mut().find(|stored| stored.id == row.id).unwrap();
@@ -3045,6 +3047,11 @@ command = "prime-agent"
                 }
             );
             assert_eq!(stored.launch_declaration, matches.then_some(declaration));
+            // The recovery stores no container id, so the launch alone names the container.
+            assert_eq!(
+                stored.sandbox_container().name == sandbox_launch.container.id,
+                matching_receipt.is_some()
+            );
             assert_eq!(stored.sandbox_launch, matches.then_some(sandbox_launch));
             let current = row.capture_revival_target().unwrap().unwrap();
             assert_eq!(current.pane.identity, receipt.identity);
