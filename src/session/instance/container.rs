@@ -694,7 +694,8 @@ impl Instance {
         self.sandbox_launch.clone_from(&built.sandbox_launch);
     }
 
-    /// Refuses a launch while a container on another runtime holds, or may hold, the only copy.
+    /// Refuses a launch while a container it does not reach holds, or may hold, the only copy.
+    /// Selecting the same runtime proves nothing: its program may not see a recorded container.
     fn ensure_no_only_copy_elsewhere(
         &self,
         previous: &[DockerContainer],
@@ -702,7 +703,14 @@ impl Instance {
     ) -> Result<(), SandboxRefusal> {
         previous
             .iter()
-            .filter(|container| container.runtime().kind != launch.runtime().kind)
+            .filter(|container| {
+                container.runtime().kind != launch.runtime().kind
+                    || (container.runtime().is_recorded()
+                        && !matches!(
+                            launch.runtime().does_container_exist(&container.name),
+                            Ok(true)
+                        ))
+            })
             .try_for_each(|container| {
                 if self.terminal_destination_preflight {
                     unmounted_store::ensure_removable(container, &self.id)

@@ -5341,20 +5341,31 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
     };
     present("id only");
     record_apple_runtime(home.path());
-    for evidence in APPLE_RECORDS {
-        present(evidence);
+    let use_runtime = |runtime| {
+        crate::session::config::update_config(|c| c.sandbox.container_runtime = runtime).unwrap();
+    };
+    // Also with Apple Container selected: its `container` on the `PATH` finds nothing.
+    let selected = [
+        ContainerRuntimeName::Docker,
+        ContainerRuntimeName::AppleContainer,
+    ];
+    for runtime in selected {
+        use_runtime(runtime);
+        for evidence in APPLE_RECORDS {
+            present(evidence);
+        }
     }
     // Another `container` that knows no such container is no answer for the recorded one.
     std::fs::remove_file(home.path().join("recorded/container")).unwrap();
-    for evidence in APPLE_RECORDS {
-        assert_guarded(evidence, "moved", "couldn't check", "Recreate container");
+    for runtime in selected {
+        use_runtime(runtime);
+        for evidence in APPLE_RECORDS {
+            assert_guarded(evidence, "moved", "couldn't check", "Recreate container");
+        }
     }
     let replaced = reloaded_with_apple_evidence(&row, "pin, other id", home.path());
     assert!(replaced.ensure_sandbox_removable().is_ok());
     // A start on the Apple Container installed elsewhere refreshes the record.
-    let use_runtime = |runtime| {
-        crate::session::config::update_config(|c| c.sandbox.container_runtime = runtime).unwrap();
-    };
     let bin = home.path().join("bin/container");
     std::fs::copy(home.path().join("recorded/real"), &bin).unwrap();
     use_runtime(ContainerRuntimeName::AppleContainer);
