@@ -214,6 +214,33 @@ fn served_store_path(profile: &str, agent: &str, store: &str) -> anyhow::Result<
     Ok((served == store).then_some(path))
 }
 
+/// The servers `agent` has now in `store`, from the reader that listed them. `None` when `store`
+/// or its settings are no longer the served ones.
+fn drift_read(
+    profile: &str,
+    agent: &str,
+    store: &str,
+    provider: native_data::ProviderRead,
+) -> anyhow::Result<Option<anyhow::Result<mcp_model::NativeRead>>> {
+    let profile_opt = (!profile.is_empty()).then_some(profile);
+    let provider = provider.if_current(agent, profile_opt, Some(&surface_cwd()));
+    if let Some(Err(e)) = &provider {
+        tracing::warn!(target: "acp.mcp", %agent, error = %format_args!("{e:#}"), "reading native MCP servers failed");
+        if e.is::<native_data::SettingsChanged>() {
+            return Ok(None);
+        }
+    }
+    let Some(path) = served_store_path(profile, agent, store)? else {
+        return Ok(None);
+    };
+    let read = provider.unwrap_or_else(|| mcp_model::read_native_at(agent, path, None));
+    // The path can change between the check above and this read.
+    if read.as_ref().is_ok_and(|read| read.store != store) {
+        return Ok(None);
+    }
+    Ok(Some(read))
+}
+
 fn stale() -> axum::response::Response {
     (
         StatusCode::CONFLICT,
@@ -277,26 +304,10 @@ pub async fn resolve_mcp_conflict(
         .blocking_on_served_profile(move |profile| {
             // Re-resolve the current conflicts and find the one for `name`; the
             // fingerprint guard in resolve_conflict rejects a stale resolution.
-            let profile_opt = (!profile.is_empty()).then_some(profile);
-            let provider = provider.if_current(&body.agent, profile_opt, Some(&surface_cwd()));
-            if let Some(Err(e)) = &provider {
-                tracing::warn!(target: "acp.mcp", agent = %body.agent, error = %format_args!("{e:#}"), "reading native MCP servers failed");
-                if e.is::<native_data::SettingsChanged>() {
-                    return Ok(mcp_state::ResolveStatus::Stale);
-                }
-            }
-            let Some(path) = served_store_path(profile, &body.agent, &body.store)? else {
+            let Some(read) = drift_read(profile, &body.agent, &body.store, provider)? else {
                 return Ok(mcp_state::ResolveStatus::Stale);
             };
-            let read = match provider {
-                Some(read) => read?,
-                None => mcp_model::read_native_at(&body.agent, path, None)?,
-            };
-            // The path can change between the check above and this read.
-            if read.store != body.store {
-                return Ok(mcp_state::ResolveStatus::Stale);
-            }
-            let reconcile = mcp_state::reconcile_agent(&body.agent, &read)?;
+            let reconcile = mcp_state::reconcile_agent(&body.agent, &read?)?;
             let Some(conflict) = reconcile
                 .conflicts
                 .into_iter()
@@ -338,19 +349,23 @@ pub async fn keep_mcp_server(
         return bad_body();
     };
     let (agent, server) = (body.agent.clone(), name.clone());
+    let asked = native_data::read_mcp_settled(|| {
+        let agent = body.agent.clone();
+        state.blocking_on_served_profile(move |profile| native_call(agent, profile))
+    })
+    .await;
+    let Ok((_, provider)) = asked else {
+        return internal_error();
+    };
     let result = state
         .blocking_on_served_profile(move |profile| {
-            let Some(path) = served_store_path(profile, &body.agent, &body.store)? else {
-                return Ok(None);
-            };
-            // A list with this row can't be current while the native file is broken, and the
-            // path can change between the check above and this read.
-            let Ok(read) = mcp_model::read_native_at(&body.agent, path, None) else {
+            // A list with this row can't be current while its servers can't be read.
+            let Some(Ok(read)) = drift_read(profile, &body.agent, &body.store, provider)? else {
                 return Ok(None);
             };
             // Keeping a server added back since the list was shown would promote the old
             // definition over the new one.
-            if read.store != body.store || mcp_state::is_added_back(&read, &name) {
+            if mcp_state::is_added_back(&read, &name) {
                 return Ok(None);
             }
             mcp_state::keep_removed(&body.agent, &body.store, &name).map(Some)
@@ -1260,6 +1275,14 @@ mod tests {
 
         let body = json!({"agent": "claude", "winner": "native", "store": view["nativeStore"],
             "fingerprint": view["conflicts"][0]["fingerprint"]});
+        // Added back in the plugin's list, or unknown because the plugin fails.
+        for reply in [Some(json!({"servers": {"fs": new, "k": new}})), None] {
+            provider.answer(reply);
+            let uri = "/api/mcp/servers/k/keep";
+            let reply = call(&f.app, Method::POST, uri, body.clone()).await;
+            assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+        }
+        provider.answer(Some(json!({"servers": {"fs": new}})));
         for action in ["fs/resolve", "k/keep", "d/drop"] {
             let uri = format!("/api/mcp/servers/{action}");
             let reply = call(&f.app, Method::POST, &uri, body.clone()).await;
