@@ -156,6 +156,7 @@ pub struct AcpTranscript {
 #[derive(Debug, Clone)]
 pub struct ToolCallRow {
     pub name: String,
+    pub tool_name: Option<String>,
     /// ACP `ToolKind` lowercased (`read` / `edit` / `delete` / `execute`
     /// / …), forwarded from `ToolCall::kind`. Drives the per-kind
     /// renderer in `render_tool_lines`; empty string falls back to the
@@ -590,6 +591,7 @@ mod tests {
             started_at: Timestamp::now(),
             parent_tool_call_id: None,
             memory_recall: None,
+            tool_name: None,
             tool_presentation: None,
             diffs: Vec::new(),
         }

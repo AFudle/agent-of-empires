@@ -52,7 +52,11 @@ pub(crate) const ARGS_CUT_MARKER: &str = "\u{2026}[truncated]";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
+    /// The ACP `title`: display text, often a sentence or the command.
     pub name: String,
+    /// The ACP `name`: which tool ran, when the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
     /// ACP `ToolKind`, lowercased.
     #[serde(default)]
     pub kind: String,
@@ -1223,6 +1227,9 @@ pub enum Event {
         /// Adopted only while the call has no parent yet.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_tool_call_id: Option<String>,
+        /// Replaces the call's tool name when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_name: Option<String>,
         /// A header the agent profile builds once the call's input arrives.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_presentation: Option<ToolPresentation>,
@@ -1704,6 +1711,7 @@ impl AcpState {
                 started_at,
                 diffs,
                 parent_tool_call_id,
+                tool_name,
                 tool_presentation,
             } => {
                 if let Some(tool) = self
@@ -1730,6 +1738,9 @@ impl AcpState {
                     }
                     if tool.parent_tool_call_id.is_none() {
                         tool.parent_tool_call_id = parent_tool_call_id;
+                    }
+                    if tool_name.is_some() {
+                        tool.tool_name = tool_name;
                     }
                     tool.tool_presentation = ToolPresentation::merged(
                         tool_presentation.as_ref(),
@@ -2496,6 +2507,7 @@ pub mod test_support {
                 started_at: crate::time::Timestamp::default(),
                 parent_tool_call_id: None,
                 memory_recall: None,
+                tool_name: None,
                 tool_presentation: None,
                 diffs: Vec::new(),
             },
@@ -2576,6 +2588,7 @@ mod tests {
                 started_at: crate::time::Timestamp::now(),
                 parent_tool_call_id: None,
                 memory_recall: None,
+                tool_name: None,
                 tool_presentation: None,
                 diffs: Vec::new(),
             },
@@ -2907,6 +2920,7 @@ mod tests {
             started_at: Timestamp::now(),
             parent_tool_call_id: None,
             memory_recall: None,
+            tool_name: None,
             tool_presentation: None,
             diffs: Vec::new(),
         };
@@ -3186,6 +3200,7 @@ mod tests {
             started_at: Timestamp::now(),
             parent_tool_call_id: None,
             memory_recall: None,
+            tool_name: None,
             tool_presentation: None,
             diffs: Vec::new(),
         }
@@ -3404,6 +3419,7 @@ mod tests {
             started_at: None,
             diffs: None,
             parent_tool_call_id: None,
+            tool_name: None,
             tool_presentation: None,
         };
         assert!(

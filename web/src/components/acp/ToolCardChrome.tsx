@@ -11,12 +11,29 @@ import {
   type CSSProperties,
   type SetStateAction,
 } from "react";
-import { ArrowUpRight, ChevronDown } from "lucide-react";
+import {
+  Activity,
+  ArrowUpRight,
+  Brain,
+  Calendar,
+  CalendarPlus,
+  CalendarX,
+  ChevronDown,
+  Clock,
+  Plug,
+  Search,
+  Send,
+  Sparkles,
+  Square,
+  Workflow,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
 
 import { useShikiTheme } from "../../hooks/useShikiTheme";
 import { parseJsonObject } from "../../lib/acpArgs";
 import { useAcpPrefs } from "../../lib/acpPrefs";
-import type { ActivityRow, ToolCall } from "../../lib/acpTypes";
+import type { ActivityRow, ToolCall, ToolPresentation } from "../../lib/acpTypes";
 import { hasAnsi, parseAnsi, type AnsiSegment, type AnsiStyle } from "../../lib/ansi";
 import { highlightSnippet, peekHighlight } from "../../lib/snippetHighlighter";
 import { useAcpFileRef } from "./AcpFileRefContext";
@@ -45,6 +62,7 @@ export function isAcpBookkeepingKey(key: string): boolean {
     key === "_aoe_title" ||
     key === "_aoe_started_at" ||
     key === "_aoe_parent_tool_call_id" ||
+    key === "_aoe_tool_name" ||
     key === "_aoe_raw_tool_name" ||
     key === "_aoe_diffs" ||
     key === "_aoe_tool_presentation" ||
@@ -136,7 +154,26 @@ function StatusBadge({ status }: { status: Status }) {
   return <span className="text-[11px] md:text-meta text-text-dim">{status === "stopped" ? "stopped" : "done"}</span>;
 }
 
+const PRESENTATION_ICONS: Record<string, LucideIcon> = {
+  activity: Activity,
+  brain: Brain,
+  calendar: Calendar,
+  "calendar-plus": CalendarPlus,
+  "calendar-x": CalendarX,
+  clock: Clock,
+  plug: Plug,
+  search: Search,
+  send: Send,
+  sparkles: Sparkles,
+  square: Square,
+  workflow: Workflow,
+};
+
 interface CardChromeProps {
+  /** A header the agent or its profile described; each part it sets replaces the card's own. */
+  header?: ToolPresentation | null;
+  /** The card's own primary text, for a body that does not repeat it: shown there when `header` replaces it. */
+  target?: React.ReactNode;
   status: Status;
   icon: React.ReactNode;
   label: string;
@@ -158,11 +195,13 @@ interface CardChromeProps {
 }
 
 export function CardChrome({
+  header,
+  target,
   status,
-  icon,
-  label,
-  primary,
-  meta,
+  icon: ownIcon,
+  label: ownLabel,
+  primary: ownPrimary,
+  meta: ownMeta,
   expanded,
   onToggle,
   body,
@@ -176,6 +215,19 @@ export function CardChrome({
   const Header = onToggle ? "button" : "div";
   const showNeutral = neutralOnDone === true && status !== "running";
   const toolId = useToolId();
+  const HeaderIcon = header?.icon
+    ? ((Object.hasOwn(PRESENTATION_ICONS, header.icon) ? PRESENTATION_ICONS[header.icon] : undefined) ?? Wrench)
+    : null;
+  const icon = HeaderIcon ? <HeaderIcon className="h-3.5 w-3.5" /> : ownIcon;
+  const label = header?.label || ownLabel;
+  const primary = header?.primary || ownPrimary;
+  const meta = header?.chips?.length
+    ? header.chips.map((chip, i) => (
+        <span key={`${i}-${chip}`} className="hidden md:inline text-[11px] md:text-meta text-text-dim tabular-nums">
+          {chip}
+        </span>
+      ))
+    : ownMeta;
   return (
     <div
       data-tool-id={toolId ?? undefined}
@@ -204,6 +256,11 @@ export function CardChrome({
         )}
       </Header>
       {subBody}
+      {expanded && header?.primary && target && (
+        <div className="border-t border-surface-800 px-3 py-1 font-mono text-xs md:text-meta text-text-secondary break-all">
+          {target}
+        </div>
+      )}
       {expanded && body}
     </div>
   );

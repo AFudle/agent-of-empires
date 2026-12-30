@@ -2899,6 +2899,7 @@ fn tool_card_from_rows(
         name: tool
             .map(|t| t.name.clone())
             .unwrap_or_else(|| start.text.clone()),
+        tool_name: tool.and_then(|t| t.tool_name.clone()),
         kind: tool.map(|t| t.kind.clone()).unwrap_or_default(),
         args: tool.map(|t| t.args_preview.clone()).unwrap_or_default(),
         diffs: tool.map(|t| t.diffs.clone()).unwrap_or_default(),
@@ -2977,6 +2978,8 @@ fn render_tool_lines(
     {
         return vec![compact_tool_line(tool, theme, path_roots, tool_diffs)];
     }
+    let args = parse_args_object(&tool.args);
+    let own_name = own_tool_name(tool, args.as_ref());
     let mut lines = Vec::new();
     let mut header = format!(
         "tool {} · {}",
@@ -2988,12 +2991,12 @@ fn render_tool_lines(
                 ToolOutcome::Error => "✗",
             },
         },
-        tool_title(tool)
+        tool_title(tool, own_name)
     );
-    if let Some(primary) = presented_primary(tool) {
+    if let Some(primary) = header_primary(tool, own_name) {
         header.push_str(&format!(" · {primary}"));
     }
-    for chip in presentation(tool).into_iter().flat_map(|p| &p.chips) {
+    for chip in tool.presentation.iter().flat_map(|p| &p.chips) {
         header.push_str(&format!(" [{chip}]"));
     }
     lines.push(Line::from(Span::styled(
@@ -3012,7 +3015,6 @@ fn render_tool_lines(
         return lines;
     }
 
-    let args = parse_args_object(&tool.args);
     let body = match tool.kind.as_str() {
         "edit" | "write" => render_edit_body(args.as_ref(), theme, path_roots, tool_diffs),
         "execute" => render_execute_body(args.as_ref(), tool),
@@ -3031,7 +3033,8 @@ fn compact_tool_line(
     tool_diffs: &RefCell<DiffMemo>,
 ) -> Line<'static> {
     let args = parse_args_object(&tool.args);
-    let target = if let Some(primary) = presented_primary(tool) {
+    let own_name = own_tool_name(tool, args.as_ref());
+    let target = if let Some(primary) = header_primary(tool, own_name) {
         Some(primary.to_string())
     } else if let Some(diff) = tool.diffs.first() {
         Some(relative_display_path(&diff.path, path_roots))
@@ -3041,7 +3044,7 @@ fn compact_tool_line(
     let mut spans = vec![
         Span::styled("✓ ", Style::default().fg(theme.running)),
         Span::styled(
-            tool_title(tool),
+            tool_title(tool, own_name),
             Style::default().add_modifier(Modifier::BOLD),
         ),
     ];
@@ -3058,7 +3061,7 @@ fn compact_tool_line(
             Style::default().fg(theme.hint),
         ));
     }
-    for chip in presentation(tool).into_iter().flat_map(|p| &p.chips) {
+    for chip in tool.presentation.iter().flat_map(|p| &p.chips) {
         spans.push(Span::styled(
             format!(" [{chip}]"),
             Style::default().fg(theme.dimmed),
@@ -3067,23 +3070,57 @@ fn compact_tool_line(
     Line::from(spans)
 }
 
-/// Only an "other" call takes a header; every other kind keeps its own rendering.
-fn presentation(tool: &ToolCallRow) -> Option<&crate::acp::state::ToolPresentation> {
-    tool.presentation.as_ref().filter(|_| tool.kind == "other")
+/// The tool name when the call's kind does not say what ran: no known kind, an `execute`
+/// with input but no command, or a `fetch` with input but no URL. Mirrors `lacksTarget`
+/// in the web's ToolCards.tsx.
+fn own_tool_name<'a>(
+    tool: &'a ToolCallRow,
+    args: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<&'a str> {
+    let name = tool
+        .tool_name
+        .as_deref()
+        .filter(|name| *name != tool.name)?;
+    let lacks = |target: &[&str], context: &[&str]| {
+        args.is_some_and(|args| {
+            args.keys()
+                .any(|k| !k.starts_with("_aoe_") && !context.contains(&k.as_str()))
+                && !target.iter().any(|k| args.contains_key(*k))
+        })
+    };
+    let unnamed = match tool.kind.as_str() {
+        "execute" => lacks(CMD_KEYS, &["cwd", "description", "timeout"]),
+        "fetch" => lacks(&["url", "uri", "endpoint"], &[]),
+        "read" | "edit" | "write" | "delete" | "search" | "think" => false,
+        _ => true,
+    };
+    unnamed.then_some(name)
 }
 
-fn tool_title(tool: &ToolCallRow) -> String {
-    presentation(tool)
-        .and_then(|p| p.label.as_deref())
-        .filter(|label| !label.is_empty())
+fn presented_label(tool: &ToolCallRow) -> Option<&str> {
+    let label = tool.presentation.as_ref()?.label.as_deref()?;
+    (!label.is_empty()).then_some(label)
+}
+
+fn tool_title(tool: &ToolCallRow, own_name: Option<&str>) -> String {
+    presented_label(tool)
+        .or(own_name)
         .unwrap_or(&tool.name)
         .to_string()
 }
 
-fn presented_primary(tool: &ToolCallRow) -> Option<&str> {
-    presentation(tool)
+/// The header's primary text, else the first line of the title when the tool name took
+/// its place.
+fn header_primary<'a>(tool: &'a ToolCallRow, own_name: Option<&str>) -> Option<&'a str> {
+    tool.presentation
+        .as_ref()
         .and_then(|p| p.primary.as_deref())
         .filter(|primary| !primary.is_empty())
+        .or_else(|| {
+            (own_name.is_some() && presented_label(tool).is_none())
+                .then(|| tool.name.lines().next())
+                .flatten()
+        })
 }
 
 struct ToolDiff {
@@ -4252,6 +4289,7 @@ mod tests {
     fn presentation_replaces_the_tool_name_and_target() {
         let tool = ToolCallRow {
             name: "mcp__x__do".into(),
+            tool_name: None,
             kind: "other".into(),
             args: "{}".into(),
             diffs: Vec::new(),
@@ -4274,7 +4312,24 @@ mod tests {
             ..tool
         };
         let line = compact_tool_line(&edit, &Theme::default(), None, &memo);
-        assert_eq!(line_text(&line), "✓ mcp__x__do");
+        assert_eq!(line_text(&line), "✓ Search · needle [3 hits]");
+        // Without a header, the tool name leads only when the kind does not say what ran.
+        for (args, expected) in [
+            (r#"{"code":"1+1"}"#, "✓ eval · [js] 1+1"),
+            (r#"{"command":"ls"}"#, "✓ [js] 1+1\n2 · ls"),
+        ] {
+            let call = ToolCallRow {
+                name: "[js] 1+1\n2".into(),
+                tool_name: Some("eval".into()),
+                kind: "execute".into(),
+                args: args.into(),
+                diffs: Vec::new(),
+                presentation: None,
+                completed: edit.completed.clone(),
+            };
+            let line = compact_tool_line(&call, &Theme::default(), None, &memo);
+            assert_eq!(line_text(&line), expected);
+        }
     }
 
     fn tool_event(id: &str, name: &str, parent: Option<&str>) -> Event {
@@ -4288,6 +4343,7 @@ mod tests {
                 started_at: crate::time::Timestamp::now(),
                 parent_tool_call_id: parent.map(Into::into),
                 memory_recall: None,
+                tool_name: None,
                 tool_presentation: None,
                 diffs: Vec::new(),
             },
@@ -4307,6 +4363,7 @@ mod tests {
             started_at: crate::time::Timestamp::now(),
             parent_tool_call_id: None,
             memory_recall: None,
+            tool_name: None,
             tool_presentation: None,
             diffs: vec![crate::acp::state::DiffPreview {
                 path: format!("src/f{n}.rs"),
@@ -4541,6 +4598,7 @@ mod tests {
                         started_at: crate::time::Timestamp::now(),
                         parent_tool_call_id: None,
                         memory_recall: None,
+                        tool_name: None,
                         tool_presentation: None,
                         diffs: if edit {
                             vec![crate::acp::state::DiffPreview {
