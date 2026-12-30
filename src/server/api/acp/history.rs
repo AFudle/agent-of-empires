@@ -618,14 +618,14 @@ pub struct ImportableSessionsQuery {
     pub profile: Option<String>,
 }
 
-/// Native sessions `agent` can import, newest first, minus the ones AoE owns. An agent answers ACP
-/// `session/list`, else the plugin that owns it. Claude has no `session/list` here, since its
-/// import needs a store binding: its plugin answers, else AoE scans its disk store. `namespace`
-/// is released before the plugin is asked, which can take a minute.
+/// Lists sessions the agent can import for the picker or for the proposed `import` launch.
+/// Claude needs a store binding, so its plugin answers or AoE scans its disk store.
+/// Release `namespace` before asking a native provider, which can take a minute.
 pub(crate) async fn importable_sessions(
     state: &AppState,
     agent: &str,
     profile: &str,
+    import: Option<crate::acp::session_listing::ImportLaunch>,
     namespace: Option<tokio::sync::RwLockReadGuard<'_, ()>>,
 ) -> Result<crate::session::import::ImportableList, crate::acp::acp_client::ListSessionsError> {
     use crate::acp::acp_client::ListSessionsError;
@@ -643,7 +643,8 @@ pub(crate) async fn importable_sessions(
     };
     let claude = matches!(agent, "claude" | "claude-code");
     if !claude {
-        match crate::acp::session_listing::list_agent_sessions(agent, profile, &owned).await {
+        match crate::acp::session_listing::list_agent_sessions(agent, profile, import, &owned).await
+        {
             Err(ListSessionsError::Unsupported) => {}
             listed => {
                 let listed = listed?;
@@ -714,7 +715,8 @@ pub(crate) fn list_error_response(e: crate::acp::acp_client::ListSessionsError) 
         E::NotInstalled => (StatusCode::BAD_REQUEST, "agent_not_installed"),
         E::NotAllowed => (StatusCode::FORBIDDEN, "agent_not_allowed"),
         E::Unsupported => (StatusCode::UNPROCESSABLE_ENTITY, "list_unsupported"),
-        E::Timeout(_) | E::Failed(_) => (StatusCode::BAD_GATEWAY, "list_failed"),
+        E::OtherAdapter => (StatusCode::UNPROCESSABLE_ENTITY, "import_other_adapter"),
+        E::PluginChanged | E::Timeout(_) | E::Failed(_) => (StatusCode::BAD_GATEWAY, "list_failed"),
     };
     crate::server::api::api_error(status, code, e.to_string())
 }
@@ -740,7 +742,7 @@ pub async fn list_importable_sessions(
         return resp;
     }
     let profile = profile.unwrap_or_else(|| state.served_profile().clone());
-    match importable_sessions(&state, &q.agent, &profile, Some(namespace)).await {
+    match importable_sessions(&state, &q.agent, &profile, None, Some(namespace)).await {
         Ok(list) => Json(list).into_response(),
         Err(e) => list_error_response(e),
     }
@@ -1031,7 +1033,7 @@ done
             { "id": "relative", "cwd": "work" },
             { "cwd": "/work" },
         ] })));
-        let list = importable_sessions(&state, "claude", "", None)
+        let list = importable_sessions(&state, "claude", "", None, None)
             .await
             .unwrap();
         let [session] = list.sessions.as_slice() else {
@@ -1048,7 +1050,7 @@ done
 
         // Nothing is listed for a store the settings left during the call.
         *provider.during_call.lock().unwrap() = Some(|| std::env::remove_var("CLAUDE_CONFIG_DIR"));
-        let moved = importable_sessions(&state, "claude", "", None).await;
+        let moved = importable_sessions(&state, "claude", "", None, None).await;
         assert!(moved.unwrap_err().to_string().contains("settings"));
 
         // Neither a failed call nor a reply with no usable entry reads as an empty store.
@@ -1057,7 +1059,7 @@ done
             Some(serde_json::json!({ "sessions": [{ "cwd": "/work" }] })),
         ] {
             provider.answer(reply);
-            let error = importable_sessions(&state, "claude", "", None)
+            let error = importable_sessions(&state, "claude", "", None, None)
                 .await
                 .unwrap_err()
                 .to_string();
