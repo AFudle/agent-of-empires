@@ -1800,11 +1800,32 @@ fn web_start_guard_skips_core_and_lifecycle_commands() {
 #[error("Local daemon autostart is disabled; start one with `aoe serve --core-only`")]
 pub(crate) struct LocalAutostartDisabled;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AutostartedDaemon {
+    pub(crate) pid: u32,
+    pub(crate) notice: Option<String>,
+}
+
+fn retained_launch_autostart_notice(args: &ServeArgs) -> Option<String> {
+    retained_launch().ok()?;
+    Some(format_retained_launch_notice(args))
+}
+
+fn format_retained_launch_notice(args: &ServeArgs) -> String {
+    let remote_access_on =
+        !args.core_only && (args.remote || args.tailnet || !host_is_localhost(args.host()));
+    if remote_access_on {
+        "Started the Daemon from saved settings; a retained launch is still saved. Run `aoe serve --rollback` to restore the previous launch.".to_owned()
+    } else {
+        "Started the local Daemon from saved settings; remote access is off. Run `aoe serve --rollback` to restore the previous launch.".to_owned()
+    }
+}
+
 /// `None` selects read acquisition; `Some` preserves native profile admission.
 pub(crate) async fn ensure_local_daemon(
     native_profile: Option<&str>,
     allow_start: bool,
-) -> Result<(crate::daemon::DaemonEndpoint, Option<u32>)> {
+) -> Result<(crate::daemon::DaemonEndpoint, Option<AutostartedDaemon>)> {
     use clap::Parser;
     let transaction = crate::daemon::lifecycle::Transaction::acquire().await?;
     let existing = match daemon_status() {
@@ -1864,7 +1885,8 @@ pub(crate) async fn ensure_local_daemon(
                 )
             }
         })?;
-        daemon_pid()
+        let notice = retained_launch_autostart_notice(&args);
+        daemon_pid().map(|pid| AutostartedDaemon { pid, notice })
     } else {
         None
     };
@@ -1878,7 +1900,7 @@ pub(crate) async fn ensure_local_daemon(
             .map_err(|error| pin_protocol_skew(error, existing))?;
     } else {
         let pid = existing
-            .or(started)
+            .or(started.as_ref().map(|started| started.pid))
             .context("Local daemon has no verified owner after startup")?;
         anyhow::ensure!(
             crate::daemon::local_daemon_ready(&client, pid).await?,
