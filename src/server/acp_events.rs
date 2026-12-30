@@ -4,7 +4,6 @@
 use crate::server::push::{publish_boot_seed, publish_status_change, StatusChange};
 use crate::session::Instance;
 use crate::session::Status;
-use anyhow::Context as _;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, RwLock};
@@ -67,6 +66,11 @@ fn assignment_listener_gate_for_test(session_id: &str, seq: Option<u64>) -> Assi
 
 #[cfg(test)]
 struct AssignmentApplicationAck(Option<tokio::sync::oneshot::Sender<()>>);
+
+#[cfg(test)]
+type LogMatchApplicationAck = AssignmentApplicationAck;
+#[cfg(not(test))]
+struct LogMatchApplicationAck;
 
 #[cfg(test)]
 impl Drop for AssignmentApplicationAck {
@@ -1189,6 +1193,8 @@ pub(crate) struct UnstoredSessionChanges {
     /// The unreadable journal could not be moved aside, so nothing is written until it is gone.
     unreadable_in_place: std::sync::atomic::AtomicBool,
     feed: std::sync::Mutex<ListenerFeed>,
+    #[cfg(test)]
+    log_match_pause: std::sync::Mutex<Option<AssignmentPause>>,
 }
 
 /// How far the event listener is behind the broadcast channel.
@@ -1368,6 +1374,8 @@ impl UnstoredSessionChanges {
             unreadable: unreadable.into(),
             unreadable_in_place: in_place.into(),
             feed: Default::default(),
+            #[cfg(test)]
+            log_match_pause: Default::default(),
         }
     }
 
@@ -1508,27 +1516,35 @@ async fn keep_logged_changes(
 ) -> anyhow::Result<()> {
     let unstored = &state.unstored_session_changes;
     raise_seq_floor(state, id).await;
-    let row = match state.instances.read().await.iter().find(|row| row.id == id) {
-        Some(row)
-            if unstored.owes_log_match(row) || (admission && !unstored.unread(row).is_empty()) =>
-        {
-            row.clone()
-        }
-        _ => return Ok(()),
-    };
-    let owner = state.clone();
+    if !state.instances.read().await.iter().any(|row| {
+        row.id == id
+            && (unstored.owes_log_match(row) || (admission && !unstored.unread(row).is_empty()))
+    }) {
+        return Ok(());
+    }
+    let (owner, id) = (state.clone(), id.to_owned());
     tokio::task::spawn_blocking(move || {
-        // Before the read, so a lag during it leaves the row stale.
-        let lost = owner.unstored_session_changes.lost();
-        keep_logged_changes_of(&owner, &row)?;
-        let mut rows = owner.instances.blocking_write();
-        // A reload may have replaced the row since; that one is still unmatched.
-        if let Some(current) = rows
-            .iter_mut()
-            .find(|current| current.id == row.id && current.acp_change_seq == row.acp_change_seq)
-        {
-            current.acp_log_matched = Some(lost);
-        }
+        let _applied = {
+            // This work outlives a cancelled caller's instance lock. Read the current row here,
+            // and keep its identity, generation and seq through both reconciliation and marking.
+            let mut rows = owner.instances.blocking_write();
+            let Some(row) = rows.iter_mut().find(|row| row.id == id) else {
+                return Ok(());
+            };
+            let unstored = &owner.unstored_session_changes;
+            if !unstored.owes_log_match(row) && !(admission && !unstored.unread(row).is_empty()) {
+                return Ok(());
+            }
+            // Before the read, so a lag during it leaves the row stale.
+            let lost = unstored.lost();
+            let applied = keep_logged_changes_of(&owner, row)?;
+            row.acp_log_matched = Some(lost);
+            applied
+        };
+        // Journal writes acquire journal then queue, never while holding the row or queue lock.
+        owner.unstored_session_changes.store();
+        #[cfg(test)]
+        drop(_applied);
         Ok(())
     })
     .await?
@@ -1557,36 +1573,48 @@ async fn raise_seq_floor(state: &AppState, id: &str) {
     }
 }
 
-fn keep_logged_changes_of(state: &AppState, row: &Instance) -> anyhow::Result<()> {
+fn keep_logged_changes_of(
+    state: &AppState,
+    row: &Instance,
+) -> anyhow::Result<LogMatchApplicationAck> {
     let store = &state.acp_event_store;
     let unstored = &state.unstored_session_changes;
     let saved = row.acp_change_seq;
     let unread = unstored.unread(row);
     let replaced = replaced_assignments(state, &unread);
-    let kept = unstored
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&row.id)
-        .and_then(|entry| {
-            let held = conversation_after(&entry.changes, &entry.prior);
-            let forking =
-                row.fork_pending.is_some() && held.is_none() && entry.assignment.is_none();
-            let live = entry.assignment.is_some() || entry.replayed < entry.changes.len();
-            Some((entry.newest()?, forking, live))
-        });
+    // Keep the queue snapshot through application. In particular, a clear queued by a writer
+    // whose caller was cancelled must not be removed by the no-owed-changes branch below.
+    let mut kept = unstored.lock().unwrap_or_else(|e| e.into_inner());
+    let queued = kept.get(&row.id).and_then(|entry| {
+        let held = conversation_after(&entry.changes, &entry.prior);
+        let forking = row.fork_pending.is_some() && held.is_none() && entry.assignment.is_none();
+        let live = entry.assignment.is_some() || entry.replayed < entry.changes.len();
+        Some((entry.newest()?, forking, live))
+    });
     // A row that recorded the journal's last change or a later one is matched to the log.
-    let behind = kept.filter(|(last, _, live)| *live || saved < Some(*last));
+    let behind = queued.filter(|(last, _, live)| *live || saved < Some(*last));
     let changes = match (behind, saved) {
         (Some((last, forking, _)), _) => logged_changes(store, &row.id, last, forking, &replaced)?,
         (None, _) => owed_changes(store, row, &unread, &replaced)?,
     };
+    #[cfg(test)]
+    let _applied = {
+        let pause = unstored
+            .log_match_pause
+            .lock()
+            .unwrap()
+            .take_if(|pause| pause.session_id == row.id);
+        if let Some(pause) = pause {
+            let _ = pause.arrived.send(());
+            let _ = pause.release.blocking_recv();
+            AssignmentApplicationAck(Some(pause.applied))
+        } else {
+            AssignmentApplicationAck(None)
+        }
+    };
     {
-        let mut kept = unstored.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((newest, _, live)) = behind {
-            let entry = kept
-                .get_mut(&row.id)
-                .filter(|entry| entry.newest() == Some(newest))
-                .context("the session's kept changes moved on meanwhile")?;
+            let entry = kept.get_mut(&row.id).expect("the kept queue is locked");
             if !changes.is_empty() {
                 // The logged changes follow the queued assignment, so it is no longer the last.
                 if let Some((frame, id, _)) = entry.assignment.take() {
@@ -1621,8 +1649,14 @@ fn keep_logged_changes_of(state: &AppState, row: &Instance) -> anyhow::Result<()
             }
         }
     }
-    unstored.store();
-    Ok(())
+    #[cfg(test)]
+    {
+        Ok(_applied)
+    }
+    #[cfg(not(test))]
+    {
+        Ok(LogMatchApplicationAck)
+    }
 }
 
 /// The identity changes logged after seq `after`, oldest first. `forking`: the row still waits
@@ -6746,6 +6780,139 @@ mod tests {
         let disk = test_support::load_instances_from_disk_for_test("default");
         assert!(disk[0].fork_pending.is_none());
         assert!(launch().await.is_ok());
+    }
+
+    /// Cancelling a caller after its log read cannot let that read discard a deferred clear.
+    /// A refused write stays journaled across reload; a successful one leaves its newer seq on
+    /// disk even though its queue entry is already gone when the next reconciliation runs.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_cancelled_log_match_preserves_a_deferred_clear_across_reload() {
+        use crate::daemon::{ReloadFailureCode, RuntimeHealth};
+        for refused in [true, false] {
+            let _home = crate::session::test_support::isolate_app_dir();
+            let mut row = Instance::new("cleared", "/tmp");
+            row.view = crate::session::View::Structured;
+            row.acp_session_id = Some("old".into());
+            row.acp_change_seq = Some(1);
+            row.acp_log_matched = None;
+            let (id, generation) = (row.id.clone(), row.lifecycle_generation);
+            let state = test_support::build_native_test_app_state(vec![row]).await;
+            let previous = assigned(&id, 1, "old", 1);
+            state
+                .acp_event_store
+                .record(&id, 1, &previous.event)
+                .unwrap();
+            let missed = assigned(&id, 2, "intermediate", 1);
+            state.acp_event_store.record(&id, 2, &missed.event).unwrap();
+            if refused {
+                *state.canonical_health.write().await = RuntimeHealth::Degraded {
+                    code: ReloadFailureCode::ProfileData,
+                    profiles: vec!["default".into()],
+                };
+            }
+
+            // State-local gate: no other Session or concurrently running test can consume it.
+            let (arrived, arrival) = tokio::sync::oneshot::channel();
+            let (release, released) = tokio::sync::oneshot::channel();
+            let (applied, application) = tokio::sync::oneshot::channel();
+            *state
+                .unstored_session_changes
+                .log_match_pause
+                .lock()
+                .unwrap() = Some(AssignmentPause {
+                session_id: id.clone(),
+                seq: None,
+                arrived,
+                release: released,
+                applied,
+            });
+            let (owner, wanted) = (state.clone(), id.clone());
+            let caller = tokio::spawn(async move {
+                let lock = owner.instance_lock(&wanted).await;
+                let _identity = lock.lock().await;
+                keep_logged_changes(&owner, &wanted, true).await
+            });
+            tokio::time::timeout(Duration::from_secs(10), arrival)
+                .await
+                .unwrap()
+                .unwrap();
+            caller.abort();
+            assert!(caller.await.unwrap_err().is_cancelled());
+
+            // The async caller's lock is gone, but the blocking read still owns its row and
+            // queue snapshot. This next owner's clear must follow its application, not vanish.
+            let identity = state.instance_lock(&id).await.lock_owned().await;
+            state
+                .acp_event_store
+                .record(&id, 3, &crate::acp::Event::SessionCleared)
+                .unwrap();
+            // An unlocked implementation must finish the intervening write before applying
+            // its snapshot. A locking implementation instead defers that write until release.
+            let write_can_finish = state.instances.try_read().is_ok()
+                && state.unstored_session_changes.entries.try_lock().is_ok();
+            let (started, starting) = tokio::sync::oneshot::channel();
+            let (owner, wanted) = (state.clone(), id.clone());
+            let clear = tokio::task::spawn_blocking(move || {
+                let _ = started.send(());
+                persist_or_keep(
+                    &owner,
+                    "default".into(),
+                    &wanted,
+                    generation,
+                    Some((3, AcpSessionChange::Cleared)),
+                    Some("old".into()),
+                )
+            });
+            starting.await.unwrap();
+            let result = if write_can_finish {
+                let result = clear.await.unwrap();
+                release.send(()).unwrap();
+                result
+            } else {
+                release.send(()).unwrap();
+                clear.await.unwrap()
+            };
+            application.await.unwrap();
+            assert_eq!(result.is_err(), refused);
+            drop(identity);
+
+            if refused {
+                let journal: Vec<JournalEntry> =
+                    serde_json::from_slice(&std::fs::read(journal_path().unwrap()).unwrap())
+                        .unwrap();
+                let entry = journal.iter().find(|entry| entry.id == id).unwrap();
+                assert_eq!(
+                    entry.changes,
+                    vec![
+                        (2, AcpSessionChange::Assigned("intermediate".into())),
+                        (3, AcpSessionChange::Cleared),
+                    ]
+                );
+            } else {
+                assert!(state.unstored_session_changes.lock().unwrap().is_empty());
+            }
+            let disk = test_support::load_instances_from_disk_for_test("default");
+            assert_eq!(disk[0].acp_session_id.as_deref(), refused.then_some("old"));
+            assert_eq!(disk[0].acp_change_seq, Some(if refused { 1 } else { 3 }));
+
+            // Reload the persisted row, not the listener's in-memory clear, before retrying.
+            let loaded = crate::server::reload::load_all_profiles(&state.file_watch).unwrap();
+            *state.instances.write().await = loaded.instances;
+            *state.canonical_metadata.write().await = loaded.metadata;
+            *state.canonical_health.write().await = RuntimeHealth::Healthy;
+            retry_unstored_session_changes(&state).await;
+            let launch =
+                crate::server::acp_sandbox::LaunchExclusion::acquire(state.clone(), &id, false)
+                    .await;
+            assert!(launch.is_ok(), "{refused}");
+            assert_eq!(state.instances.read().await[0].acp_session_id, None);
+            let disk = test_support::load_instances_from_disk_for_test("default");
+            assert_eq!(disk[0].acp_session_id, None);
+            assert_eq!(disk[0].acp_change_seq, Some(3));
+            assert!(state.unstored_session_changes.lock().unwrap().is_empty());
+            assert!(!journal_path().unwrap().exists());
+        }
     }
 
     /// A kept clear lands before a step advances the generation it is bound to, through the
