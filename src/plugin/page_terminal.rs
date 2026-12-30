@@ -61,7 +61,7 @@ fn plugins_on_disk() -> Result<(Config, PluginRegistry)> {
 
 /// The start of every page pane's name here. It names the app dir, because Daemons of two app dirs
 /// can share one tmux server and must not stop each other's panes.
-fn name_prefix() -> Result<String> {
+pub(crate) fn name_prefix() -> Result<String> {
     let app_dir = crate::session::get_app_dir()?;
     Ok(format!(
         "{PAGE_PREFIX}{}_",
@@ -343,6 +343,7 @@ fn start(
     args.push(command.to_owned());
     let target = format!("={name}:");
     append_session_setup_args(&mut args, &target, config, None);
+    crate::tmux::theme_background::append_launch_args(&mut args, &target);
     append_session_kind_args(&mut args, &target, SessionKind::Page);
     if let Some(version) = version {
         args.extend([";", "set-option", "-t", &target, VERSION_OPTION, version].map(str::to_owned));
