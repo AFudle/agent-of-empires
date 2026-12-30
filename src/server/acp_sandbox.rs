@@ -686,10 +686,36 @@ mod tests {
             };
             let shown = || async {
                 let folded = state.session_service.fold_control_state(&id).await;
-                folded.session_notices.len()
+                folded
+                    .session_notices
+                    .iter()
+                    .any(|notice| notice.id == "notice-sandbox-store")
+            };
+            let replayed = || {
+                let mut transcript = crate::acp::transcript::TranscriptModel::new();
+                for (seq, event) in state.acp_event_store.replay_from(&id, 0) {
+                    transcript.apply_event(seq, &event);
+                }
+                transcript
+                    .rows()
+                    .iter()
+                    .any(|row| row.id == "notice-sandbox-store")
             };
             launch().await.unwrap();
-            assert_eq!(shown().await, 1, "recreate: {recreate}");
+            assert!(shown().await, "recreate: {recreate}");
+            // Newer notices evict the warning from the banners, not from the transcript.
+            let supervisor = state.acp_supervisor.clone();
+            let session = id.clone();
+            tokio::task::spawn_blocking(move || {
+                let fence = supervisor.notice_fence(&session);
+                for title in ["one", "two", "three"] {
+                    assert!(supervisor.publish_notice(&fence, &session, "info", title, title));
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!shown().await, "recreate: {recreate}");
+            assert!(replayed(), "recreate: {recreate}");
             runtime.forget_calls();
             if recreate {
                 let _ = crate::server::api::recreate_container(
@@ -703,7 +729,17 @@ mod tests {
                 launch().await.unwrap();
             }
             assert_eq!(runtime.calls("run").len(), 1, "recreate: {recreate}");
-            assert_eq!(shown().await, 0, "recreate: {recreate}");
+            assert!(!shown().await, "recreate: {recreate}");
+            assert!(!replayed(), "recreate: {recreate}");
+            // Once withdrawn, a clean container step stores nothing more.
+            let stored = state.acp_event_store.replay_from(&id, 0).len();
+            let mut clean = instance.clone();
+            clean.sandbox_notice = Some(None);
+            let publisher = store.clone();
+            tokio::task::spawn_blocking(move || publisher.publish_sandbox_store_notice(&mut clean))
+                .await
+                .unwrap();
+            assert_eq!(state.acp_event_store.replay_from(&id, 0).len(), stored);
         }
     }
 

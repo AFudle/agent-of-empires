@@ -562,10 +562,15 @@ impl Instance {
             Ok(outcome) => {
                 // The agent, or another terminal, may still run in the container this one replaced.
                 older.retain(|pin| {
-                    self.sandbox_pin.as_ref().is_none_or(|current| {
+                    // An Apple ID is only a name, which two routes can give different guests.
+                    let replaced = self.sandbox_pin.as_ref().is_none_or(|current| {
                         current.container_id != pin.container_id
                             || current.runtime.kind != pin.runtime.kind
-                    }) && pin.runtime.may_run(&pin.container_id)
+                            || (pin.runtime.kind
+                                == crate::session::ContainerRuntimeName::AppleContainer
+                                && current.runtime != pin.runtime)
+                    });
+                    replaced && pin.runtime.may_run(&pin.container_id)
                 });
                 self.older_sandbox_pins = older;
                 self.sandbox_launch = store.update(|rows, _| {
@@ -731,6 +736,95 @@ exec /usr/bin/env -i PATH="$TARGET_PATH" SHELL="$FALLBACK_SHELL" "$@"
             );
         }
         assert!(!injection_marker.exists());
+    }
+
+    /// Same-name Apple guests on different routes remain separate Stop targets after adoption.
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn paired_terminal_retains_same_named_apple_guest_for_stop() -> anyhow::Result<()> {
+        use crate::containers::{ContainerRuntime, DockerContainer, RuntimeExecutionSnapshot};
+        use crate::session::{test_support, ContainerRuntimeName, SandboxPin};
+        use crate::tmux::test_helpers::TmuxTestSession;
+
+        if !crate::tmux::test_helpers::tmux_available() {
+            crate::test_require::skip_or_fail("tmux not available");
+            return Ok(());
+        }
+        let home = test_support::isolate_app_dir();
+        let mut row = Instance::new("same-name", &test_support::project_dir(home.path()));
+        row.source_profile = "default".into();
+        row.tool = "claude".into();
+        row.view = crate::session::View::Structured;
+        let name = DockerContainer::generate_name(&row.id);
+        row.sandbox_info = Some(SandboxInfo {
+            container_id: Some(name.clone()),
+            container_name: name.clone(),
+            container_runtime: Some(ContainerRuntimeName::AppleContainer),
+            ..test_support::sandbox_fixture()
+        });
+        row.sandbox_store_generation = container_config::CURRENT_SANDBOX_STORE_GENERATION;
+        super::super::test_helpers::admit_sandbox_fixture(&row);
+        let create = |root: &std::path::Path| -> anyhow::Result<_> {
+            let cli = test_support::FakeAppleContainer::new(root);
+            cli.create_old(
+                &row.id,
+                true,
+                true,
+                &[
+                    ("com.agent-of-empires.sandbox-store-generation", "2"),
+                    ("com.agent-of-empires.agent-tool", "claude"),
+                    ("com.agent-of-empires.shared-credential-mounts", "seen"),
+                ],
+            );
+            let inspect = root.join("inspect");
+            let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&inspect)?)?;
+            data[0]["id"] = serde_json::json!(name);
+            std::fs::write(inspect, data.to_string())?;
+            Ok(cli)
+        };
+        let old_route = {
+            let _old = create(&home.path().join("saved"))?;
+            RuntimeExecutionSnapshot::capture(&ContainerRuntime::apple_container())?
+        };
+        let _selected = create(home.path())?;
+        let program = home.path().join("bin/container");
+        let script = std::fs::read_to_string(&program)?.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\nif [ \"$1 $2\" = 'exec -it' ]; then exec sleep 30; fi\n",
+            1,
+        );
+        write_executable(&program, &script);
+        let old_pin = SandboxPin {
+            runtime: old_route,
+            container_id: name.clone(),
+        };
+        row.sandbox_pin = Some(old_pin.clone());
+        let store = crate::session::Storage::new_unwatched("default")?;
+        store.update(|rows, _| {
+            rows.push(row.clone());
+            Ok(())
+        })?;
+        let _terminal = TmuxTestSession::from_name(row.container_terminal_tmux_session()?.name());
+
+        row.start_container_terminal_with_size(None)?;
+        row.kill_container_terminal()?;
+
+        let stored = store.load()?.remove(0);
+        let current = stored.sandbox_pin.as_ref().expect("adopted selected guest");
+        assert_eq!(current.container_id, name);
+        assert_ne!(current.runtime, old_pin.runtime);
+        assert_eq!(stored.older_sandbox_pins, std::slice::from_ref(&old_pin));
+        let guests = [&old_pin.runtime, &current.runtime]
+            .map(|route| DockerContainer::recorded(route, &name));
+        for guest in &guests {
+            assert!(guest.is_running()?);
+        }
+        crate::session::worktree_edit::stop_pinned_sandbox_container(&stored)?;
+        for guest in &guests {
+            assert!(!guest.is_running()?);
+        }
+        Ok(())
     }
 
     mod kill_terminal_if_dead {

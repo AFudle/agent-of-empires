@@ -1738,7 +1738,7 @@ AoE refuses a request that needs a new sandbox container when the current one ma
 | `/restart` with a `tool` and `require_account_carry` | `409` `account_swap_unavailable` |
 | `POST /api/sessions/restart-all` | The target's outcome is `failed` with the code `sandbox_refused`, without the message; restart that session alone to read it |
 | `/acp/disable` (switch to Terminal view) | `409` `sandbox_start_failed` |
-| `PATCH /api/sessions/{id}` and `PATCH /api/sessions/{id}/worktree-name`, when the edit moves the worktree or repairs its recorded path | `409` `worktree_edit_failed` |
+| `PATCH /api/sessions/{id}` and `PATCH /api/sessions/{id}/worktree-name`, when the edit moves the worktree or repairs its recorded path | `409` `worktree_edit_conflict` |
 | `POST /api/sessions/{id}/projects` | `400` `attach_failed`, or `400` `attach_project_refused` for a local client or with `expected_profile`; only a local client gets the reason |
 | Moving a session to the trash | Succeeds and leaves the worktree in place; `outcome.relocation` has the `reason` |
 

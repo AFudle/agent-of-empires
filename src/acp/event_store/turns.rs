@@ -376,6 +376,23 @@ impl EventStore {
         Some(decoded.collect())
     }
 
+    /// Whether the newest stored notice under `key` is one that shows. `None` when none is
+    /// stored or the read failed.
+    pub fn notice_shown(&self, session_id: &str, key: &str) -> Option<bool> {
+        let title: rusqlite::Result<Option<String>> = self
+            .conn()
+            .query_row(
+                "SELECT json_extract(event_json, '$.SessionNotice.title') FROM acp_events
+                 WHERE session_id = ?1 AND discriminant = 'SessionNotice'
+                   AND json_extract(event_json, '$.SessionNotice.key') = ?2
+                 ORDER BY seq DESC LIMIT 1",
+                params![session_id, key],
+                |row| row.get(0),
+            )
+            .optional();
+        logged(title, "notice_shown", session_id)?.map(|title| !title.is_empty())
+    }
+
     /// Text of the session's first `UserPromptSent`.
     pub fn first_user_prompt(&self, session_id: &str) -> Option<String> {
         let json: String = logged(

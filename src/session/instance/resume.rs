@@ -913,7 +913,25 @@ impl Instance {
             };
             sandbox.container_runtime = Some(runtime);
             if user_asked {
-                return Ok(self.sandbox_containers());
+                let mut containers = self.sandbox_containers();
+                // A recorded Apple route does not stand for the same name on the launch route.
+                let selected = DockerContainer::from_session_id(&self.id);
+                let runtime = selected.runtime();
+                if runtime.file_mount_drops_directory() && runtime.is_installed() {
+                    let route = crate::containers::RuntimeExecutionSnapshot::capture(runtime).ok();
+                    let listed = containers.iter().any(|container| {
+                        container.name == selected.name
+                            && container.runtime().kind == runtime.kind
+                            && container
+                                .runtime()
+                                .recorded_route()
+                                .is_none_or(|saved| Some(saved) == route.as_ref())
+                    });
+                    if !listed {
+                        containers.push(selected);
+                    }
+                }
+                return Ok(containers);
             }
             Ok(self.ensure_sandbox_removable()?)
         })();

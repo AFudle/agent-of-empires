@@ -113,8 +113,14 @@ impl NativeSessionStore {
             return;
         };
         if notice.is_none() {
-            let shown = notice_id(Some(SANDBOX_STORE_NOTICE_KEY), 0);
-            let may_show = || {
+            // The stored notice outlasts the capped banner list, which in turn can outlast the
+            // stored one once retention drops it.
+            let stored = self
+                .state
+                .acp_event_store
+                .notice_shown(&instance.id, SANDBOX_STORE_NOTICE_KEY);
+            let banner_may_show = || {
+                let shown = notice_id(Some(SANDBOX_STORE_NOTICE_KEY), 0);
                 tokio::runtime::Handle::current()
                     .block_on(
                         self.state
@@ -123,7 +129,7 @@ impl NativeSessionStore {
                     )
                     .is_none_or(|state| state.session_notices.iter().any(|n| n.id == shown))
             };
-            if !may_show() {
+            if !stored.unwrap_or_else(banner_may_show) {
                 return;
             }
         }

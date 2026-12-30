@@ -5510,6 +5510,65 @@ fn a_same_named_apple_container_on_another_route_cannot_hide_the_only_copy() -> 
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+#[serial_test::serial]
+async fn recreate_discards_same_named_apple_guests_on_each_route() -> anyhow::Result<()> {
+    use crate::containers::{ContainerRuntime, DockerContainer, RuntimeExecutionSnapshot};
+    use crate::session::{test_support, SandboxPin};
+    let home = test_support::isolate_app_dir();
+    let _adapter = test_support::stub_claude_adapter_on_agent_path();
+    crate::session::config::update_app_state(|s| s.has_acknowledged_agent_hooks = true)?;
+    crate::session::config::update_config(|c| {
+        c.host_hooks.before_start = vec!["echo ANTHROPIC_API_KEY=sk-fixture".into()];
+    })?;
+    let project = test_support::project_dir(home.path());
+    let mut row = Instance::new("recreate two routes", &project);
+    row.source_profile = "default".into();
+    row.view = crate::session::View::Structured;
+    row.agent_name = Some("claude".into());
+    row.mark_idle_dormant();
+    row.sandbox_info = Some(test_support::sandbox_fixture());
+    row.sandbox_store_generation = 2;
+    let name = DockerContainer::generate_name(&row.id);
+    let saved_root = home.path().join("saved");
+    let saved_cli = test_support::FakeAppleContainer::new(&saved_root);
+    saved_cli.create_old(&row.id, true, false, &[]);
+    let saved_route = RuntimeExecutionSnapshot::capture(&ContainerRuntime::apple_container())?;
+    // Dropping PATH selection does not remove this route's executable or guest.
+    drop(saved_cli);
+    let selected_cli = test_support::FakeAppleContainer::new(home.path());
+    selected_cli.create_old(&row.id, true, false, &[]);
+    for root in [&saved_root, &home.path().to_path_buf()] {
+        let file = root.join("inspect");
+        let mut inspect: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
+        inspect[0]["id"] = serde_json::json!(name);
+        std::fs::write(file, inspect.to_string())?;
+    }
+    row.sandbox_info.as_mut().unwrap().container_id = Some(name.clone());
+    row.sandbox_pin = Some(SandboxPin {
+        runtime: saved_route,
+        container_id: name.clone(),
+    });
+    crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+    let state = crate::server::test_support::build_test_app_state(vec![row.clone()]);
+    crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+    let _ = recreate_container(State(state), Path(row.id.clone())).await;
+    let saved_calls = std::fs::read_to_string(saved_root.join("calls"))?;
+    assert!(
+        saved_calls
+            .lines()
+            .any(|call| call.starts_with("delete ") && call.contains(&name)),
+        "{saved_calls}"
+    );
+    assert!(selected_cli
+        .calls("delete")
+        .iter()
+        .any(|call| call.contains(&name)));
+    assert!(!saved_root.join("inspect").exists());
+    Ok(())
+}
+
 /// Apple Container is gone for good: the start is refused, and Recreate container gets the
 /// session a container on the configured runtime.
 #[cfg(unix)]
