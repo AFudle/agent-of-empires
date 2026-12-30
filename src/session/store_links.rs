@@ -1,5 +1,6 @@
 //! Follows the symlinks on the way to a sandbox store, and refuses one a sandbox can redirect.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -8,13 +9,15 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result};
 
 use super::config::container_config::{
-    planned_workspace_mounts, sandbox_store_dirs, ssh_mount, with_extra_volumes,
+    planned_workspace_mounts, sandbox_exposure_mounts, sandbox_exposure_mounts_after_move,
+    sandbox_store_dirs,
 };
+use super::config::repo_config::resolve_sandbox_config_with_repo;
 use super::config::SandboxConfig;
 use super::{Instance, MAX_SYMLINK_HOPS};
 use crate::containers::VolumeMount;
 use crate::migrations::v033_isolate_sandbox_content::{
-    sandbox_mounts, trashed_container_runs, MountOwner,
+    host_source, sandbox_mounts, trashed_container_runs, MountOwner,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -141,35 +144,35 @@ fn resolve(mut at: PathBuf, path: &Path, links: &mut Vec<Link>) -> Result<PathBu
     Ok(at)
 }
 
-/// The host folders a session's sandbox mounts, after an `extra_volumes` entry has replaced
-/// another mount at its container path.
+/// The mounts a launch of a session would make, including the volumes that mask host folders.
 pub(crate) fn planned_mounts(
     project_path: &str,
     workspace: Option<&super::WorkspaceInfo>,
     sandbox: &SandboxConfig,
 ) -> Result<Vec<VolumeMount>> {
-    let (mounts, _) = planned_workspace_mounts(project_path, workspace, &[])?;
-    effective_mounts(mounts, sandbox)
+    let (mounts, workdir) = planned_workspace_mounts(project_path, workspace, &[])?;
+    let checkout = workspace
+        .and_then(|workspace| workspace.repos.first())
+        .map_or(project_path, |repo| &repo.worktree_path);
+    let sandbox = trusted_masks(sandbox, Path::new(checkout));
+    sandbox_exposure_mounts(mounts, &workdir, &sandbox)
 }
 
-/// [`planned_mounts`] for project mounts that are already known.
-pub(crate) fn effective_mounts(
-    mut mounts: Vec<VolumeMount>,
-    sandbox: &SandboxConfig,
-) -> Result<Vec<VolumeMount>> {
-    if sandbox.mount_ssh {
-        let home = dirs::home_dir().context("Could not find home directory")?;
-        mounts.push(ssh_mount(&home));
+/// `sandbox` without the masks that the repo config of `checkout` drops at launch. A sandbox can
+/// write that file and a reused container keeps its mounts, so a mask added there does not count.
+fn trusted_masks<'a>(sandbox: &'a SandboxConfig, checkout: &Path) -> Cow<'a, SandboxConfig> {
+    if sandbox.volume_ignores.is_empty() {
+        return Cow::Borrowed(sandbox);
     }
-    let mounts = with_extra_volumes(mounts, &sandbox.extra_volumes);
-    Ok(mounts.into_iter().filter_map(host_mount).collect())
-}
-
-/// `mount` with an absolute source, or `None` for a named volume.
-fn host_mount(mut mount: VolumeMount) -> Option<VolumeMount> {
-    let source = crate::migrations::v033_isolate_sandbox_content::host_source(&mount.host_path)?;
-    mount.host_path = source.to_string_lossy().into_owned();
-    Some(mount)
+    // A launch that cannot read the repo config uses these settings, and warns there.
+    let Ok(Some(launch)) = resolve_sandbox_config_with_repo(sandbox, checkout) else {
+        return Cow::Borrowed(sandbox);
+    };
+    let mut trusted = sandbox.clone();
+    trusted
+        .volume_ignores
+        .retain(|ignore| launch.volume_ignores.contains(ignore));
+    Cow::Owned(trusted)
 }
 
 fn identity(path: &Path) -> Option<(u64, u64)> {
@@ -255,40 +258,57 @@ pub(crate) fn ensure_safe_links(
     }
     let mounts = sandbox_mounts(&super::get_app_dir()?, own_id, own()?)?;
     let read_only_holds = crate::containers::get_container_runtime().supports_read_only_volumes();
-    for (owner, mount) in mounts {
-        // The container keeps the runtime it was created on; the next launch uses the current one.
-        if mount.read_only
-            && read_only_holds
-            && owner.as_ref().is_none_or(|owner| owner.read_only_holds)
-        {
-            continue;
-        }
-        let source = PathBuf::from(mount.host_path);
-        let folder = resolve(PathBuf::from("/"), &source, &mut Vec::new()).unwrap_or(source);
-        let holds = |link: &Link| {
-            link.path
-                .parent()
-                .is_some_and(|dir| is_within(dir, &folder))
-        };
-        if let Some(link) = links
-            .iter()
-            .find(|link| is_within(&link.target, &folder) || holds(link))
-        {
-            // Asked only here: a runtime call for each trashed session would slow every launch.
-            let trashed = owner.as_ref().and_then(|owner| owner.trashed.as_ref());
-            if trashed.is_some_and(|row| !trashed_container_runs(row)) {
+    for (owner, mounts) in &mounts {
+        for mount in mounts {
+            // The container keeps the runtime it was created on; the next launch uses the
+            // current one.
+            if mount.read_only
+                && read_only_holds
+                && owner.as_ref().is_none_or(|owner| owner.read_only_holds)
+            {
                 continue;
             }
-            return Err(SandboxStoreLinked(LinkedStore {
-                link: link.path.clone(),
-                target: link.target.clone(),
-                link_in_folder: holds(link),
-                agent_config_link: false,
-                folder,
-                trashed_container: owner.as_ref().and_then(MountOwner::trashed_container),
-                session: owner.map(|owner| owner.name),
-            })
-            .into());
+            let Some(source) = host_source(&mount.host_path) else {
+                continue;
+            };
+            let folder = resolve(PathBuf::from("/"), &source, &mut Vec::new()).unwrap_or(source);
+            // A mount over a direct child hides it, through this mapping only. The sandbox can
+            // rename the folders above a deeper mount. Compared by spelling: a doubtful match
+            // must not hide anything.
+            let target = Path::new(&mount.container_path);
+            let hidden = |path: &Path| {
+                !mount.container_path.is_empty()
+                    && mounts.iter().any(|other| {
+                        let other = Path::new(&other.container_path);
+                        other != target
+                            && other.strip_prefix(target).is_ok_and(|below| {
+                                below.components().count() == 1
+                                    && path.starts_with(folder.join(below))
+                            })
+                    })
+            };
+            let writable = |path: &Path| is_within(path, &folder) && !hidden(path);
+            let holds = |link: &Link| link.path.parent().is_some_and(writable);
+            if let Some(link) = links
+                .iter()
+                .find(|link| writable(&link.target) || holds(link))
+            {
+                // Asked only here: a runtime call for each trashed session would slow every launch.
+                let trashed = owner.as_ref().and_then(|owner| owner.trashed.as_ref());
+                if trashed.is_some_and(|row| !trashed_container_runs(row)) {
+                    continue;
+                }
+                return Err(SandboxStoreLinked(LinkedStore {
+                    link: link.path.clone(),
+                    target: link.target.clone(),
+                    link_in_folder: holds(link),
+                    agent_config_link: false,
+                    folder,
+                    trashed_container: owner.as_ref().and_then(MountOwner::trashed_container),
+                    session: owner.as_ref().map(|owner| owner.name.clone()),
+                })
+                .into());
+            }
         }
     }
     Ok(())
@@ -365,11 +385,29 @@ pub(crate) fn ensure_safe_instance_stores(
 /// would. For a caller about to stop something it means to launch again: `instance` is the
 /// session as that launch sees it.
 pub fn ensure_safe_relaunch(instance: &Instance) -> Result<()> {
+    ensure_safe_relaunch_from(instance, Path::new(&instance.project_path))
+}
+
+/// The relaunch check before moving a checkout: its existing source proves the future git layout.
+#[doc(hidden)]
+pub fn ensure_safe_relaunch_from(instance: &Instance, source: &Path) -> Result<()> {
     if !instance.is_sandboxed() {
         return Ok(());
     }
     let config = super::config::profile_config::resolve_config(&instance.effective_profile())?;
-    ensure_safe_instance_stores(instance, &config)
+    if source == Path::new(&instance.project_path) || instance.workspace_info.is_some() {
+        return ensure_safe_instance_stores(instance, &config);
+    }
+    ensure_safe_agent_stores(
+        &instance.tool,
+        Some(&instance.get_tool_command()),
+        &config.session,
+        &instance.id,
+        || {
+            let sandbox = trusted_masks(&config.sandbox, source);
+            sandbox_exposure_mounts_after_move(source, Path::new(&instance.project_path), &sandbox)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -483,6 +521,61 @@ mod tests {
                 assert!(fix.contains("remove or narrow the extra_volumes"), "{fix}");
             } else {
                 checked.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_mask_hides_a_store_link_only_through_its_own_mount() {
+        use crate::session::config::VolumeIgnoresStrategy::{Anonymous, Named};
+        let app = crate::session::test_support::isolate_app_dir();
+        let project = tempfile::tempdir().unwrap();
+        let project = project.path().canonicalize().unwrap();
+        std::fs::create_dir_all(project.join("cache/claude")).unwrap();
+        std::fs::create_dir(project.join(".agent-of-empires")).unwrap();
+        std::os::unix::fs::symlink(project.join("cache/claude"), app.path().join(".claude"))
+            .unwrap();
+        let store = [app.path().join(".claude/sandbox-v2")];
+        let name = project.file_name().unwrap().to_str().unwrap();
+        let over_mask = format!("{}/cache:/workspace/{name}/cache", project.display());
+        let alias = format!("{}:/alias", project.display());
+        let mut row = Instance::new("other", project.to_str().unwrap());
+        row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+        let sessions = crate::session::get_app_dir().unwrap().join("sessions.json");
+        std::fs::write(sessions, serde_json::to_vec(&[&row]).unwrap()).unwrap();
+        for (mask, strategy, extra, repo_masks, refused) in [
+            (Some("cache"), Anonymous, None, None, false),
+            (Some("cach?"), Named, None, None, false),
+            (Some("**/cache"), Anonymous, None, None, false),
+            (Some("cache"), Named, Some(&over_mask), None, true),
+            (Some("cache"), Anonymous, Some(&alias), None, true),
+            (Some("cache/claude"), Anonymous, None, None, true),
+            // The repo file can take a mask away, but not add one.
+            (Some("cache"), Anonymous, None, Some("[]"), true),
+            (None, Anonymous, None, Some("['cache']"), true),
+        ] {
+            crate::session::update_config(|config| {
+                config.sandbox.volume_ignores = mask.into_iter().map(String::from).collect();
+                config.sandbox.volume_ignores_strategy = strategy;
+                config.sandbox.extra_volumes = extra.into_iter().cloned().collect();
+            })
+            .unwrap();
+            let repo = repo_masks.map_or(String::new(), |masks| {
+                format!("[sandbox]\nvolume_ignores = {masks}\n")
+            });
+            std::fs::write(project.join(".agent-of-empires/config.toml"), repo).unwrap();
+            let sandbox = crate::session::Config::load().unwrap().sandbox;
+            let own = || planned_mounts(&row.project_path, None, &sandbox);
+            for checked in [
+                ensure_safe_links(&store, None, || Ok(Vec::new())),
+                ensure_safe_links(&store, Some(&row.id), own),
+            ] {
+                assert_eq!(
+                    checked.is_err(),
+                    refused,
+                    "{mask:?} {extra:?} {repo_masks:?}: {checked:?}"
+                );
             }
         }
     }

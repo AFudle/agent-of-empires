@@ -9823,6 +9823,59 @@ async fn cli_tied_rename_refuses_occupied_path_without_retiring_the_worker() -> 
     Ok(())
 }
 
+#[tokio::test]
+#[serial_test::serial]
+async fn linked_worktree_rename_projects_mounts_before_retiring_the_worker() -> anyhow::Result<()> {
+    let home = crate::session::test_support::isolate_app_dir();
+    let _tie = crate::session::test_support::TieWorkdirToNameGuard::set(true);
+    let root = tempfile::tempdir()?;
+    let (checkout, mut row) = explicit_branch_fixture(root.path())?;
+    let main = std::path::PathBuf::from(&row.worktree_info.as_ref().unwrap().main_repo_path);
+    let parent = root.path().canonicalize()?.join("worktrees");
+    std::fs::create_dir(&parent)?;
+    let source = parent.join("fixed");
+    crate::git::GitWorktree::new(main)?.move_worktree(checkout.workdir().unwrap(), &source)?;
+    row.project_path = source.to_str().unwrap().into();
+    row.status = Status::Idle;
+    row.view = crate::session::View::Structured;
+    row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+    let destination = parent.join("new-title");
+    std::os::unix::fs::symlink(&destination, home.path().join(".claude"))?;
+    crate::session::update_config(|config| {
+        // This replaces the nonexistent-path fallback, not the linked-worktree mount.
+        config.sandbox.extra_volumes = vec!["cache:/workspace/new-title".into()];
+    })?;
+    let (storage, state) = build_rename_test_state(vec![row.clone()], vec![row.clone()]);
+    state.acp_supervisor.test_insert_worker(&row.id).await;
+    crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+    let before = std::fs::read(storage.sessions_path())?;
+    let response = rename_session(
+        State(state.clone()),
+        Path(row.id.clone()),
+        Default::default(),
+        Ok(Json(RenameSessionBody {
+            title: Some("New title".into()),
+            group: None,
+            profile: None,
+            rename_branch: false,
+            cli: None,
+        })),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        response.headers()[crate::daemon::ERROR_CODE_HEADER],
+        "sandbox_store_linked"
+    );
+    assert!(state.acp_supervisor.is_running(&row.id).await);
+    assert_eq!(std::fs::read(storage.sessions_path())?, before);
+    assert!(source.is_dir());
+    assert!(!destination.exists());
+    assert_eq!(git2::Repository::open(&source)?.head()?.shorthand()?, "old");
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 #[serial_test::serial]

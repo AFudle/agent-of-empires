@@ -2008,71 +2008,10 @@ pub(crate) fn compute_volume_paths_with_resolve(
                 .canonicalize()
                 .unwrap_or_else(|_| project_path.to_path_buf());
 
-            // Check if project_path is a worktree (different from the main repo root).
-            // Mount enough of the filesystem so the worktree's relative gitdir reference
-            // resolves correctly inside the container.
             if main_repo_canonical != project_canonical {
-                if project_canonical.starts_with(&main_repo_canonical) {
-                    // Worktree is inside the main repo (bare repo layout) --
-                    // mounting the main repo is sufficient.
-                    let name = main_repo_canonical
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "workspace".to_string());
-                    let container_base = format!("/workspace/{}", name);
-                    let relative_worktree = project_canonical
-                        .strip_prefix(&main_repo_canonical)
-                        .map(|p| p.to_path_buf())
-                        .unwrap_or_default();
-                    let working_dir = if relative_worktree.as_os_str().is_empty() {
-                        container_base.clone()
-                    } else {
-                        format!("{}/{}", container_base, relative_worktree.display())
-                    };
-
-                    return Ok((
-                        vec![VolumeMount {
-                            host_path: main_repo_canonical.to_string_lossy().to_string(),
-                            container_path: container_base,
-                            read_only: false,
-                        }],
-                        working_dir,
-                        MountResolve::Resolved,
-                    ));
-                } else {
-                    // Worktree is a sibling of the main repo (non-bare layout).
-                    // Mount each separately under /workspace/, preserving their
-                    // relative path structure from their common ancestor. This
-                    // ensures the worktree's .git file (which contains a relative
-                    // gitdir path) resolves correctly inside the container.
-                    let common = common_ancestor(&main_repo_canonical, &project_canonical);
-                    let repo_rel = main_repo_canonical
-                        .strip_prefix(&common)
-                        .unwrap_or(&main_repo_canonical);
-                    let wt_rel = project_canonical
-                        .strip_prefix(&common)
-                        .unwrap_or(&project_canonical);
-
-                    let repo_container = format!("/workspace/{}", repo_rel.display());
-                    let wt_container = format!("/workspace/{}", wt_rel.display());
-
-                    return Ok((
-                        vec![
-                            VolumeMount {
-                                host_path: main_repo_canonical.to_string_lossy().to_string(),
-                                container_path: repo_container,
-                                read_only: false,
-                            },
-                            VolumeMount {
-                                host_path: project_canonical.to_string_lossy().to_string(),
-                                container_path: wt_container.clone(),
-                                read_only: false,
-                            },
-                        ],
-                        wt_container,
-                        MountResolve::Resolved,
-                    ));
-                }
+                let (volumes, workdir) =
+                    linked_worktree_volume_paths(&main_repo_canonical, &project_canonical);
+                return Ok((volumes, workdir, MountResolve::Resolved));
             }
         }
     }
@@ -2093,6 +2032,32 @@ pub(crate) fn compute_volume_paths_with_resolve(
         workspace_path,
         MountResolve::Fallthrough,
     ))
+}
+
+fn linked_worktree_volume_paths(main_repo: &Path, project: &Path) -> (Vec<VolumeMount>, String) {
+    // A worktree inside the main repo (bare repo layout) needs only the main repo mounted. A
+    // sibling is mounted too, keeping the layout under the common ancestor so that relative
+    // gitdir paths resolve in the container.
+    let inside = project.starts_with(main_repo);
+    let common = if inside {
+        main_repo.parent().unwrap_or(main_repo).to_path_buf()
+    } else {
+        common_ancestor(main_repo, project)
+    };
+    let container_path = |path: &Path| {
+        let relative = path.strip_prefix(&common).unwrap_or(path);
+        format!("/workspace/{}", relative.display())
+    };
+    let mount = |path: &Path| VolumeMount {
+        host_path: path.to_string_lossy().into_owned(),
+        container_path: container_path(path),
+        read_only: false,
+    };
+    let mut volumes = vec![mount(main_repo)];
+    if !inside {
+        volumes.push(mount(project));
+    }
+    (volumes, container_path(project))
 }
 
 /// Compute volume mounts for a multi-repo workspace.
@@ -3114,6 +3079,138 @@ fn glob_roots(project_volumes: &[VolumeMount]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The mask paths a create uses, without preparing stores or creating mountpoints.
+/// `direct_only` keeps those on a direct child of a base, the only ones the store link check
+/// counts, so that its globs do not walk each tree.
+fn resolved_volume_ignore_paths(
+    project_volumes: &[VolumeMount],
+    roots: &[(String, String)],
+    working_dir: &str,
+    ignores: &[String],
+    extra_volumes: &[String],
+    direct_only: bool,
+) -> Result<Vec<String>> {
+    let mut bases: Vec<&str> = project_volumes
+        .iter()
+        .map(|volume| volume.container_path.as_str())
+        .collect();
+    if !bases.contains(&working_dir) {
+        bases.push(working_dir);
+    }
+    let mut paths = Vec::new();
+    for ignore in ignores {
+        if let Err(reason) = crate::session::validate_volume_ignore_format(ignore) {
+            tracing::warn!(target: "session.profile",
+                "Ignoring sandbox.volume_ignores entry {ignore:?}: {reason}");
+            continue;
+        }
+        let mut pattern = ignore.as_str();
+        if direct_only {
+            while let Some(rest) = pattern.strip_prefix("**/") {
+                pattern = rest;
+            }
+            if Path::new(pattern).components().count() != 1 {
+                continue;
+            }
+        }
+        // By `ignore`: `**/name` still masks only a directory that exists.
+        if has_glob_metachars(ignore) {
+            paths.extend(expand_glob_ignore(pattern, roots));
+        } else {
+            paths.extend(bases.iter().map(|base| format!("{base}/{pattern}")));
+        }
+    }
+    if let Some(path) = paths.iter().find(|path| path.contains(':')) {
+        anyhow::bail!(
+            "Cannot mask {path}: a ':' in the path would be read as a bind-mount spec. \
+             Rename the directory or remove the entry from sandbox.volume_ignores"
+        );
+    }
+    let extras: Vec<_> = extra_volumes
+        .iter()
+        .filter_map(|entry| parse_extra_volume(entry))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| {
+        seen.insert(path.clone())
+            && !extras.iter().any(|extra| {
+                let extra = Path::new(&extra.container_path);
+                let path = Path::new(path);
+                path.starts_with(extra) || extra.starts_with(path)
+            })
+    });
+    Ok(paths)
+}
+
+/// The project, `~/.ssh` and `extra_volumes` mounts of a create, then its masks, which have an
+/// empty source: they are kept for what they hide.
+pub(crate) fn sandbox_exposure_mounts(
+    project: Vec<VolumeMount>,
+    working_dir: &str,
+    sandbox: &super::SandboxConfig,
+) -> Result<Vec<VolumeMount>> {
+    let roots = glob_roots(&project);
+    exposure_mounts(project, &roots, working_dir, sandbox)
+}
+
+/// [`sandbox_exposure_mounts`] for a checkout still at `source` that will move to `destination`.
+/// Its linked-worktree metadata gives the layout, and its files what globs match.
+pub(crate) fn sandbox_exposure_mounts_after_move(
+    source: &Path,
+    destination: &Path,
+    sandbox: &super::SandboxConfig,
+) -> Result<Vec<VolumeMount>> {
+    let linked_main = std::fs::read_to_string(source.join(".git"))
+        .ok()
+        .and_then(|gitfile| GitWorktree::gitfile_target(source, &gitfile))
+        .and_then(|admin| GitWorktree::find_main_repo_from_worktree_gitdir(&admin));
+    let (moved, (project, working_dir)) = if let Some(main) = linked_main {
+        let moved =
+            crate::migrations::v033_isolate_sandbox_content::canonical_expected_path(destination)?;
+        let layout = linked_worktree_volume_paths(&main.canonicalize()?, &moved);
+        (moved, layout)
+    } else {
+        let layout = compute_volume_paths(destination, &destination.to_string_lossy())?;
+        (destination.to_path_buf(), layout)
+    };
+    let mut roots = glob_roots(&project);
+    for (host, _) in &mut roots {
+        if Path::new(host) == moved {
+            *host = source.to_string_lossy().into_owned();
+        }
+    }
+    exposure_mounts(project, &roots, &working_dir, sandbox)
+}
+
+fn exposure_mounts(
+    mut project: Vec<VolumeMount>,
+    roots: &[(String, String)],
+    working_dir: &str,
+    sandbox: &super::SandboxConfig,
+) -> Result<Vec<VolumeMount>> {
+    // Masks a create refuses hide nothing, and must not drop the mounts from the check.
+    let masks = resolved_volume_ignore_paths(
+        &project,
+        roots,
+        working_dir,
+        &sandbox.volume_ignores,
+        &sandbox.extra_volumes,
+        true,
+    )
+    .unwrap_or_default();
+    if sandbox.mount_ssh {
+        let home = dirs::home_dir().context("Could not find home directory")?;
+        project.push(ssh_mount(&home));
+    }
+    let mut mounts = with_extra_volumes(project, &sandbox.extra_volumes);
+    mounts.extend(masks.into_iter().map(|container_path| VolumeMount {
+        host_path: String::new(),
+        container_path,
+        read_only: false,
+    }));
+    Ok(mounts)
+}
+
 /// Produce a deterministic Docker volume name for a named volume_ignores mount.
 ///
 /// Uses the full session ID as a prefix so volumes can be enumerated on deletion.
@@ -3532,10 +3629,7 @@ pub(crate) fn planned_workspace_mounts(
 
 /// `volumes` after the `extra_volumes` that replace a mount at the same container path. The last
 /// one wins, as in the launch's own deduplication.
-pub(crate) fn with_extra_volumes(
-    mut volumes: Vec<VolumeMount>,
-    extra_volumes: &[String],
-) -> Vec<VolumeMount> {
+fn with_extra_volumes(mut volumes: Vec<VolumeMount>, extra_volumes: &[String]) -> Vec<VolumeMount> {
     volumes.extend(
         extra_volumes
             .iter()
@@ -3552,7 +3646,7 @@ pub(crate) fn with_extra_volumes(
 }
 
 /// The mount that shares `~/.ssh` with a sandbox.
-pub(crate) fn ssh_mount(home: &Path) -> VolumeMount {
+fn ssh_mount(home: &Path) -> VolumeMount {
     VolumeMount {
         host_path: home.join(".ssh").to_string_lossy().into_owned(),
         container_path: format!("{CONTAINER_HOME}/.ssh"),
@@ -3616,20 +3710,15 @@ pub(crate) fn build_container_config(
         compute_volume_paths_with_resolve(project_path, project_path_str)?
     };
 
-    // Collect all paths that should receive volume_ignores: the workspace_path
-    // (where builds happen) plus every project mount root (which may differ in
-    // bare-repo layouts where workspace_path is a subdirectory of the mount).
-    let mut volume_ignore_bases: Vec<String> = project_volumes
-        .iter()
-        .map(|v| v.container_path.clone())
-        .collect();
-    if !volume_ignore_bases.contains(&workspace_path) {
-        volume_ignore_bases.push(workspace_path.clone());
-    }
-
-    // (host, container) roots for expanding glob volume_ignores against the live
-    // filesystem. Captured before `project_volumes` is moved into `volumes`.
-    let glob_roots = glob_roots(&project_volumes);
+    let sandbox_config = launch_config.sandbox();
+    let expanded_ignore_paths = resolved_volume_ignore_paths(
+        &project_volumes,
+        &glob_roots(&project_volumes),
+        &workspace_path,
+        &sandbox_config.volume_ignores,
+        &sandbox_config.extra_volumes,
+        false,
+    )?;
 
     let mut volumes = project_volumes;
     let git_candidates: Vec<PathBuf> = match workspace_info {
@@ -3645,8 +3734,6 @@ pub(crate) fn build_container_config(
     if crate::containers::get_container_runtime().supports_read_only_volumes() {
         volumes.extend(git_exec_surface_overlays(&volumes, &git_candidates)?);
     }
-
-    let sandbox_config = launch_config.sandbox();
 
     let mut environment = collect_environment(sandbox_config, sandbox_info);
     // Pin the home used to place agent hooks. Container images may declare a
@@ -3773,7 +3860,7 @@ pub(crate) fn build_container_config(
             crate::session::store_links::planned_mounts(
                 project_path_str,
                 workspace_info,
-                sandbox_config,
+                &profile_config.sandbox,
             )
         },
     )?;
@@ -4156,14 +4243,11 @@ pub(crate) fn build_container_config(
         }
     }
 
-    // Add extra_volumes from config (host:container format)
-    // Also collect container paths to filter conflicting volume_ignores later
+    // Add extra_volumes from config (host:container format).
     tracing::debug!(target: "session.profile",
         "extra_volumes from config: {:?}",
         sandbox_config.extra_volumes
     );
-    let mut extra_volume_container_paths: std::collections::HashSet<String> =
-        std::collections::HashSet::new();
     for entry in &sandbox_config.extra_volumes {
         if let Some(volume) = parse_extra_volume(entry) {
             tracing::info!(target: "session.profile",
@@ -4172,62 +4256,11 @@ pub(crate) fn build_container_config(
                 volume.container_path,
                 volume.read_only
             );
-            extra_volume_container_paths.insert(volume.container_path.clone());
             volumes.push(volume);
         } else {
             tracing::warn!(target: "session.profile", "Ignoring malformed extra_volume entry: {}", entry);
         }
     }
-
-    // Resolve volume_ignores into concrete container mount paths. Literal entries
-    // mount unconditionally at every workspace base (the path need not exist yet,
-    // since the anonymous/named volume shadows it once created). Glob entries are
-    // expanded against the host filesystem now (#2045): a point-in-time snapshot,
-    // since Docker needs concrete mount paths when the container starts.
-    let mut resolved_ignore_paths: Vec<String> = Vec::new();
-    for ignore in &sandbox_config.volume_ignores {
-        // Repo TOML is only type-checked; an entry like `../..:/host` would
-        // otherwise become a host bind mount.
-        if let Err(reason) = crate::session::validate_volume_ignore_format(ignore) {
-            tracing::warn!(
-                target: "session.profile",
-                "Ignoring sandbox.volume_ignores entry {ignore:?}: {reason}"
-            );
-            continue;
-        }
-        if has_glob_metachars(ignore) {
-            resolved_ignore_paths.extend(expand_glob_ignore(ignore, &glob_roots));
-        } else {
-            for base_path in &volume_ignore_bases {
-                resolved_ignore_paths.push(format!("{}/{}", base_path, ignore));
-            }
-        }
-    }
-
-    // A ':' (from the project path) would make `-v` read the mask as a bind spec.
-    if let Some(path) = resolved_ignore_paths.iter().find(|p| p.contains(':')) {
-        anyhow::bail!(
-            "Cannot mask {path}: a ':' in the path would be read as a bind-mount spec. \
-             Rename the directory or remove the entry from sandbox.volume_ignores"
-        );
-    }
-
-    // Drop duplicates (a glob can match the same dir under overlapping bases) and
-    // filter conflicts with extra_volumes, which take precedence over
-    // volume_ignores. Conflicts: exact match, ignore is a parent of an extra, or
-    // ignore sits inside an extra.
-    let mut seen_ignore = std::collections::HashSet::new();
-    let expanded_ignore_paths: Vec<String> = resolved_ignore_paths
-        .into_iter()
-        .filter(|path| seen_ignore.insert(path.clone()))
-        .filter(|path| {
-            !extra_volume_container_paths.iter().any(|extra_path| {
-                path == extra_path
-                    || extra_path.starts_with(&format!("{}/", path))
-                    || path.starts_with(&format!("{}/", extra_path))
-            })
-        })
-        .collect();
 
     let named_ignore_volumes_authoritative = mount_resolve == MountResolve::Resolved;
 
@@ -4645,7 +4678,10 @@ mod tests {
         assert!(!mount.read_only);
         let at = &mount.container_path;
         assert!(mounts(&[format!("{path}:{at}:ro")])[0].read_only);
-        assert!(mounts(&[format!("cache:{at}")]).is_empty());
+        let [named] = &mounts(&[format!("cache:{at}")])[..] else {
+            panic!("the named volume replaces the project mount");
+        };
+        assert_eq!(named.host_path, "cache");
     }
 
     /// `build_container_config` with the arguments these tests rarely vary.

@@ -1368,8 +1368,9 @@ pub(crate) fn sandbox_mounts(
     app: &Path,
     own_id: Option<&str>,
     mut own: Vec<crate::containers::VolumeMount>,
-) -> Result<Vec<(Option<MountOwner>, crate::containers::VolumeMount)>> {
-    use crate::session::store_links::{effective_mounts, planned_mounts};
+) -> Result<Vec<(Option<MountOwner>, Vec<crate::containers::VolumeMount>)>> {
+    use crate::session::config::container_config::sandbox_exposure_mounts;
+    use crate::session::store_links::planned_mounts;
     let home = dirs::home_dir().context("Could not find home directory")?;
     let mut mounts = Vec::new();
     for (path, registry) in read_registries(app)? {
@@ -1425,7 +1426,11 @@ pub(crate) fn sandbox_mounts(
                     container_path: String::new(),
                     read_only: false,
                 };
-                effective_mounts(vec![project], &config.sandbox)
+                // Without a container path, no mask can be placed.
+                sandbox_exposure_mounts(vec![project], "", &config.sandbox).map(|mut mounts| {
+                    mounts.retain(|mount| !mount.host_path.is_empty());
+                    mounts
+                })
             })?;
             let title = row.get("title").and_then(Value::as_str).unwrap_or(project);
             let place = if is_trashed(row) {
@@ -1441,15 +1446,12 @@ pub(crate) fn sandbox_mounts(
                 trashed: is_trashed(row).then(|| row.clone()),
                 read_only_holds,
             };
-            mounts.extend(
-                planned
-                    .into_iter()
-                    .map(|mount| (Some(owner.clone()), mount)),
-            );
+            mounts.push((Some(owner), planned));
         }
     }
-    let own = own.into_iter().map(|mount| (None, mount));
-    Ok(own.chain(mounts).collect())
+    // First, so that a link the session being started can write is reported as its own.
+    mounts.insert(0, (None, own));
+    Ok(mounts)
 }
 
 /// What keeps the recovery namespace from being proven private. Callers that

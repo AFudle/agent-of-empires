@@ -334,9 +334,20 @@ pub(crate) fn sandbox_store_linked_response(
 /// Refuses to stop a session that [`crate::session::SandboxStoreLinked`] would keep from
 /// starting again.
 pub(crate) async fn refuse_linked_store(instance: &crate::session::Instance) -> Option<Response> {
+    refuse_linked_store_from(instance, std::path::Path::new(&instance.project_path)).await
+}
+
+/// [`refuse_linked_store`] for a checkout still at `source`.
+async fn refuse_linked_store_from(
+    instance: &crate::session::Instance,
+    source: &std::path::Path,
+) -> Option<Response> {
     let row = instance.clone();
-    let checked =
-        tokio::task::spawn_blocking(move || crate::session::ensure_safe_relaunch(&row)).await;
+    let source = source.to_owned();
+    let checked = tokio::task::spawn_blocking(move || {
+        crate::session::ensure_safe_relaunch_from(&row, &source)
+    })
+    .await;
     match checked {
         Ok(Ok(())) => None,
         Ok(Err(error)) if error.is::<crate::session::SandboxStoreLinked>() => {
@@ -358,13 +369,14 @@ pub(crate) async fn refuse_linked_store(instance: &crate::session::Instance) -> 
 pub(crate) async fn refuse_restart_of_linked_store(
     state: &AppState,
     instance: &crate::session::Instance,
+    source: &std::path::Path,
 ) -> Option<Response> {
     if state.acp_supervisor.worker_state(&instance.id).await
         == crate::daemon::AcpWorkerState::Absent
     {
         return None;
     }
-    refuse_linked_store(instance).await
+    refuse_linked_store_from(instance, source).await
 }
 
 /// 502 for a launch whose `host_hooks.before_start` hook produced no environment. The

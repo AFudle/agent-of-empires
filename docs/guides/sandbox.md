@@ -226,7 +226,11 @@ instead of being copied. Claude's plugin `.in_use` markers, which only track
 host processes, are skipped too. The agent's config directory can be a symlink, for example into a
 dotfiles folder. AoE refuses to start the session when a symlink on the way to the store is in, or
 leads to, a folder that a sandboxed session mounts writable (its project, its repositories,
-`extra_volumes`, or a folder AoE keeps for it, such as its store). A session in the trash counts
+`extra_volumes`, or a folder AoE keeps for it, such as its store). A folder directly inside a mounted
+folder does not count through that mount when another mount covers it, or when `volume_ignores` in
+your global or profile settings leaves it out (an `extra_volumes` entry that overlaps the ignore
+wins). Deeper ignores and ignores added only by the repository config do not count, and another
+writable mount of the same folder still does. A session in the trash counts
 only while its container still runs, or while AoE cannot ask the container runtime about it. Stop
 that container in the runtime it was created with. Make sure that the runtime answers, or both
 runtimes if you changed the setting since. For an ancestor link (such as `$HOME`, `/tmp`, or

@@ -964,7 +964,13 @@ async fn edit_session(
     };
     // Never call the supervisor while a storage/publication lock is held.
     if moves_workspace || after.source_profile != before.source_profile {
-        quiesce_structured_worker(state, id, &after).await?;
+        quiesce_structured_worker(
+            state,
+            id,
+            &after,
+            edit_checkout(&before, recovered.as_deref()),
+        )
+        .await?;
     }
     #[cfg(test)]
     if recovered.is_some() {
@@ -1368,6 +1374,7 @@ async fn quiesce_structured_worker(
     state: &Arc<AppState>,
     id: &str,
     row: &Instance,
+    source: &FsPath,
 ) -> Result<(), axum::response::Response> {
     if !row.is_structured() {
         return Ok(());
@@ -1375,7 +1382,9 @@ async fn quiesce_structured_worker(
     if let Some(refused) = crate::server::api::refuse_host_launch(row.is_sandboxed()) {
         return Err(refused);
     }
-    if let Some(refused) = crate::server::api::refuse_restart_of_linked_store(state, row).await {
+    if let Some(refused) =
+        crate::server::api::refuse_restart_of_linked_store(state, row, source).await
+    {
         return Err(refused);
     }
     match state

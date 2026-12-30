@@ -529,8 +529,12 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
     {
         return response;
     }
-    if let Some(refused) =
-        crate::server::api::refuse_restart_of_linked_store(&state, &preflight_instance).await
+    if let Some(refused) = crate::server::api::refuse_restart_of_linked_store(
+        &state,
+        &preflight_instance,
+        std::path::Path::new(&preflight_instance.project_path),
+    )
+    .await
     {
         return refused;
     }
@@ -626,8 +630,12 @@ async fn restart_acp_inner(state: Arc<AppState>, id: String, req: SpawnAcpReques
     if let Some(refused) = crate::server::api::refuse_host_launch(instance.is_sandboxed()) {
         return refused;
     }
-    if let Some(refused) =
-        crate::server::api::refuse_restart_of_linked_store(&state, &instance).await
+    if let Some(refused) = crate::server::api::refuse_restart_of_linked_store(
+        &state,
+        &instance,
+        std::path::Path::new(&instance.project_path),
+    )
+    .await
     {
         return refused;
     }
