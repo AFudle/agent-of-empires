@@ -31,6 +31,7 @@ pub mod mcp_serve;
 pub mod message_keys;
 pub mod native_data;
 pub mod page_folder;
+pub mod page_search;
 pub mod page_terminal;
 pub mod phone_push;
 pub mod protocol;
