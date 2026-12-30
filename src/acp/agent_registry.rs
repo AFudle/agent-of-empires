@@ -7,6 +7,10 @@ use super::resolved_agent::{AcpAgentSource, Provenance, ResolvedAcpAgent};
 /// The bundled adapter retired in v086. Existing sessions and commands that
 /// name it get an explicit refusal instead of a silent fallback.
 pub const RETIRED_BUNDLED_AGENT: &str = "aoe-agent";
+
+/// A legacy agent name and the tool it stands for.
+pub(super) const LEGACY_AGENT: (&str, &str) = ("claude-code", "claude");
+
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -81,13 +85,10 @@ fn first_warning(plugin: &str, agent: &str, reason: &str) -> bool {
         .insert((plugin.to_owned(), agent.to_owned(), reason.to_owned()))
 }
 
-/// `(legacy, tool)`: the name older session records carry for a tool.
-const LEGACY_NAME: (&str, &str) = ("claude-code", "claude");
-
 /// The tool `name` stands for, itself unless it is a legacy name.
 pub(super) fn current_tool_name(name: &str) -> &str {
-    if name == LEGACY_NAME.0 {
-        LEGACY_NAME.1
+    if name == LEGACY_AGENT.0 {
+        LEGACY_AGENT.1
     } else {
         name
     }
@@ -447,24 +448,13 @@ impl AgentRegistry {
     }
 
     /// The agent `name` addresses: by id, by alias, else the agent paired to the tool `name`
-    /// or has the legacy name `name`, so a takeover that removed the built-in rows still answers
-    /// to their persisted names.
+    /// (`LEGACY_AGENT` included), so a takeover that removed the built-in rows still
+    /// answers to their persisted names.
     pub fn resolved(&self, name: &str) -> Option<&ResolvedAcpAgent> {
         self.agents
             .get(name)
             .or_else(|| self.agents.values().find(|agent| agent.answers_to(name)))
             .or_else(|| self.paired_agent(current_tool_name(name)))
-    }
-
-    /// The names besides its id that row `id` may answer to: its declared aliases, its tool
-    /// and that tool's legacy name.
-    pub fn aliases_of<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a str> {
-        self.agents.get(id).into_iter().flat_map(|row| {
-            let tool = row.paired_tool.as_deref();
-            let legacy = (tool == Some(LEGACY_NAME.1)).then_some(LEGACY_NAME.0);
-            let declared = row.aliases.iter().map(String::as_str);
-            declared.chain(tool).chain(legacy)
-        })
     }
 
     /// A built-in row named `name`, which no plugin or user config can shadow.
@@ -1514,7 +1504,8 @@ mod tests {
                 assert!(got.from_registry && got.proxy.is_some(), "{name}");
                 assert_eq!(registry.display_name(name, &session), "Acp", "{name}");
             }
-            assert!(registry.aliases_of("claude").any(|a| a == "claude-code"));
+            let row = registry.resolved("claude").unwrap();
+            assert!(row.launch_names().any(|a| a == "claude-code"));
         }
     }
 
