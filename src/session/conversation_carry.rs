@@ -1288,7 +1288,6 @@ pub(crate) fn carry_fork_parent(instance: &mut Instance) -> Result<()> {
     let Some((destination, layout)) = fork_parent_destination(instance) else {
         return Ok(());
     };
-    ensure_safe_stores(instance)?;
     let mut binding = [instance.resume_binding.clone()];
     if relocate_known_bindings(&destination, &mut binding, layout)? {
         let [mut resume] = binding;
