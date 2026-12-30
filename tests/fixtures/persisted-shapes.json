@@ -1939,6 +1939,7 @@
       "agent_key": "string",
       "agent_name": "string",
       "build_version": "string",
+      "claude_home": "string",
       "cwd": "string",
       "degraded": "string",
       "detached_at": "number",

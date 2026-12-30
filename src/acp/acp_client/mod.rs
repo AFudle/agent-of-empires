@@ -145,6 +145,7 @@ pub struct AcpClient {
     _agent: Option<spawn::InProcAgent>,
     /// The detached runner this client launched, which its lease owns.
     runner_pid: Option<u32>,
+    /// Proven native store for attributing conversation IDs, unlike the tailers' route.
     pub native_store: Option<crate::session::ExecutionBinding>,
     connection_shutdown: tokio_util::sync::CancellationToken,
     connection_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -354,6 +355,7 @@ struct Launch {
     default_mode: Option<String>,
     default_model: Option<String>,
     mcp_servers: Vec<McpServer>,
+    /// Effective route for background tailers, not proof for binding native IDs.
     claude_home: Option<PathBuf>,
     cancellation: tokio_util::sync::CancellationToken,
     state: Arc<SessionState>,
@@ -822,7 +824,6 @@ impl AcpClient {
             let (runner_pid, native_store, runner_exit) =
                 spawn_runner_detached(&config, &socket_path, session_id.0.clone(), runner_sandbox)
                     .await?;
-            let native_store = native_store.filter(|_| native_store_known);
             let launch = launch(sandbox, &native_store);
             let reattach = ReattachSpec {
                 socket_path: socket_path.clone(),
@@ -840,13 +841,12 @@ impl AcpClient {
             let mut client =
                 Self::connect_via_socket(socket_path, launch, None, Some(runner_exit)).await?;
             client.runner_pid = Some(runner_pid);
-            client.native_store = native_store;
+            client.native_store = native_store.filter(|_| native_store_known);
             client.reattach = Some(Box::new(reattach));
             return Ok(client);
         }
 
         let (mut child, native_store, prime_runtime, adapter_lease) = spawn_subprocess(&config)?;
-        let native_store = native_store.filter(|_| native_store_known);
         let stdin = child
             .stdin
             .take()
@@ -873,7 +873,7 @@ impl AcpClient {
             let _ = client.shutdown().await;
             return Err(error);
         }
-        client.native_store = native_store;
+        client.native_store = native_store.filter(|_| native_store_known);
         Ok(client)
     }
 

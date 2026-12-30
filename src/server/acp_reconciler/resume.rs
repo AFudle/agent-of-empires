@@ -181,10 +181,18 @@ async fn pending_fork_roster(
     state: &Arc<AppState>,
     id: &str,
     profile: &str,
+    cancelled: &CancellationToken,
 ) -> Result<Option<(String, Vec<crate::acp::state::SubagentRecord>)>, ()> {
-    let _namespace = state.profile_namespace.read().await;
-    let lock = state.instance_lock(id).await;
-    let _guard = lock.lock().await;
+    // Stop can hold these guards while waiting for the attach lease to settle. Once acquired,
+    // keep them through the flush, whose blocking writes must not outlive their guards.
+    let (_namespace, _guard) = cancelled
+        .run_until_cancelled(async {
+            let namespace = state.profile_namespace.read().await;
+            let guard = state.instance_lock(id).await.lock_owned().await;
+            (namespace, guard)
+        })
+        .await
+        .ok_or(())?;
     let moved = !state
         .instances
         .read()
@@ -308,9 +316,22 @@ pub(super) async fn resume_one(state: Arc<AppState>, target: ResumeTarget) -> Re
                 // The launch records the fork's roster on disk, which the cache may not hold yet,
                 // and a row not matched to the event log must be before its runner logs more.
                 let fork = if through_store {
-                    match pending_fork_roster(&state, &id, &target.source_profile).await {
+                    match pending_fork_roster(
+                        &state,
+                        &id,
+                        &target.source_profile,
+                        reservation.cancellation(),
+                    )
+                    .await
+                    {
                         Ok(fork) => fork,
-                        Err(()) => return ResumeOutcome::Retry,
+                        Err(()) => {
+                            state
+                                .acp_supervisor
+                                .reap_failed_launch(reservation.lease())
+                                .await;
+                            return ResumeOutcome::Retry;
+                        }
                     }
                 } else {
                     None
@@ -944,6 +965,62 @@ mod tests {
     use super::super::test_fixtures::{structured_instance, test_state};
     use super::*;
 
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn stop_settles_an_attach_waiting_for_roster_guards() {
+        for namespace_held in [true, false] {
+            let (_home, state, _project) = test_state("roster-stop");
+            let id = "roster-stop";
+            let reservation = admit(&state, id, ResumeKind::Attach)
+                .await
+                .unwrap()
+                .unwrap();
+            let namespace = if namespace_held {
+                Some(state.profile_namespace.write().await)
+            } else {
+                None
+            };
+            let lock = state.instance_lock(id).await;
+            let instance = if namespace_held {
+                None
+            } else {
+                Some(lock.lock().await)
+            };
+            let read = async {
+                let result =
+                    pending_fork_roster(&state, id, "default", reservation.cancellation()).await;
+                state
+                    .acp_supervisor
+                    .reap_failed_launch(reservation.lease())
+                    .await;
+                drop(reservation);
+                result
+            };
+            tokio::pin!(read);
+            assert!(futures_util::poll!(&mut read).is_pending());
+            let stop = state
+                .acp_supervisor
+                .shutdown_and_wait(id, Duration::from_secs(1));
+            tokio::pin!(stop);
+            assert!(futures_util::poll!(&mut stop).is_pending());
+
+            assert!(timeout(Duration::from_secs(1), read)
+                .await
+                .unwrap()
+                .is_err());
+            timeout(Duration::from_secs(1), stop)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(if namespace.is_some() {
+                state.profile_namespace.try_write().is_err()
+            } else {
+                lock.try_lock().is_err()
+            });
+            drop((namespace, instance));
+        }
+    }
+
     /// A kept clear the roster read flushes lands before a profile rename moves its row, so the
     /// moved row holds neither the cleared id nor the pending fork.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -954,11 +1031,15 @@ mod tests {
         let (state, id) = crate::server::test_support::refused_fork_clear_in_for_test("work").await;
         let gate = crate::server::acp_events::kept_change_gate_for_test(&id);
         let (reader, wanted) = (state.clone(), id.clone());
-        let roster =
-            tokio::spawn(async move { pending_fork_roster(&reader, &wanted, "work").await });
+        let cancelled = CancellationToken::new();
+        let reader_cancelled = cancelled.clone();
+        let roster = tokio::spawn(async move {
+            pending_fork_roster(&reader, &wanted, "work", &reader_cancelled).await
+        });
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         let arrived = tokio::time::timeout_at(deadline, gate.arrived).await;
         arrived.expect("the flush reached its write").unwrap();
+        cancelled.cancel();
         assert!(
             state.profile_namespace.try_write().is_err(),
             "a rename can rebind the clear mid-flush"

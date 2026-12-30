@@ -479,15 +479,6 @@ pub(super) async fn spawn_runner_detached(
     {
         cmd.arg("--adapter-version-dir").arg(dir);
     }
-    cmd.arg("--");
-    let (command, args) = match &sandbox_argv {
-        Some(s) => (s.docker_binary.as_str(), s.docker_args.as_slice()),
-        // The resolved absolute path (or the bare command) bypasses any PATH
-        // lookup inside the runner.
-        None => (spawn_command.as_str(), config.spec.args.as_slice()),
-    };
-    cmd.args(agent_argv(config.proxy.as_ref(), command, args));
-
     // The runner inherits this env when it spawns the agent, so one filter
     // pass covers both. AOE_TOKEN is stripped here and reaches neither.
     cmd.env_clear();
@@ -519,6 +510,24 @@ pub(super) async fn spawn_runner_detached(
         // fixed container mount in build_sandbox_docker_argv (#2587).
         cmd.env(crate::session::artifacts::ARTIFACT_DIR_ENV, dir);
     }
+    // This route only locates background transcripts; opaque adapters cannot prove ID bindings.
+    let native_store = super::spawn::native_store_snapshot(config, cmd.as_std(), &host_environment);
+    if let Some(home) = native_store
+        .as_ref()
+        .filter(|binding| binding.agent == "claude" && binding.filesystem == "host")
+        .and_then(|binding| binding.stores.first())
+    {
+        cmd.arg("--claude-home").arg(home);
+    }
+    cmd.arg("--");
+    let (command, args) = match &sandbox_argv {
+        Some(s) => (s.docker_binary.as_str(), s.docker_args.as_slice()),
+        // The resolved absolute path (or the bare command) bypasses any PATH
+        // lookup inside the runner.
+        None => (spawn_command.as_str(), config.spec.args.as_slice()),
+    };
+    cmd.args(agent_argv(config.proxy.as_ref(), command, args));
+
     if !config.uses_native_prime() {
         if let Some(lease) = &config.launch_lease {
             lease.record_prime(crate::acp::runner_lifecycle::PrimeOwnership::NotPrime);
@@ -577,8 +586,6 @@ pub(super) async fn spawn_runner_detached(
         cmd.env("PATH", prepend_path_dirs(&current, &extra_path_dirs));
     }
 
-    // Reads the runner env, so it runs before the scope wrapper adds its own.
-    let native_store = super::spawn::native_store_snapshot(config, cmd.as_std(), &host_environment);
     let mut cmd = match &prefix {
         Some(prefix) => wrap_in_scope(cmd, prefix),
         None => cmd,

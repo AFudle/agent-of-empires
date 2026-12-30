@@ -1332,9 +1332,10 @@ impl<S: BroadcastSink> Supervisor<S> {
             record.source_profile.as_deref(),
             &session_id,
             reservation.expected_lifecycle_generation,
-            true,
+            record.claude_home.is_none(),
         )
         .await?;
+        let claude_home = record.claude_home.clone().or(claude_home);
         admit_durable_attach(admission.as_ref(), &session_id).await?;
         reservation.lease().set_admission(admission.clone());
         let identity = RunnerIdentity::from_record(&record);
@@ -6812,23 +6813,8 @@ time.sleep(60)
             row.view = crate::session::View::Structured;
             row.agent_session_id = Some("acp-sid".into());
             row.acp_session_id = Some("acp-sid".into());
-            let binding = crate::session::ConversationBinding {
-                session_id: "acp-sid".into(),
-                execution: Some(crate::session::ExecutionBinding {
-                    agent: "claude".into(),
-                    stores: vec![store],
-                    configuration: Vec::new(),
-                    cwd: tmp.path().to_path_buf(),
-                    cwd_filesystem: "host".into(),
-                    filesystem: "host".into(),
-                    exported_default_store: Some(false),
-                }),
-                provenance: crate::session::ConversationProvenance::Observed,
-                transcript_path: None,
-            };
-            row.agent_session_binding = Some(binding.clone());
             row.resume_intent = crate::session::ResumeIntent::Use("acp-sid".into());
-            row.resume_binding = Some(binding);
+            assert!(row.selected_claude_conversation().is_none());
             crate::session::Storage::new_unwatched("default")
                 .unwrap()
                 .update(|rows, _| {
@@ -6912,6 +6898,7 @@ time.sleep(60)
         );
         if open_task.is_some() {
             record.source_profile = Some("default".into());
+            record.claude_home = Some(tmp.path().join("captured-claude"));
         }
         worker_registry::save(&record).unwrap();
 
@@ -7027,8 +7014,8 @@ time.sleep(60)
     }
 
     /// A task left open when the daemon restarted may have ended meanwhile:
-    /// `attach` resumes its transcript tailer, which reads the end already on
-    /// disk instead of leaving the session busy for good.
+    /// `attach` uses the recorded route without a proven conversation binding
+    /// to resume tailing and report its real outcome.
     #[tokio::test]
     #[serial_test::serial]
     async fn attach_resumes_tailing_a_background_task_that_ended_during_the_restart() {
@@ -7068,6 +7055,21 @@ time.sleep(60)
         })
         .await
         .expect("the resumed tailer must finish the task");
+        assert!(
+            fixture
+                .store
+                .replay_from(session_id, 0)
+                .iter()
+                .any(|(_, event)| {
+                    matches!(event, Event::BackgroundTaskFinished {
+                        task_id,
+                        status: Some(crate::acp::state::BackgroundTaskStatus::Completed),
+                        ended_at: Some(_),
+                        ..
+                    } if task_id == "task-1")
+                }),
+            "the recorded route must reveal the real task end, not a tracking failure"
+        );
     }
 
     #[tokio::test]
