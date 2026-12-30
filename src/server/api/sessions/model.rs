@@ -249,7 +249,7 @@ pub(super) fn session_response_from_instance_with_plan(
         acp_can_fork: crate::session::fork::offers_structured_fork(
             registry,
             inst,
-            &crate::session::config::SessionConfig::default(),
+            &crate::session::config::Config::default(),
         ),
         structured_view_off: false,
         // Same agent resolution as `acp_agent` above; computed once here so
@@ -489,7 +489,7 @@ pub(crate) struct SessionCfgStore {
 struct StoredSessionCfg {
     /// Every file the resolve read, with the bytes it parsed.
     inputs: Vec<(std::path::PathBuf, Fingerprint)>,
-    config: (SessionConfig, StructuredView, String),
+    config: crate::session::config::Config,
 }
 
 /// One request's view of [`SessionCfgStore`], shared across the `list_sessions`
@@ -584,11 +584,11 @@ impl<'a> SessionCfgCache<'a> {
     }
 
     /// Resolve `(profile, project_path)`, reading from disk only when an input changed.
-    fn entry(
+    pub(super) fn config(
         &mut self,
         profile: &str,
         project_path: &str,
-    ) -> &(SessionConfig, StructuredView, String) {
+    ) -> &crate::session::config::Config {
         // Resolving `""` would read the default profile's name from disk, past the fingerprints,
         // so key and resolve by the name itself.
         let profile = match profile {
@@ -630,11 +630,7 @@ impl<'a> SessionCfgCache<'a> {
                     key.clone(),
                     StoredSessionCfg {
                         inputs: inputs.into_inner(),
-                        config: (
-                            config.session,
-                            config.acp.structured_view,
-                            config.acp.resolved_default_agent().to_string(),
-                        ),
+                        config,
                     },
                 );
             }
@@ -643,7 +639,7 @@ impl<'a> SessionCfgCache<'a> {
     }
 
     pub(super) fn resolve(&mut self, profile: &str, project_path: &str) -> &SessionConfig {
-        &self.entry(profile, project_path).0
+        &self.config(profile, project_path).session
     }
 
     pub(super) fn profile_config(
@@ -651,12 +647,12 @@ impl<'a> SessionCfgCache<'a> {
         profile: &str,
         project_path: &str,
     ) -> (&SessionConfig, &str) {
-        let config = self.entry(profile, project_path);
-        (&config.0, &config.2)
+        let config = self.config(profile, project_path);
+        (&config.session, config.acp.resolved_default_agent())
     }
 
     pub(super) fn structured_view(&mut self, profile: &str, project_path: &str) -> StructuredView {
-        self.entry(profile, project_path).1
+        self.config(profile, project_path).acp.structured_view
     }
 }
 

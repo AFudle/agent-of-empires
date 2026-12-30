@@ -1291,8 +1291,8 @@ conversation.
 
 A Structured view fork also returns `fork_unsupported` when the new session's
 profile or project would start a different agent than the source's, or, for an
-agent a plugin takes over, not configure the settings folder the same way
-(`environment`, `agent_config_dir`, `inherit_host_environment`): `400` through
+agent a plugin takes over, not use the same settings folder (`environment`,
+`agent_config_dir`) or `inherit_host_environment` setting: `400` through
 `fork_from`, `409` through `fork_session_id`. A session that runs a takeover
 under one of its own names, not the built-in agent's name, or redirected to one
 with its own `agent_acp_cmd`, gets the same refusal,

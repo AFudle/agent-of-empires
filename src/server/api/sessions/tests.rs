@@ -5528,6 +5528,53 @@ async fn a_structured_fork_follows_the_sources_sandbox() {
     assert_eq!(made.fork_pending, None);
 }
 
+/// A Claude takeover that also answers to `claude-alias`.
+fn install_claude_alias_takeover() {
+    crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
+    let manifest = crate::plugin::plugins_dir()
+        .unwrap()
+        .join("aoe.takeover/aoe-plugin.toml");
+    let aliased = std::fs::read_to_string(manifest)
+        .unwrap()
+        .replace("display_name", "aliases = [\"claude-alias\"]\ndisplay_name");
+    crate::session::test_support::install_agent_plugin("aoe.takeover", &aliased);
+}
+
+/// Fork eligibility comes from the config the list already resolved. A broken repository
+/// config is reported on each read, so one report means one read for all the rows.
+#[tokio::test]
+#[serial_test::serial]
+async fn the_list_reads_config_once_for_rows_sharing_a_profile_and_project() {
+    let _reload = crate::plugin::ReloadRegistryOnDrop;
+    let _home = crate::session::test_support::isolate_app_dir();
+    install_claude_alias_takeover();
+    let project = tempfile::tempdir().unwrap();
+    let repo_config = project.path().join(".agent-of-empires");
+    std::fs::create_dir(&repo_config).unwrap();
+    std::fs::write(repo_config.join("config.toml"), "[session").unwrap();
+    let rows = (0..4)
+        .map(|i| {
+            let mut row = Instance::new(&format!("s{i}"), project.path().to_str().unwrap());
+            row.tool = "claude".into();
+            row.agent_name = Some("claude-alias".into());
+            row.view = crate::session::View::Structured;
+            row
+        })
+        .collect();
+    let state = crate::server::test_support::build_test_app_state(rows);
+
+    let (_log_guard, log) = crate::server::test_helpers::capture_logs();
+    let sessions = project_current(&state).await;
+
+    assert!(sessions.iter().all(|row| row.acp_can_fork));
+    let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        log.matches("Failed to load repo config").count(),
+        1,
+        "{log}"
+    );
+}
+
 /// The checks of a `fork_from` create read the checkout of the row whose store is copied: not
 /// of a trimmed id's row, nor of a lower row that is not ready.
 #[cfg(unix)]
@@ -5538,14 +5585,7 @@ async fn a_structured_fork_is_checked_where_the_copied_row_launches() {
     let _reload = crate::plugin::ReloadRegistryOnDrop;
     let home = crate::session::test_support::isolate_app_dir();
     // A takeover's alias follows the checkout's `agent_detect_as`; the built-in name does not.
-    crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
-    let manifest = crate::plugin::plugins_dir()
-        .unwrap()
-        .join("aoe.takeover/aoe-plugin.toml");
-    let aliased = std::fs::read_to_string(manifest)
-        .unwrap()
-        .replace("display_name", "aliases = [\"claude-alias\"]\ndisplay_name");
-    crate::session::test_support::install_agent_plugin("aoe.takeover", &aliased);
+    install_claude_alias_takeover();
     crate::session::config::update_app_state(|s| s.has_acknowledged_agent_hooks = true).unwrap();
     let _adapter = crate::session::test_support::stub_claude_adapter_on_agent_path();
     let _runtime = crate::session::test_support::install_login_shell_path_command(
