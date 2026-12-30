@@ -1861,6 +1861,7 @@ fn record_bundled_launch(config: &mut SpawnConfig) {
     let launched = config.execution.as_mut().and_then(|e| e.launched.as_mut());
     if let Some(launched @ Launched::Row { .. }) = launched {
         *launched = Launched::Row {
+            display_name: crate::acp::display_name_for(&tool).map(str::to_string),
             id: tool,
             source: AcpAgentSource::Builtin,
         };
@@ -7161,16 +7162,21 @@ time.sleep(60)
         let launched = configs
             .iter()
             .map(|c| c.execution.as_ref()?.launched.clone());
-        let row = |source| {
+        let row = |source, name: &str| {
             Some(crate::acp::agent_profiles::Launched::Row {
                 id: "omp".into(),
                 source,
+                display_name: Some(name.into()),
             })
         };
         let plugin = AcpAgentSource::Plugin {
             plugin_id: "aoe.takeover".into(),
         };
-        assert!(launched.eq([row(plugin), row(AcpAgentSource::Builtin)]));
+        let builtin = crate::acp::display_name_for("omp").unwrap();
+        assert!(launched.eq([
+            row(plugin, "Takeover"),
+            row(AcpAgentSource::Builtin, builtin)
+        ]));
         let installs = harness.installs.as_ref().unwrap().lock().unwrap().clone();
         assert_eq!(installs, [("pi-acp".to_string(), 1)]);
         assert_eq!(degraded_notices(&events), ["Fake features unavailable"]);

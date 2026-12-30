@@ -185,6 +185,8 @@ pub enum Launched {
     Row {
         id: String,
         source: crate::acp::resolved_agent::AcpAgentSource,
+        /// The name at launch. `None` in a record from before it was stored.
+        display_name: Option<String>,
     },
     OwnCommand,
 }
@@ -206,7 +208,31 @@ impl Launched {
             .map_or(Self::OwnCommand, |row| Self::Row {
                 id: row.id.clone(),
                 source: row.source.clone(),
+                display_name: Some(row.display_name.clone()),
             })
+    }
+
+    /// The name a row was launched under, which outlives the row.
+    pub fn display_name(&self) -> Option<&str> {
+        match self {
+            Self::Row { display_name, .. } => display_name.as_deref(),
+            Self::OwnCommand => None,
+        }
+    }
+
+    /// Whether both run the same thing, whatever it was called.
+    pub fn same_adapter(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Row { id, source, .. },
+                Self::Row {
+                    id: other_id,
+                    source: other_source,
+                    ..
+                },
+            ) => id == other_id && source == other_source,
+            _ => self == other,
+        }
     }
 }
 

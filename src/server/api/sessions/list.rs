@@ -227,15 +227,19 @@ pub(crate) async fn project_sessions(
                 // A live worker may run another Agent than the row names.
                 let pin = pinned_executions.get(&inst.id);
                 let name = pin.map_or(name, |pin| pin.agent.as_str());
-                // No config renames a built-in row, so the poll skips the resolve.
-                if let Some(row) = acp_registry.builtin_row(name) {
-                    return row.display_name.clone();
+                let launched = pin.and_then(|pin| pin.execution.launched.as_ref());
+                // No config renames either of these, so the poll skips the resolve. The launch
+                // name comes first: it outlives a disabled takeover.
+                let shown = launched
+                    .and_then(|launched| launched.display_name())
+                    .or_else(|| Some(&acp_registry.builtin_row(name)?.display_name));
+                if let Some(shown) = shown {
+                    return shown.to_string();
                 }
                 let cfg = session_cfg_cache.resolve(
                     &inst.source_profile,
                     &inst.repo_config_path().to_string_lossy(),
                 );
-                let launched = pin.and_then(|pin| pin.execution.launched.as_ref());
                 acp_registry
                     .running_display_name(name, cfg, launched)
                     .to_string()

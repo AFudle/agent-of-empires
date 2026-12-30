@@ -1417,7 +1417,7 @@ pub async fn get_option_catalog() -> impl IntoResponse {
 /// launches. A worker that recorded no launch is known by its id alone.
 fn already_runs(running: Option<&Launched>, agent: &str, name: &str, launches: &Launched) -> bool {
     running.map_or(name == agent, |running| {
-        running == launches
+        running.same_adapter(launches)
             && (name == agent || matches!(running, Launched::Row { id, .. } if id == name))
     })
 }
@@ -2182,9 +2182,16 @@ mod tests {
         let builtin = Launched::Row {
             id: "zeta-acp".into(),
             source: crate::acp::resolved_agent::AcpAgentSource::Builtin,
+            display_name: None,
         };
         let plain = crate::session::config::SessionConfig::default();
+        // The launch name doesn't decide what a worker runs.
+        let mut renamed = row.clone();
+        if let Launched::Row { display_name, .. } = &mut renamed {
+            *display_name = Some("Old Name".into());
+        }
         for (session, launched, agent, current) in [
+            (&plain, Some(renamed), "zeta-acp", true),
             (&plain, Some(row.clone()), "zeta", true),
             (&plain, Some(builtin), "zeta-acp", false),
             (&session, Some(row), "zeta-acp", false),
@@ -2235,6 +2242,51 @@ mod tests {
             let found = zeta["aliases"].as_array().map_or(0, Vec::len);
             assert_eq!(found, aliases, "{zeta}");
         }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_live_worker_keeps_its_launch_name_after_its_takeover_is_disabled() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        let bin = crate::plugin::plugins_dir().unwrap().join("aoe.zeta/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::session::test_support::write_stub_adapter(&bin, "proxy");
+        let manifest = ZETA_MANIFEST
+            .replace("acme.zeta", "aoe.zeta")
+            .replace("tool = \"zeta\"", "tool = \"claude\"")
+            .replace("id = \"zeta-acp\"", "id = \"claude\"")
+            // A takeover that inherits the built-in env needs a grant the fixture doesn't give.
+            + "[agent_integrations.acp.env]\nallowlist = [\"ZZ_KEY\"]\n";
+        crate::session::test_support::install_agent_plugin("aoe.zeta", &manifest);
+        let mut row = crate::session::Instance::new("claude", "/tmp/aoe-zeta");
+        row.view = crate::session::View::Structured;
+        row.source_profile = "default".into();
+        let id = row.id.clone();
+        let state = crate::server::test_support::build_test_app_state(vec![row]);
+        state.acp_supervisor.test_insert_worker(&id).await;
+        let registry = crate::acp::AgentRegistry::with_defaults();
+        let row = registry.resolved("claude").unwrap();
+        assert_eq!(row.display_name, "Zeta Agent", "{:?}", row.unavailable);
+        let execution = crate::acp::agent_profiles::Execution {
+            launched: Some(Launched::of(&registry, &Default::default(), "claude")),
+            ..Default::default()
+        };
+        state
+            .acp_supervisor
+            .test_pin(&id, "claude", execution)
+            .await;
+
+        crate::session::update_config(|config| {
+            config.plugins.get_mut("aoe.zeta").unwrap().enabled = false;
+        })
+        .unwrap();
+        crate::plugin::reload_registry();
+
+        let workers = Default::default();
+        let listed = crate::server::api::sessions::project_sessions(&state, &workers).await;
+        let name = listed[0].acp_agent_display_name.as_deref();
+        assert_eq!(name, Some("Zeta Agent"));
     }
 
     #[tokio::test]

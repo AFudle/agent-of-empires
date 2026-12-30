@@ -572,37 +572,22 @@ impl AgentRegistry {
         self.name_of_row(name, session, row, self.runs_own_command(name, session))
     }
 
-    /// [`Self::display_name`] for a worker that launched `launched`, whatever the config says now.
+    /// [`Self::display_name`] for a worker that launched `launched`: a row keeps its launch
+    /// name, whatever the plugins and config say now.
     pub fn running_display_name<'a>(
         &'a self,
         name: &'a str,
         session: &crate::session::config::SessionConfig,
-        launched: Option<&crate::acp::agent_profiles::Launched>,
+        launched: Option<&'a crate::acp::agent_profiles::Launched>,
     ) -> Cow<'a, str> {
         use crate::acp::agent_profiles::Launched;
-        let own_command = match launched {
-            Some(launched) => *launched == Launched::OwnCommand,
-            None => self.runs_own_command(name, session),
-        };
-        let row = match launched {
-            Some(Launched::Row { id, source }) => {
-                let row = self.agents.get(id).filter(|row| row.source == *source);
-                // No wrapper records a row, so a later `agent_detect_as` must not hide it.
-                if let Some(row) = row {
-                    return Cow::Borrowed(row.display_name.as_str());
-                }
-                // A takeover removed the built-in row the worker still runs.
-                if *source == AcpAgentSource::Builtin {
-                    if let Some(shown) = display_name_for(id) {
-                        return Cow::Borrowed(shown);
-                    }
-                }
-                None
-            }
-            Some(Launched::OwnCommand) => None,
-            None => self.launched_row(name, session),
-        };
-        self.name_of_row(name, session, row, own_command)
+        if let Some(shown) = launched.and_then(Launched::display_name) {
+            return Cow::Borrowed(shown);
+        }
+        match launched {
+            Some(Launched::OwnCommand) => self.name_of_row(name, session, None, true),
+            _ => self.display_name(name, session),
+        }
     }
 
     fn name_of_row<'a>(
@@ -1009,11 +994,10 @@ mod tests {
             registry.resolved("claude").unwrap().spec.command,
             "claude-agent-acp"
         );
-        // A worker launched before the takeover still runs the built-in adapter.
-        let builtin = crate::acp::agent_profiles::Launched::Row {
-            id: "claude".into(),
-            source: AcpAgentSource::Builtin,
-        };
+        // A worker launched before the takeover keeps the built-in name.
+        let before = registry_of(vec![]);
+        let builtin =
+            crate::acp::agent_profiles::Launched::of(&before, &Default::default(), "claude");
         let running = registry.running_display_name("claude", &Default::default(), Some(&builtin));
         assert_eq!(running, "Claude Code");
         // No compat table: the proxy keeps the built-in checks for the adapter command.
