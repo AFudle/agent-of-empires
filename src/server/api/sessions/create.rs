@@ -663,7 +663,7 @@ fn child_config_path(parent: Option<&crate::session::Instance>, path: &str) -> s
         .to_path_buf()
 }
 
-/// [`child_config_path`] for a create that copies no sandbox store.
+/// [`child_config_path`] of the create's [`structured_fork_row`].
 pub(super) fn launch_config_path(
     rows: &[crate::session::Instance],
     body: &CreateSessionBody,
