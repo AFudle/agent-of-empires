@@ -1313,7 +1313,10 @@ impl<S: BroadcastSink> Supervisor<S> {
     }
 
     /// Attach body, run under a reservation from `begin_resume`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Adoption takes the runner's identity alongside its turn, task and fork state"
+    )]
     pub async fn attach_inner(
         &self,
         session_id: String,
@@ -1663,7 +1666,10 @@ fn neutral_boot_proxy<'a>(
 /// After `launched` failed, give a newer declaration of its plugin row, which `readmission`
 /// moves `config` to, one start of its own before a neutral boot. `Some` names the proxy to
 /// boot neutral without; `None` leaves `launched` as the outcome. `Err` is a refusal.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fallback reuses the active launch attempt, installer and cancellation state"
+)]
 pub(super) async fn fall_back_after_failure(
     lifecycle: &std::sync::Mutex<LifecycleTable>,
     process_control: &dyn ProcessControl,

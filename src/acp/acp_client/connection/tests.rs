@@ -576,7 +576,10 @@ async fn spawn_fake_connection_with(
 
 /// `init_extra` is spliced into the `initialize` result after
 /// `agentCapabilities`, e.g. a `_meta` hello.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tests vary the wire handshake and the prompt callback independently"
+)]
 async fn spawn_fake_connection_raw(
     session_id: &'static str,
     mode: Option<ConnectMode>,
@@ -604,7 +607,10 @@ async fn spawn_fake_connection_raw(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The same handshake fixture covers multiple agent profiles"
+)]
 async fn spawn_fake_connection_for(
     profile: &'static crate::acp::agent_profiles::AgentProfile,
     expected_agent: ExpectedAgent,
