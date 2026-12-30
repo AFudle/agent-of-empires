@@ -1794,8 +1794,10 @@ fn definition_in(
 /// The agent a launch of the host `row` runs now and the native store it reads, for a row no
 /// conversation pins to one. Starts nothing, so a `before_session` hook, which can route the
 /// store, makes it an error.
-pub fn unpinned_host_store(row: &crate::session::Instance) -> anyhow::Result<(String, PathBuf)> {
-    let cfg = resolve_config_with_repo_or_warn(&row.source_profile, row.repo_config_path());
+pub fn unpinned_host_store(
+    row: &crate::session::Instance,
+    cfg: &crate::session::Config,
+) -> anyhow::Result<(String, PathBuf)> {
     anyhow::ensure!(
         cfg.host_hooks.before_session.is_empty(),
         "a before_session hook can choose the store"
@@ -1811,7 +1813,7 @@ pub fn unpinned_host_store(row: &crate::session::Instance) -> anyhow::Result<(St
     let definition = definition_in(
         &registry,
         &AgentPolicy::load(),
-        &cfg,
+        cfg,
         &agent,
         &row.tool,
         super::command_override_for_spawn(&row.tool, &row.command).as_ref(),
@@ -1820,7 +1822,7 @@ pub fn unpinned_host_store(row: &crate::session::Instance) -> anyhow::Result<(St
     let mut host_environment =
         crate::session::environment::resolve_host_environment_pairs(&cfg.environment);
     let (target, native) = launch_keys(&agent, &definition.wrapper_substitution);
-    apply_declared_config_dir(&mut host_environment, &cfg, &row.tool, target, native);
+    apply_declared_config_dir(&mut host_environment, cfg, &row.tool, target, native);
     let store = crate::acp::acp_client::host_store(&SpawnConfig {
         agent_key: agent.clone(),
         spec: definition.spec,

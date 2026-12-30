@@ -1431,15 +1431,20 @@ impl Instance {
 
     /// Whether the store this unbound host row's structured worker reads holds a transcript of
     /// `sid`, in any working directory: a trashed worktree no longer has the one the agent ran in.
-    /// Links are followed, as the agent does. `false` when that can't be told.
-    pub fn agent_holds_transcript(&self, sid: &str) -> bool {
+    /// Links are followed, as the agent does. `false` when that can't be told, but a config that
+    /// can't be read is an error: its defaults could name another store.
+    pub fn agent_holds_transcript(&self, sid: &str) -> Result<bool> {
         use crate::session::capture::store;
         use std::io::ErrorKind;
         if self.is_sandboxed() {
-            return false;
+            return Ok(false);
         }
+        let config = crate::session::config::repo_config::resolve_config_with_repo(
+            &self.source_profile,
+            self.repo_config_path(),
+        )?;
         let lookup = || -> Result<bool> {
-            let (agent, root) = crate::acp::supervisor::unpinned_host_store(self)?;
+            let (agent, root) = crate::acp::supervisor::unpinned_host_store(self, &config)?;
             let layout = store::transcript_layout(&agent)
                 .with_context(|| format!("{agent} declares no transcript"))?;
             let name = store::transcript_name(layout, sid)?;
@@ -1464,10 +1469,10 @@ impl Instance {
             }
             unknown.map_or(Ok(false), |error| Err(error.into()))
         };
-        lookup().unwrap_or_else(|error| {
+        Ok(lookup().unwrap_or_else(|error| {
             tracing::warn!(target: "session.store", session = %self.id, error = %format_args!("{error:#}"), "could not look for a logged conversation in the agent's store");
             false
-        })
+        }))
     }
 
     /// Attest the store route an observed launch applied onto both bindings

@@ -1171,12 +1171,27 @@ fn apply_kept_changes(row: &mut Instance, changes: &[KeptChange], replayed: &Rep
             continue;
         }
         // Only the fork's own launch logs an assignment for a row still waiting for one.
-        let forked = row.fork_pending.is_some()
-            && row.acp_session_id.is_none()
-            && matches!(row.resume_intent, crate::session::ResumeIntent::Default);
+        let forked = awaits_fork_id(row);
         apply_acp_session_change(row, &id, Some(change), forked, forked);
         row.acp_change_seq = Some(*seq);
     }
+}
+
+/// Whether `row` still waits for the id its own structured fork reports.
+fn awaits_fork_id(row: &Instance) -> bool {
+    row.fork_pending.is_some()
+        && row.acp_session_id.is_none()
+        && matches!(row.resume_intent, crate::session::ResumeIntent::Default)
+}
+
+/// Whether another worker replaced the one that sent `frame`.
+fn replaced_worker(state: &AppState, frame: &crate::acp::protocol::AcpBroadcastFrame) -> bool {
+    frame.worker_generation.is_some_and(|issued| {
+        state
+            .acp_supervisor
+            .current_lease(&frame.session_id)
+            .is_some_and(|lease| lease.epoch() != issued)
+    })
 }
 
 /// Reset and clear changes a refused write left off disk, kept in order. A reload restores the
@@ -1790,7 +1805,7 @@ fn owed_since_older_build(
 /// without logging it, so a row with a trace of one does not count. A swap of an empty row leaves
 /// no trace and the log names no tool, so the store the row's own worker reads must hold the
 /// transcript. A store that can't be told leaves the row empty for good: its next launch starts a
-/// new conversation.
+/// new conversation. A config that can't be read is an error, which leaves the row owed.
 fn lost_first_assignment(
     store: &crate::acp::event_store::EventStore,
     row: &Instance,
@@ -1817,7 +1832,7 @@ fn lost_first_assignment(
     };
     Ok(logged.iter().all(|(_, change)| *change == logged[0].1)
         && !store.agent_switched(&row.id)?
-        && row.agent_holds_transcript(id))
+        && row.agent_holds_transcript(id)?)
 }
 
 /// [`UnstoredSessionChanges::store`] off the async runtime.
@@ -2618,12 +2633,7 @@ async fn persist_assignment(
     from_replay: bool,
     behind: Option<(String, u64)>,
 ) -> Option<(String, crate::time::Timestamp)> {
-    if frame.worker_generation.is_some_and(|issued| {
-        state
-            .acp_supervisor
-            .current_lease(&frame.session_id)
-            .is_some_and(|lease| lease.epoch() != issued)
-    }) {
+    if replaced_worker(state, frame) {
         settle_assignment(state, frame, from_replay).await;
         return None;
     }
@@ -2735,14 +2745,17 @@ async fn settle_assignment(
         .iter()
         .find(|row| row.id == id)
         .cloned();
+    // A waiting fork takes its own id from the event log, so nothing is recorded past it.
+    let left_to_log = row.as_ref().is_some_and(awaits_fork_id) && !replaced_worker(state, frame);
     let dropped = {
         let mut kept = state
             .unstored_session_changes
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let recorded = row
-            .as_ref()
-            .is_none_or(|row| row.acp_change_seq >= Some(seq));
+        let recorded = left_to_log
+            || row
+                .as_ref()
+                .is_none_or(|row| row.acp_change_seq >= Some(seq));
         match kept.get(&id) {
             Some(entry) if entry.awaits_only(seq) && recorded => {
                 kept.remove(&id);
@@ -2928,7 +2941,10 @@ async fn save_assignment(
                         && (correlated || issuing_epoch.is_none()));
                 if newest {
                     apply_acp_session_change(row, &id, Some(&change), correlated, true);
-                    row.acp_change_seq = Some(assignment_seq);
+                    // Refused while no launch owns it, the event log still completes the fork.
+                    if !awaits_fork_id(row) {
+                        row.acp_change_seq = Some(assignment_seq);
+                    }
                 }
                 if correlated && newest {
                     row.attest_launch_default_store(observed.as_ref());
@@ -6282,6 +6298,7 @@ mod tests {
             (None, true, "prebuilt adapter", None),
             (None, true, "session command, which no adapter runs", new),
             (None, true, "before_session hook", None),
+            (None, true, "unreadable profile config", new),
         ] {
             let case = format!("{held:?} {only_new} {emptied_by}");
             let _reload = crate::plugin::ReloadRegistryOnDrop;
@@ -6363,6 +6380,15 @@ mod tests {
             let launch =
                 || crate::server::acp_sandbox::LaunchExclusion::acquire(state.clone(), &id, false);
             let on_disk = || test_support::load_instances_from_disk_for_test("default").remove(0);
+            if emptied_by == "unreadable profile config" {
+                // Broken after boot, which a Daemon refuses to start on.
+                let profile = crate::session::get_profile_dir("default").unwrap();
+                std::fs::write(profile.join("config.toml"), "environment = [").unwrap();
+                let refused = launch().await.is_err();
+                assert_eq!(on_disk().acp_session_id, None, "{case}");
+                assert!(refused, "the row must stay owed: {case}");
+                std::fs::remove_file(profile.join("config.toml")).unwrap();
+            }
             assert!(launch().await.is_ok());
             assert_eq!(on_disk().acp_session_id.as_deref(), expected, "{case}");
             assert_eq!(on_disk().acp_change_seq, Some(3), "{case}");
@@ -6373,6 +6399,42 @@ mod tests {
             assert!(launch().await.is_ok());
             assert_eq!(on_disk().acp_session_id.as_deref(), Some("later"), "{case}");
             assert_eq!(on_disk().acp_change_seq, Some(6), "{case}");
+        }
+    }
+
+    /// A fork whose worker retired before its assignment was saved takes the id from the event
+    /// log instead of forking its parent again. A replaced worker's id is still dropped.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_retired_workers_fork_assignment_is_recovered_from_the_log() {
+        for replaced in [false, true] {
+            let _home = crate::session::test_support::isolate_app_dir();
+            let mut row = Instance::new("forked", "/tmp");
+            row.view = crate::session::View::Structured;
+            row.fork_pending = Some("parent-sid".into());
+            row.fork_parent_session_id = Some("parent".into());
+            let id = row.id.clone();
+            let state = test_support::build_native_test_app_state(vec![row]).await;
+            let launch =
+                || crate::server::acp_sandbox::LaunchExclusion::acquire(state.clone(), &id, false);
+            // The launch records where the log ends before its worker runs.
+            assert!(launch().await.is_ok());
+
+            let mut epoch = 1;
+            if replaced {
+                epoch = state.acp_supervisor.test_insert_worker(&id).await;
+                state.acp_supervisor.test_respawn_worker(&id).await;
+            }
+            let frame = assigned(&id, 1, "child", epoch);
+            state.acp_event_store.record(&id, 1, &frame.event).unwrap();
+            persist_assigned_observation(&state, &frame, "child".into(), false).await;
+            assert!(launch().await.is_ok());
+
+            let row = test_support::load_instances_from_disk_for_test("default").remove(0);
+            let taken = (!replaced).then_some("child");
+            assert_eq!(row.acp_session_id.as_deref(), taken, "{replaced}");
+            assert_eq!(row.fork_pending.is_some(), replaced, "{replaced}");
+            assert_eq!(row.fork_parent_session_id.is_some(), replaced, "{replaced}");
         }
     }
 
