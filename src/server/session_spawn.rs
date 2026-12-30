@@ -775,6 +775,9 @@ pub(crate) async fn spawn_structured_session(
                 row.acp_effort = instance.acp_effort.clone();
                 row.fork_pending = instance.fork_pending.clone();
                 row.fork_parent_session_id = instance.fork_parent_session_id.clone();
+                if row.resume_intent == instance.resume_intent {
+                    row.resume_binding = instance.resume_binding.clone();
+                }
                 row.import_pending = instance.import_pending;
                 instance = row.clone();
                 Ok(())
