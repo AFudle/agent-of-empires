@@ -817,7 +817,7 @@ mod tests {
         withdraw("");
         let _featured = EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
         let _view = start_test_view(ID);
-        let created = || open(ID, "board", None, false, false).unwrap().1;
+        let created = || open(ID, "board", None, false, false).unwrap().created;
         assert!(!created());
 
         withdraw("\"0.9.0\"");

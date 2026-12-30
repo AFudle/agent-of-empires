@@ -5062,9 +5062,9 @@ mod tests {
             crate::session::test_support::EnvGuard::set(&[("AOE_FEATURED_INDEX_PATH", &index)]);
         tokio::task::spawn_blocking(stop_undeclared).await.unwrap();
         assert_eq!(probe_pane(&name), PaneProbe::Missing);
-        assert!(open(id, "board", None, false, false).unwrap().1);
+        assert!(open(id, "board", None, false, false).unwrap().created);
         tokio::task::spawn_blocking(stop_undeclared).await.unwrap();
-        assert!(!open(id, "board", None, false, false).unwrap().1);
+        assert!(!open(id, "board", None, false, false).unwrap().created);
 
         // An old version that could not be removed must not keep the view of a plugin turned off.
         std::fs::create_dir(&old).unwrap();

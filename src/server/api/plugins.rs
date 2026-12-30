@@ -2832,9 +2832,9 @@ mod tests {
         assert_eq!(std::fs::read_to_string(sent.path()).unwrap(), "");
 
         // Until the old worker is replaced, nobody can answer for the new version.
-        let registry = plugin::reload_registry();
+        plugin::reload_registry();
         assert_eq!(named().await, None);
-        host.restart_worker("acme.notes", &registry).await;
+        host.restart_worker("acme.notes").await;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         let new = loop {
             let name = named().await;
