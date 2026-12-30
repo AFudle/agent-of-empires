@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use aoe_plugin_api::UiSlot;
 
 use super::launch::{LaunchResolver, OsLaunchResolver};
-use super::registry::{PluginRegistry, ValidationState};
+use super::registry::{LoadedPlugin, PluginRegistry, ValidationState};
 use super::ui_state::{TerminalPage, TerminalPageState};
 use crate::session::environment::shell_escape;
 use crate::session::Config;
@@ -148,9 +148,26 @@ fn view_named(name: &str) -> Result<View> {
         .context("tmux did not answer")
 }
 
-/// The page's tmux session, whether this call started it, and its input pane, read before another
-/// open can replace it. A view that ended starts again, and with `restart` so does a running one;
-/// with `only_if_running` nothing starts.
+/// The active plugin of a page with a terminal view, and the view's command.
+pub fn find<'a>(
+    registry: &'a PluginRegistry,
+    plugin_id: &str,
+    page_id: &str,
+) -> Result<(&'a LoadedPlugin, &'a [String]), OpenError> {
+    let plugin = registry.get(plugin_id).ok_or(OpenError::Unknown)?;
+    let command = plugin
+        .manifest
+        .page_terminal(page_id)
+        .ok_or(OpenError::Unknown)?;
+    if !plugin.active() {
+        return Err(OpenError::Inactive);
+    }
+    Ok((plugin, command))
+}
+
+/// Opens the page's view, whose input pane is read before another open can replace it. A view
+/// that ended starts again, and with `restart` so does a running one; with `only_if_running`
+/// nothing starts.
 pub fn open(
     plugin_id: &str,
     page_id: &str,
@@ -167,16 +184,15 @@ pub fn open(
         &super::install::publication_lock_name(plugin_id),
     )?;
     let (config, registry) = plugins_on_disk()?;
-    let plugin = registry.get(plugin_id).ok_or(OpenError::Unknown)?;
-    let command = plugin
-        .manifest
-        .page_terminal(page_id)
-        .ok_or(OpenError::Unknown)?;
-    if !plugin.active() {
-        return Err(OpenError::Inactive);
-    }
+    let (plugin, command) = find(&registry, plugin_id, page_id)?;
     super::install::check_recovery_evidence()
         .context("plugin terminal view fenced pending manual recovery")?;
+    let opened = |tmux_session, created, input_pane| Opened {
+        tmux_session,
+        created,
+        input_pane,
+        manifest_hash: plugin.manifest_hash.clone(),
+    };
     let prefix = name_prefix()?;
     let name = session_name(&prefix, plugin_id, page_id);
     let pane = probe_pane(&name);
@@ -200,7 +216,7 @@ pub fn open(
                     anyhow::anyhow!("tmux did not answer").into()
                 });
             }
-            return Ok((name, false, input_pane));
+            return Ok(opened(name, false, input_pane));
         }
         PaneProbe::Unknown => return Err(anyhow::anyhow!("tmux did not answer").into()),
         _ if only_if_running => return Err(OpenError::NotRunning(crate::session::PaneNotRunning)),
@@ -232,7 +248,7 @@ pub fn open(
     start(&name, &command, size, &config, Some(&version))?;
     tracing::info!(target: "plugin.host", plugin = plugin_id, page = page_id, "started plugin terminal view");
     let input_pane = input_pane(&name);
-    Ok((name, true, input_pane))
+    Ok(opened(name, true, input_pane))
 }
 
 /// Updates replace the installed directory, so an asynchronous tmux launch must not just
@@ -380,8 +396,14 @@ fn stop(view: &View) -> Result<()> {
     }
 }
 
-/// The tmux session, whether it was started, and the pane to type into.
-pub type Opened = (String, bool, Option<crate::session::LegacyToolObservation>);
+pub struct Opened {
+    pub tmux_session: String,
+    pub created: bool,
+    /// The pane to type into, missing when the program ended.
+    pub input_pane: Option<crate::session::LegacyToolObservation>,
+    /// The manifest that allowed the opening. A view that ran already can be of an earlier one.
+    pub manifest_hash: String,
+}
 
 /// Name the tmux session of each page whose program runs, and mark those whose program ended.
 /// Clients poll this, so it asks tmux only when a view may run.
@@ -678,9 +700,10 @@ mod tests {
         let bounded = crate::tmux::TMUX_COMMAND_EXECUTIONS.get();
         let _ = fork_probe::take();
         let probe = fork_probe::arm();
-        let (name, created, _) = open(ID, "board", Some((80, 24)), false, false).unwrap();
+        let opened = open(ID, "board", Some((80, 24)), false, false).unwrap();
+        let name = opened.tmux_session;
         let _session = TmuxTestSession::from_name(&name);
-        assert!(created);
+        assert!(opened.created);
         let wait_for_program = || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !ran.exists() {
@@ -696,8 +719,8 @@ mod tests {
         let first = input_pane(&name).unwrap();
         let seen = views(&name_prefix().unwrap()).unwrap().unwrap();
         std::fs::remove_file(&ran).unwrap();
-        let (again, created, _) = open(ID, "board", None, true, false).unwrap();
-        assert_eq!((again, created), (name.clone(), true));
+        let again = open(ID, "board", None, true, false).unwrap();
+        assert_eq!((&again.tmux_session, again.created), (&name, true));
         let second = input_pane(&name).unwrap();
         assert_ne!(second, first);
         // A pane still launching its shell would lose its program to the rename below.
@@ -722,8 +745,8 @@ mod tests {
         // An approved update to another command keeps the running view.
         install(&["bin/view", "new"], true, true);
         stop_undeclared();
-        let (again, created, _) = open(ID, "board", None, false, false).unwrap();
-        assert_eq!((again, created), (name.clone(), false));
+        let again = open(ID, "board", None, false, false).unwrap();
+        assert_eq!((&again.tmux_session, again.created), (&name, false));
 
         let page = TerminalPage {
             plugin_id: ID.into(),
