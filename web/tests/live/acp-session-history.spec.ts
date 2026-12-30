@@ -215,6 +215,7 @@ test("view switch preserves the claude conversation in both directions", async (
   const replay = "round-trip transcript line qwerty";
   const serve = await spawnServe({
     acp: true,
+    acpAdapterMode: "managed-claude",
     extraEnv: { FAKE_ACP_LOAD_REPLAY: replay },
     seedFn: ({ home }) => {
       const projectDir = join(home, "kc-project");
@@ -256,7 +257,11 @@ test("view switch preserves the claude conversation in both directions", async (
 });
 
 test("switch to terminal resumes the claude conversation (keep context)", async ({ spawnServe }) => {
-  const { serve, sessionId } = await seedAcpSession(spawnServe, { title: "acp-keep-context", tool: "claude" });
+  const { serve, sessionId } = await seedAcpSession(spawnServe, {
+    title: "acp-keep-context",
+    tool: "claude",
+    acpAdapterMode: "managed-claude",
+  });
   expect((await postAcp(serve.baseUrl, sessionId, "/enable")).ok).toBeTruthy();
   await waitForAcpReady(serve.baseUrl, sessionId, 30_000, serve.home);
 

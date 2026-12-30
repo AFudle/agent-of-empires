@@ -71,6 +71,7 @@ mod tests {
         hold_reset_config: bool,
         /// Emitted right after the first `session/new`.
         initial_update: Option<serde_json::Value>,
+        /// Run through core's managed Claude adapter so its host store is proven.
         claude_home: Option<PathBuf>,
         /// Profile key in place of the default fake `codex`.
         agent_key: Option<&'static str>,
@@ -80,6 +81,11 @@ mod tests {
         fn write(self, dir: &Path) -> (PathBuf, PathBuf) {
             let capture = dir.join("capture.ndjson");
             let script_path = dir.join("fake-reset-agent.sh");
+            let agent_info = if self.claude_home.is_some() {
+                r#", "agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","version":"999.0.0"}"#
+            } else {
+                ""
+            };
             let initial_notification = self
                 .initial_update
                 .map(|update| {
@@ -105,7 +111,7 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -En 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
   case $line in
     *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false}}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1__AGENT_INFO__,"agentCapabilities":{"loadSession":false}}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
       count=$((count+1))
@@ -134,6 +140,7 @@ done
 "#
             .replace("__CAPTURE__", capture.to_str().unwrap())
             .replace("__DIR__", dir.to_str().unwrap())
+            .replace("__AGENT_INFO__", agent_info)
             .replace("__HOLD__", &self.hold_prompt.to_string())
             .replace("__RESET_NEW_HOLD__", &self.hold_reset_new.to_string())
             .replace("__RESET_CONFIG_HOLD__", &self.hold_reset_config.to_string())
@@ -152,8 +159,34 @@ done
                 config.agent_key = key.into();
             }
             if let Some(store) = claude_home {
+                use crate::acp::adapters::test_fixtures::{touch_bin, write_digest};
+                use std::os::unix::fs::PermissionsExt;
+
                 config.agent_key = "claude".into();
                 config.tool = "claude".into();
+                config.spec = crate::acp::AgentRegistry::with_defaults()
+                    .builtin_row("claude")
+                    .unwrap()
+                    .spec
+                    .clone();
+                let app = crate::session::get_app_dir().unwrap();
+                touch_bin(&app, "claude-agent-acp");
+                write_digest(&app, "claude-agent-acp");
+                let adapter = config
+                    .spec
+                    .adapter_ref()
+                    .unwrap()
+                    .installed_bin(&app)
+                    .unwrap();
+                // Copy in a separate process, so concurrent spawns cannot inherit a
+                // writable descriptor for the executable fixture (#3790).
+                assert!(std::process::Command::new("cp")
+                    .arg(&script)
+                    .arg(&adapter)
+                    .status()
+                    .unwrap()
+                    .success());
+                std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
                 config.claude_store_pin = Some(crate::session::capture::ClaudeStorePin {
                     store,
                     exported_default_store: Some(false),
@@ -955,8 +988,19 @@ done
     #[tokio::test]
     #[serial_test::serial]
     async fn reset_between_prompts_with_open_work_is_refused() {
-        let _env = crate::session::test_support::EnvGuard::read_lock();
+        use crate::session::test_support::EnvGuard;
+
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        crate::plugin::reload_registry();
+        let _env = EnvGuard::unset(&["AOE_ACP_ADAPTERS_DIR", "CLAUDE_CODE_EXECUTABLE"]);
         let tmp = tempfile::TempDir::new().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        crate::session::test_support::write_stub_adapter(&bin, "claude");
+        let node = crate::plugin::write_fake_node(&bin, "node");
+        let _node = EnvGuard::set(&[("AOE_ACP_NODE", &node)]);
+        let _path = crate::session::test_support::path_prepended(&bin);
         let transcript = tmp.path().join("background-agent.jsonl");
         std::fs::write(&transcript, "").unwrap();
         let open_tool = serde_json::json!({
@@ -1021,6 +1065,9 @@ done
             if let Some(key) = agent_key {
                 assert!(!crate::acp::agent_profiles::resolve(key).supports_subagents);
             }
+            let expected_store = claude_home
+                .as_ref()
+                .map(|store| store.canonicalize().unwrap());
             let agent = FakeAgent {
                 initial_update: Some(initial_update),
                 claude_home,
@@ -1028,6 +1075,15 @@ done
                 ..FakeAgent::default()
             };
             let (mut client, capture) = agent.spawn(&dir, "reset-open-work", None).await;
+            if let Some(store) = expected_store {
+                assert_eq!(
+                    client
+                        .native_store
+                        .as_ref()
+                        .and_then(|binding| binding.stores.first()),
+                    Some(&store)
+                );
+            }
             events_until(&mut client, is_started).await;
 
             let outcome = client.reset_session("/new").await.unwrap();
