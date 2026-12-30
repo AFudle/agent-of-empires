@@ -100,7 +100,11 @@ impl ContainerRuntime {
     }
 
     pub fn is_recorded(&self) -> bool {
-        self.base.recorded.is_some()
+        self.recorded_route().is_some()
+    }
+
+    pub(crate) fn recorded_route(&self) -> Option<&super::RuntimeExecutionSnapshot> {
+        self.base.recorded.as_deref()
     }
 
     /// Whether the runtime's program is there, without running it.

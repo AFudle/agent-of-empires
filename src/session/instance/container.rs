@@ -504,15 +504,11 @@ impl Instance {
                 }
                 continue;
             }
-            let container = DockerContainer::recorded(snapshot, id);
-            match found
-                .iter_mut()
-                .find(|other| other.runtime().is_recorded() && other.name == *id)
-            {
-                // Any recorded program that is still there answers for the same container.
-                Some(other) if !other.runtime().is_installed() => *other = container,
-                Some(_) => {}
-                None => found.push(container),
+            // Apple uses the name as the ID, so only deduplicate records on the same route.
+            if !found.iter().any(|other| {
+                other.name == *id && other.runtime().recorded_route() == Some(snapshot)
+            }) {
+                found.push(DockerContainer::recorded(snapshot, id));
             }
         }
         // An older AoE stored no record, but Apple Container's id is the name.
@@ -695,21 +691,26 @@ impl Instance {
     }
 
     /// Refuses a launch while a container it does not reach holds, or may hold, the only copy.
-    /// Selecting the same runtime proves nothing: its program may not see a recorded container.
     fn ensure_no_only_copy_elsewhere(
         &self,
         previous: &[DockerContainer],
         launch: &DockerContainer,
     ) -> Result<(), SandboxRefusal> {
+        let runtime = launch.runtime();
+        // A successful lookup on another Apple route proves only that the name is in use there.
+        let selected_route = (runtime.file_mount_drops_directory()
+            && previous.iter().any(|container| {
+                container.name == launch.name && container.runtime().is_recorded()
+            }))
+        .then(|| containers::RuntimeExecutionSnapshot::capture(runtime).ok())
+        .flatten();
         previous
             .iter()
             .filter(|container| {
-                container.runtime().kind != launch.runtime().kind
-                    || (container.runtime().is_recorded()
-                        && !matches!(
-                            launch.runtime().does_container_exist(&container.name),
-                            Ok(true)
-                        ))
+                container.runtime().kind != runtime.kind
+                    || container.runtime().recorded_route().is_some_and(|saved| {
+                        container.name != launch.name || selected_route.as_ref() != Some(saved)
+                    })
             })
             .try_for_each(|container| {
                 if self.terminal_destination_preflight {
@@ -874,11 +875,9 @@ impl Instance {
         let previous = self.sandbox_containers();
         let sandbox = self
             .sandbox_info
-            .as_mut()
+            .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Cannot ensure container for non-sandboxed session"))?;
-        sandbox.container_runtime = Some(global_config.sandbox.container_runtime);
-        // Owned, because the pull below reads it after `self` is borrowed
-        // mutably again by the reconciliation steps in between.
+        // The pull below needs the image after reconciliation borrows `self` mutably.
         let image = sandbox.image.clone();
         let container = DockerContainer::new(
             &self.id,
@@ -886,6 +885,9 @@ impl Instance {
             global_config.sandbox.container_runtime.into(),
         );
         self.ensure_no_only_copy_elsewhere(&previous, &container)?;
+        if let Some(sandbox) = &mut self.sandbox_info {
+            sandbox.container_runtime = Some(global_config.sandbox.container_runtime);
+        }
         // A come-up resolves its `before_start` environment, and gates on it again if it has
         // to mint, before any destructive step below (store move, container removal, image
         // pull): a refusal then leaves everything as it was. A running container comes up

@@ -275,7 +275,7 @@ pub fn stop_sandbox_container(instance: &super::Instance) -> anyhow::Result<()> 
         return Ok(());
     }
     let session_id = &instance.id;
-    let in_use = instance.sandbox_container().runtime().kind;
+    let in_use = instance.sandbox_container();
     let agent = instance.agent_container_runtime();
     let mut containers = instance.sandbox_containers();
     if let Some(runtime) = &agent {
@@ -306,7 +306,10 @@ pub fn stop_sandbox_container(instance: &super::Instance) -> anyhow::Result<()> 
             "could not stop a sandbox container");
         let agent_ran_here = agent.as_ref().is_some_and(|runtime| runtime.kind == kind)
             && !matches!(error, DockerError::NotInstalled);
-        if running || kind == in_use || agent_ran_here {
+        let current = kind == in_use.runtime().kind
+            && container.name == in_use.name
+            && container.runtime().recorded_route() == in_use.runtime().recorded_route();
+        if running || current || agent_ran_here {
             failure.get_or_insert(error);
         }
     }

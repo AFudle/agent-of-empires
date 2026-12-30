@@ -5356,7 +5356,9 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
         }
     }
     // Another `container` that knows no such container is no answer for the recorded one.
-    std::fs::remove_file(home.path().join("recorded/container")).unwrap();
+    let wrapper = home.path().join("recorded/container");
+    let offline = wrapper.with_extension("offline");
+    std::fs::rename(&wrapper, &offline).unwrap();
     for runtime in selected {
         use_runtime(runtime);
         for evidence in APPLE_RECORDS {
@@ -5365,7 +5367,6 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
     }
     let replaced = reloaded_with_apple_evidence(&row, "pin, other id", home.path());
     assert!(replaced.ensure_sandbox_removable().is_ok());
-    // A start on the Apple Container installed elsewhere refreshes the record.
     let bin = home.path().join("bin/container");
     std::fs::copy(home.path().join("recorded/real"), &bin).unwrap();
     use_runtime(ContainerRuntimeName::AppleContainer);
@@ -5374,11 +5375,31 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
         ("com.agent-of-empires.agent-tool", "claude"),
         ("com.agent-of-empires.shared-credential-mounts", "seen"),
     ];
+    apple.create_old(&row.id, true, true, &labels);
+    // Even a positive answer from the newly installed CLI cannot speak for the missing route.
+    assert!(crate::containers::ContainerRuntime::apple_container()
+        .does_container_exist("old-container")
+        .unwrap());
     for evidence in APPLE_RECORDS {
-        apple.create_old(&row.id, true, true, &labels);
         let mut row = reloaded_with_apple_evidence(&row, evidence, home.path());
-        assert!(row.ensure_sandbox_removable().is_err(), "{evidence}");
+        let error = row.get_container_for_instance().err().expect(evidence);
+        assert!(
+            error.is::<crate::session::SandboxRefusal>()
+                && error.to_string().contains("could not check"),
+            "{evidence}: {error:#}"
+        );
+    }
+    // Once the saved route answers and its store is safe, launching elsewhere refreshes the pin.
+    std::fs::rename(&offline, &wrapper).unwrap();
+    for evidence in APPLE_RECORDS {
+        let mut row = reloaded_with_apple_evidence(&row, evidence, home.path());
         row.get_container_for_instance().expect(evidence);
+        let pin = row.sandbox_pin.as_ref().expect("refreshed pin");
+        assert_eq!(
+            pin.runtime.program.canonicalize().unwrap(),
+            bin.canonicalize().unwrap(),
+            "{evidence}"
+        );
         assert!(row.ensure_sandbox_removable().is_ok(), "{evidence}");
     }
     use_runtime(ContainerRuntimeName::Docker);
@@ -5403,6 +5424,132 @@ fn a_stored_apple_container_is_guarded_after_the_runtime_setting_changed() {
         );
         crate::session::worktree_edit::stop_sandbox_container(&row).expect(evidence);
     }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn a_same_named_apple_container_on_another_route_cannot_hide_the_only_copy() -> anyhow::Result<()> {
+    use crate::containers::{ContainerRuntime, DockerContainer, RuntimeExecutionSnapshot};
+    use crate::session::{test_support, ContainerRuntimeName, SandboxPin, SandboxRefusal, View};
+    use std::{fs, path::Path};
+
+    let home = test_support::isolate_app_dir();
+    let _adapter = test_support::stub_claude_adapter_on_agent_path();
+    let project = test_support::project_dir(home.path());
+    let mut row = Instance::new("same Apple container name", &project);
+    row.source_profile = "default".into();
+    row.tool = "claude".into();
+    row.status = Status::Stopped;
+    let name = DockerContainer::generate_name(&row.id);
+    row.sandbox_info = Some(crate::session::SandboxInfo {
+        container_id: Some(name.clone()),
+        container_name: name.clone(),
+        container_runtime: Some(ContainerRuntimeName::AppleContainer),
+        ..test_support::sandbox_fixture()
+    });
+    row.sandbox_store_generation =
+        crate::session::config::container_config::CURRENT_SANDBOX_STORE_GENERATION;
+
+    let labels = [
+        ("com.agent-of-empires.sandbox-store-generation", "2"),
+        ("com.agent-of-empires.agent-tool", "claude"),
+        ("com.agent-of-empires.shared-credential-mounts", "seen"),
+    ];
+    let create = |root: &Path, mounted: bool| -> anyhow::Result<_> {
+        let fake = test_support::FakeAppleContainer::new(root);
+        fake.create_old(&row.id, mounted, mounted, &labels);
+        let inspect = root.join("inspect");
+        let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&inspect)?)?;
+        data[0]["id"] = serde_json::json!(name);
+        fs::write(inspect, data.to_string())?;
+        Ok(fake)
+    };
+    let recorded = home.path().join("recorded");
+    let runtime = ContainerRuntime::apple_container();
+    let saved_route = {
+        let _recorded = create(&recorded, false)?;
+        RuntimeExecutionSnapshot::capture(&runtime)?
+    };
+    let selected = home.path();
+    let selected_cli = create(selected, true)?;
+    let selected_route = RuntimeExecutionSnapshot::capture(&runtime)?;
+    let guest_transcript = "guest/root/.claude/projects/p/synthetic.jsonl";
+    let transcript = recorded.join(guest_transcript);
+    let line = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"fixture only\"}}\n";
+    fs::create_dir_all(transcript.parent().unwrap())?;
+    fs::write(&transcript, line)?;
+
+    let launch = serde_json::json!({"launch_id": "recorded-launch", "container": {
+        "runtime": saved_route, "name": name, "id": name, "mounts": [], "shadow_mounts": []
+    }});
+    let mut stored = serde_json::to_value(&row)?;
+    stored["sandbox_launch"] = launch.clone();
+    let mut row: Instance = serde_json::from_value(stored)?;
+    row.source_profile = "default".into();
+    // Both routes return the same ID but reach different stores.
+    let old = row.sandbox_containers().remove(0);
+    let new = DockerContainer::from_session_id(&row.id);
+    for (container, root) in [(&old, recorded.as_path()), (&new, selected)] {
+        assert!(container.exists()?);
+        let inspected = container.inspect()?.expect("fixture container");
+        assert_eq!(inspected.id, name);
+        assert_eq!(
+            Path::new(&inspected.bind_mounts[0].host_path),
+            root.join(".claude/sandbox-v2").join(&row.id),
+        );
+    }
+
+    for (view, pin_route) in [
+        (View::Terminal, saved_route),
+        (View::Structured, selected_route),
+    ] {
+        row.view = view;
+        // A pin on the new route also must not hide a launch record on the old route.
+        row.sandbox_pin = Some(SandboxPin {
+            runtime: pin_route,
+            container_id: name.clone(),
+        });
+        crate::server::test_support::seed_instances_on_disk_for_test("default", vec![row.clone()]);
+        let storage = Storage::open_unwatched("default")?;
+        let mut starting = storage.load()?.remove(0);
+        let error = starting
+            .get_container_for_instance()
+            .err()
+            .unwrap_or_else(|| panic!("{view:?}: reused a different container with the same name"));
+        let refusal = error
+            .downcast_ref::<SandboxRefusal>()
+            .unwrap_or_else(|| panic!("{view:?}: expected sandbox refusal, got {error:#}"));
+        let reason = refusal.to_string();
+        assert!(
+            reason.contains("conversation is saved only inside"),
+            "{view:?}: {reason}"
+        );
+        assert!(reason.contains(&format!("container cp {name}:/root/.claude/projects")));
+        let store = recorded.join(".claude/sandbox-v2").join(&row.id);
+        assert!(reason.contains(store.to_str().unwrap()));
+        let saved = storage.load()?.remove(0);
+        for unchanged in [&starting, &saved] {
+            assert_eq!(unchanged.sandbox_pin, row.sandbox_pin, "{view:?}");
+            assert_eq!(
+                serde_json::to_value(unchanged)?["sandbox_launch"],
+                launch,
+                "{view:?}"
+            );
+        }
+        for verb in ["start", "run", "delete", "stop"] {
+            assert!(selected_cli.calls(verb).is_empty(), "{view:?}: {verb}");
+        }
+        assert_eq!(fs::read_to_string(&transcript)?, line);
+        assert!(!selected.join(guest_transcript).exists());
+        assert!(!store.join("projects").exists());
+        assert!(recorded.join("inspect").exists());
+    }
+    // Stop can still reach the current pin when the other route's program is gone.
+    fs::remove_file(recorded.join("bin/container"))?;
+    crate::session::worktree_edit::stop_sandbox_container(&row)?;
+    assert!(!new.is_running()?);
+    Ok(())
 }
 
 /// Apple Container is gone for good: the start is refused, and Recreate container gets the
