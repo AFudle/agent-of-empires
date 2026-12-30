@@ -824,6 +824,7 @@ mod retained_tests {
                     output: Vec::new(),
                     completed_at: at,
                     async_subagent: false,
+                    output_redacted: false,
                 },
             )
             .unwrap();
@@ -1018,6 +1019,7 @@ mod retained_tests {
                 output: Vec::new(),
                 completed_at: at,
                 async_subagent: false,
+                output_redacted: false,
             },
         );
         state.transcript.set_rows(model.into_rows());
@@ -1178,6 +1180,7 @@ mod retained_tests {
                         output: blocks,
                         completed_at: at,
                         async_subagent: false,
+                        output_redacted: false,
                     },
                 );
                 state.transcript.set_rows(model.into_rows());
@@ -1317,6 +1320,7 @@ mod retained_tests {
                         output: blocks.clone(),
                         completed_at: crate::time::Timestamp::now(),
                         async_subagent: false,
+                        output_redacted: false,
                     },
                 );
                 state.transcript.set_rows(model.into_rows());
