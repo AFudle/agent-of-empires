@@ -191,13 +191,18 @@ pub async fn acp_enable(
     view_response(&state, id, View::Structured).await
 }
 
-/// The terminal conversation the first structured start must load, and whether its transcript was
-/// seen. `None` when it is known to be missing.
+/// The terminal conversation the first structured start must load, whether its transcript was
+/// seen, and the route to record for it when nothing else does. `None` when it is known to be
+/// missing.
 fn carried_conversation(
     row: &Instance,
     acp_agent: &str,
     sid: Option<&str>,
-) -> Option<(String, bool)> {
+) -> Option<(
+    String,
+    bool,
+    Option<Box<crate::session::ConversationBinding>>,
+)> {
     let registry = crate::acp::AgentRegistry::with_defaults();
     let identity = row.execution_identity_name(&registry, acp_agent);
     let sid = sid?;
@@ -206,7 +211,10 @@ fn carried_conversation(
     if adopting.acp_session_id.is_none() {
         adopting.adopt_terminal_conversation(sid);
     }
-    let on_disk = adopting.claude_transcript_on_disk(&identity, sid);
+    let (on_disk, route) = match adopting.unrecorded_terminal_route(&identity, sid) {
+        Some((on_disk, route)) => (on_disk, Some(Box::new(route))),
+        None => (adopting.claude_transcript_on_disk(&identity, sid), None),
+    };
     let seed = resolve_structured_seed(
         crate::agents::acp_transcript_cli_resumable(&registry, &identity, acp_agent),
         row.acp_session_id.as_deref(),
@@ -216,7 +224,7 @@ fn carried_conversation(
     );
     seed.stored_acp_session_id
         .filter(|_| seed.import_terminal)
-        .map(|sid| (sid, on_disk == Some(true)))
+        .map(|sid| (sid, on_disk == Some(true), route))
 }
 
 /// Commit the structured view and publish its authoritative status once. The row becomes
@@ -295,10 +303,14 @@ async fn commit_structured_view(
                 slot.agent_session_id = Some(binding.session_id.clone());
                 slot.agent_session_binding = Some(binding.clone());
             }
-            if let Some((sid, seen)) = carried.filter(|(sid, _)| {
+            if let Some((sid, seen, route)) = carried.filter(|(sid, ..)| {
                 slot.acp_session_id.is_none() && slot.agent_session_id.as_ref() == Some(sid)
             }) {
                 slot.adopt_terminal_conversation(&sid);
+                // Both launch paths open this route, whether or not they replay the history.
+                if route.is_some() {
+                    slot.acp_store_binding = route;
+                }
                 // A failed import fails every start. One that may have no transcript is a plain
                 // resume, which falls back to a new conversation.
                 slot.import_pending = seen.then_some(true);
@@ -425,11 +437,16 @@ enum EnableFailure {
 
 fn enable_seed(instance: &Instance, acp_agent: &str, resume_sid: Option<&str>) -> StructuredSeed {
     // The switch records an unseen conversation without the import marker. This one attempt still
-    // imports it, for its history.
-    let stored = instance
-        .acp_session_id
-        .as_deref()
-        .filter(|id| instance.import_pending == Some(true) || Some(*id) != resume_sid);
+    // imports it, for its history, unless its store was only looked up: then it loads as the
+    // Reconciler loads it.
+    let stored = instance.acp_session_id.as_deref().filter(|id| {
+        instance.import_pending == Some(true)
+            || Some(*id) != resume_sid
+            || instance.acp_store_binding.as_ref().is_some_and(|route| {
+                route.session_id == *id
+                    && route.provenance == crate::session::ConversationProvenance::Unknown
+            })
+    });
     let registry = crate::acp::AgentRegistry::with_defaults();
     let identity = instance.execution_identity_name(&registry, acp_agent);
     resolve_structured_seed(
@@ -5303,11 +5320,15 @@ mod tests {
         );
     }
 
+    fn carried(row: &Instance, acp_agent: &str, sid: &str) -> Option<(String, bool)> {
+        carried_conversation(row, acp_agent, Some(sid)).map(|(sid, seen, _)| (sid, seen))
+    }
+
     /// A plugin agent's first switch looks in the store recorded for its Terminal conversation,
     /// not the one configured now, and only for that conversation.
-    #[test]
+    #[tokio::test]
     #[serial_test::serial]
-    fn a_switch_looks_for_the_conversation_in_its_recorded_store() {
+    async fn a_switch_looks_for_the_conversation_in_its_recorded_store() {
         let home = crate::session::test_support::isolate_app_dir();
         let _env = crate::session::test_support::EnvGuard::unset(&["ZETA_HOME"]);
         std::fs::create_dir_all(home.path().join("bin")).unwrap();
@@ -5364,10 +5385,10 @@ mod tests {
         row.acp_store_binding = Some(Box::new(stale));
 
         assert_eq!(
-            carried_conversation(&row, "zeta-acp", Some(SWITCHED_SID)),
+            carried(&row, "zeta-acp", SWITCHED_SID),
             Some((SWITCHED_SID.to_string(), true))
         );
-        assert_eq!(carried_conversation(&row, "zeta-acp", Some("other")), None);
+        assert_eq!(carried(&row, "zeta-acp", "other"), None);
         assert_eq!(row.selected_claude_store_pin(), None, "not yet adopted");
         row.adopt_terminal_conversation(SWITCHED_SID);
         let pin = row
@@ -5389,7 +5410,7 @@ mod tests {
         {
             let _env = crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", "relative")]);
             assert_eq!(
-                carried_conversation(&row, "zeta-acp", Some(SWITCHED_SID)),
+                carried(&row, "zeta-acp", SWITCHED_SID),
                 Some((SWITCHED_SID.to_string(), true))
             );
         }
@@ -5413,9 +5434,64 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            carried_conversation(&legacy, "zeta-acp", Some(SWITCHED_SID)),
+            carried(&legacy, "zeta-acp", SWITCHED_SID),
             Some((SWITCHED_SID.to_string(), true))
         );
+
+        // A newly configured store that misses leaves the default to check, and one that can't be
+        // read keeps the conversation. Both launches open the route the switch recorded.
+        let new_store = home.path().join("new-account");
+        std::fs::create_dir_all(&new_store).unwrap();
+        let _ambient =
+            crate::session::test_support::EnvGuard::set(&[("ZETA_HOME", new_store.as_path())]);
+        legacy.source_profile = "default".into();
+        for (unreadable, immediate) in [(false, true), (false, false), (true, true), (true, false)]
+        {
+            if unreadable {
+                let _ = std::fs::remove_dir_all(&default);
+                std::fs::write(new_store.join("sessions"), b"").unwrap();
+            }
+            crate::server::test_support::seed_instances_on_disk_for_test(
+                "default",
+                vec![legacy.clone()],
+            );
+            let launches = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = launches.clone();
+            let succeed = crate::server::test_support::succeeding_launcher();
+            let state = crate::server::test_support::build_test_app_state_with_launcher(
+                vec![legacy.clone()],
+                Arc::new(move |config, id| {
+                    seen.lock().unwrap().push((
+                        config.stored_acp_session_id.clone(),
+                        config.seed_history_replay,
+                        config.claude_store_pin.clone().map(|pin| pin.store),
+                    ));
+                    succeed(config, id)
+                }),
+            );
+            crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+            let mut switched = legacy.clone();
+            let namespace = state.profile_namespace.clone().read_owned().await;
+            let committed =
+                commit_structured_view(&state, &mut switched, "zeta-acp", None, namespace).await;
+            assert!(committed.is_ok());
+            if immediate {
+                spawn_enabled_worker(state.clone(), switched, "zeta-acp".into(), None);
+                state.runtime.work.drain().await;
+            } else {
+                reconciler_tick(&state).await;
+            }
+            let route = if unreadable {
+                new_store.clone()
+            } else {
+                profile_home.join(".zeta")
+            };
+            assert_eq!(
+                *launches.lock().unwrap(),
+                [(Some(SWITCHED_SID.to_string()), !unreadable, Some(route))],
+                "unreadable={unreadable}, immediate={immediate}"
+            );
+        }
     }
 
     /// A sandbox whose store the host can't resolve yet says nothing about the transcript.
@@ -5428,7 +5504,7 @@ mod tests {
         row.sandbox_store_generation = 0;
 
         assert_eq!(
-            carried_conversation(&row, "claude", Some(SWITCHED_SID)),
+            carried(&row, "claude", SWITCHED_SID),
             Some((SWITCHED_SID.to_string(), false))
         );
     }

@@ -1473,6 +1473,55 @@ impl Instance {
         )
     }
 
+    /// The route of a plugin agent's Terminal conversation that nothing records a store for, and
+    /// whether its transcript is there. A miss in the configured store counts only once the
+    /// plugin's default misses too, since the conversation may predate that setting.
+    pub fn unrecorded_terminal_route(
+        &self,
+        agent: &str,
+        sid: &str,
+    ) -> Option<(Option<bool>, ConversationBinding)> {
+        use crate::session::capture::store;
+        if self.is_sandboxed()
+            || crate::agents::native_definition(store::native_name(agent)).is_some()
+            || self.selected_claude_store_pin().is_some()
+        {
+            return None;
+        }
+        let layout = store::transcript_layout(agent)?;
+        let host_env = self.resolved_host_environment();
+        let configured = store::host_store(agent, &self.project_path, None, &host_env).ok()?;
+        let default =
+            super::hooks::host_home(&host_env)?.join(store::declared_store(agent)?.default_dir);
+        let cwd = crate::session::capture::canonicalize_or_raw(&self.project_path);
+        let lookup = |dir: &std::path::Path| {
+            store::transcript_lookup(layout, dir, &cwd.to_string_lossy(), sid)
+        };
+        let mut found = (lookup(&configured), configured);
+        if found.0 != Some(true) && found.1 != default {
+            let fallback = lookup(&default);
+            if fallback == Some(true) || found.0 == Some(false) {
+                found = (fallback, default);
+            }
+        }
+        let binding = ConversationBinding {
+            session_id: sid.to_owned(),
+            execution: Some(ExecutionBinding {
+                agent: agent.to_owned(),
+                stores: vec![found.1],
+                configuration: Vec::new(),
+                cwd,
+                cwd_filesystem: "host".into(),
+                filesystem: "host".into(),
+                exported_default_store: None,
+            }),
+            // Looked up, not observed: the worker's report replaces it.
+            provenance: ConversationProvenance::Unknown,
+            transcript_path: None,
+        };
+        Some((found.0, binding))
+    }
+
     /// Attest the store route an observed launch applied onto both bindings
     /// this session persists (#4127). A resume carries whichever of them its
     /// intent adopted, and a sandboxed session routes to an isolated store the
