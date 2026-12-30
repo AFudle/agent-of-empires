@@ -4422,7 +4422,7 @@ pub(super) async fn failover_account_swap_with(
     after_restart: impl std::future::Future<Output = ()>,
 ) -> Result<(), FailoverError> {
     let claim = Arc::new(FailoverClaim::default());
-    let response = prepare_agent_session_inner(
+    let response = Box::pin(prepare_agent_session_inner(
         state.clone(),
         id.to_owned(),
         Ok(None),
@@ -4440,7 +4440,7 @@ pub(super) async fn failover_account_swap_with(
         },
         Some(claim.clone()),
         None,
-    )
+    ))
     .await;
     after_restart.await;
     let status = response.status();
@@ -4573,7 +4573,7 @@ pub(crate) async fn recovery_restart(
     id: String,
     expected_generation: u64,
 ) -> axum::response::Response {
-    prepare_agent_session_inner(
+    Box::pin(prepare_agent_session_inner(
         state,
         id,
         Ok(None),
@@ -4587,7 +4587,7 @@ pub(crate) async fn recovery_restart(
         RestartOrigin::StartupRecovery,
         None,
         None,
-    )
+    ))
     .await
 }
 
