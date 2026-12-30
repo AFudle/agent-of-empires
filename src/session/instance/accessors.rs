@@ -1473,6 +1473,15 @@ impl Instance {
         )
     }
 
+    /// Whether the structured conversation loads a route a view switch looked up and no worker
+    /// has observed yet.
+    pub fn loads_looked_up_route(&self) -> bool {
+        self.acp_store_binding.as_ref().is_some_and(|route| {
+            route.provenance == ConversationProvenance::Unknown
+                && self.acp_session_id.as_ref() == Some(&route.session_id)
+        })
+    }
+
     /// The route of a plugin agent's Terminal conversation that nothing records a store for, and
     /// whether its transcript is there. A miss in the configured store counts only once the
     /// plugin's default misses too, since the conversation may predate that setting.

@@ -709,12 +709,13 @@ impl Instance {
     }
 
     /// The profile config this launch's hooks and folder trust follow. A conversation recorded
-    /// before its agent declared a store resumes without `agent_config_dir`, so they do too.
+    /// before its agent declared a store, or loaded from a looked-up route, launches without
+    /// `agent_config_dir`, so they do too.
     fn launch_config(&self, agent: &crate::agents::AgentDef<'_>) -> crate::session::config::Config {
         let mut config = crate::session::config::profile_config::resolve_config_or_warn(
             &self.effective_profile(),
         );
-        if self.resumes_unrouted(agent) {
+        if self.resumes_unrouted(agent) || (self.is_structured() && self.loads_looked_up_route()) {
             config.session.agent_config_dir.remove(&self.tool);
         }
         // As a terminal launch does with every agent's setting, before it follows symlinks.
@@ -1810,6 +1811,34 @@ mod tests {
         inst.recheck_hook_path_before_install();
         assert!(written("swapped/.example.json"));
         inst.agent_session_binding = binding;
+
+        // A route a view switch looked up launches without `agent_config_dir`, also for hooks
+        // that the store variable does not move.
+        crate::session::test_support::install_agent_plugin(
+            "acme.older",
+            &STORE_AND_TRUST_PLUGIN
+                .replacen(
+                    "[agent_integrations.store]",
+                    "EXAMPLE_HOOKS = \"/opt/hooks\"\n[agent_integrations.store]",
+                    1,
+                )
+                .replacen(
+                    "config_dir_env_var = \"EXAMPLE_HOME\"",
+                    "config_dir_env_var = \"EXAMPLE_HOOKS\"",
+                    1,
+                ),
+        );
+        let mut switched = inst.clone();
+        switched.view = crate::session::View::Structured;
+        switched.acp_session_id = Some("sid".into());
+        let mut route = inst.agent_session_binding.clone().unwrap();
+        route.provenance = crate::session::ConversationProvenance::Unknown;
+        switched.acp_store_binding = Some(Box::new(route));
+        std::fs::remove_file(tmp.path().join(".example/settings.json")).unwrap();
+        launch(&mut switched);
+        assert!(written(".example/settings.json"));
+        assert!(!written("work/settings.json"));
+        crate::session::test_support::install_agent_plugin("acme.older", STORE_AND_TRUST_PLUGIN);
 
         // Turning hooks off removes them from the store the agent reads.
         crate::session::config::update_config(|config| config.session.agent_hooks = false).unwrap();

@@ -442,10 +442,7 @@ fn enable_seed(instance: &Instance, acp_agent: &str, resume_sid: Option<&str>) -
     let stored = instance.acp_session_id.as_deref().filter(|id| {
         instance.import_pending == Some(true)
             || Some(*id) != resume_sid
-            || instance.acp_store_binding.as_ref().is_some_and(|route| {
-                route.session_id == *id
-                    && route.provenance == crate::session::ConversationProvenance::Unknown
-            })
+            || instance.loads_looked_up_route()
     });
     let registry = crate::acp::AgentRegistry::with_defaults();
     let identity = instance.execution_identity_name(&registry, acp_agent);
