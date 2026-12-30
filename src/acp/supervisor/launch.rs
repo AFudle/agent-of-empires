@@ -2208,7 +2208,7 @@ pub(super) fn overlay_env(env: &mut Vec<(String, String)>, minted: Vec<(String, 
 /// launches unrouted as it did then.
 ///
 /// Returns the directory when the agent is Claude or Codex, for native MCP discovery.
-pub(super) fn apply_declared_config_dir(
+pub fn apply_declared_config_dir(
     environment: &mut Vec<(String, String)>,
     pin: &mut Option<crate::session::capture::ClaudeStorePin>,
     loads_conversation: bool,
