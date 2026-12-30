@@ -1355,7 +1355,7 @@ mod tests {
         assert!(in_place("claude", "taken"));
 
         // Another agent's adapter reads no Claude folder, so a hook hides none from it.
-        take_over("gemini", "");
+        take_over("omp", "");
         crate::session::config::update_config(|config| {
             config.environment = vec!["CLAUDE_CONFIG_DIR=accounts".into()];
             config.host_hooks.before_session = vec!["true".into()];
@@ -1364,10 +1364,10 @@ mod tests {
         assert!(structured_fork_capable_in(
             "default",
             path,
-            "gemini",
+            "omp",
             Some("taken")
         ));
-        assert!(in_place("gemini", "taken"));
+        assert!(in_place("omp", "taken"));
     }
 
     #[test]
