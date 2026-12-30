@@ -43,8 +43,8 @@ pub use agents::{
 pub use drain::container_remains;
 pub use launch::enabled_container;
 pub use launch::{
-    declared_config_key, host_spawn_environment, record_fork_children, unpinned_host_store,
-    with_durable_launch,
+    apply_declared_config_dir, declared_config_key, host_spawn_environment, record_fork_children,
+    unpinned_host_store, with_durable_launch,
 };
 pub use sink::{BroadcastSink, ChannelSink, DrainWriteQueue, Persisted};
 
