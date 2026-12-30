@@ -4,6 +4,35 @@ All notable changes to Agent of Empires will be documented in this file.
 
 The format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.33.0](https://github.com/agent-of-empires/agent-of-empires/releases/tag/v1.33.0) - 2026-12-30
+
+
+### Bug Fixes
+
+- **deps:** Upgrade git2 to 0.22 in [#7807](https://github.com/agent-of-empires/agent-of-empires/pull/7807) by [@njbrake](https://github.com/njbrake) ([`4576f62`](https://github.com/agent-of-empires/agent-of-empires/commit/4576f62dec28ccfc4424c1e9bd572416a2176bd3))
+- **web:** Close a desktop right-click menu on Escape in [#7971](https://github.com/agent-of-empires/agent-of-empires/pull/7971) by [@xenogamer0](https://github.com/xenogamer0) ([`2bb703a`](https://github.com/agent-of-empires/agent-of-empires/commit/2bb703a0f282dffd238cc045348d736ef7838120))
+- **acp:** Name the path when Node can't be run in [#8536](https://github.com/agent-of-empires/agent-of-empires/pull/8536) by [@JoaoAnt42](https://github.com/JoaoAnt42) ([`44d7f5c`](https://github.com/agent-of-empires/agent-of-empires/commit/44d7f5c7b3e4ebdc187fa5e66e8e74800b839583))
+- **cli:** Name source on mcp login refusal and mark unused mcp auth logins in [#8527](https://github.com/agent-of-empires/agent-of-empires/pull/8527) by [@AnityaLab](https://github.com/AnityaLab) ([`9387c94`](https://github.com/agent-of-empires/agent-of-empires/commit/9387c94e41a017d45144c093dbd6d32958c70408))
+- **web:** Keep native same-origin link confirmation accessible in [#8525](https://github.com/agent-of-empires/agent-of-empires/pull/8525) by [@PedroCostinha](https://github.com/PedroCostinha) ([`d73cb70`](https://github.com/agent-of-empires/agent-of-empires/commit/d73cb70212cf468d6f14147ceb2317c91090e09c))
+- **cli:** Remove the unused smart rename helper in [#8522](https://github.com/agent-of-empires/agent-of-empires/pull/8522) by [@jerome-benoit](https://github.com/jerome-benoit) ([`266626d`](https://github.com/agent-of-empires/agent-of-empires/commit/266626da8dcfbab025382c3f17bdd30f3186e94f))
+- **server:** Refuse GET /api/acp/launches to remote clients in CityHall mode in [#8544](https://github.com/agent-of-empires/agent-of-empires/pull/8544) by [@JoaoAnt42](https://github.com/JoaoAnt42) ([`7d773a2`](https://github.com/agent-of-empires/agent-of-empires/commit/7d773a2ee5322443ec0b8d7832b917961b5ea783))
+- **server:** Stop asking for a title again when the suggested one is taken in [#8545](https://github.com/agent-of-empires/agent-of-empires/pull/8545) by [@JoaoAnt42](https://github.com/JoaoAnt42) ([`f9d3229`](https://github.com/agent-of-empires/agent-of-empires/commit/f9d32298c4421e95c30139df252f7a7630d49942))
+- **acp:** Require a pick beside a _custom box and label Other text in [#8537](https://github.com/agent-of-empires/agent-of-empires/pull/8537) by [@Seluj78](https://github.com/Seluj78) ([`822b821`](https://github.com/agent-of-empires/agent-of-empires/commit/822b82178cfd64411408aec3414e5c838c1cd463))
+- **web:** Guard HTTP response assignments in [#8576](https://github.com/agent-of-empires/agent-of-empires/pull/8576) by [@jerome-benoit](https://github.com/jerome-benoit) ([`e60fef6`](https://github.com/agent-of-empires/agent-of-empires/commit/e60fef65ad1231edc18ca4f189dc91eef3a1dd6a))
+- **cli:** Look for an adapter's CLI on the profile's PATH in acp doctor in [#8543](https://github.com/agent-of-empires/agent-of-empires/pull/8543) by [@JoaoAnt42](https://github.com/JoaoAnt42) ([`bff7469`](https://github.com/agent-of-empires/agent-of-empires/commit/bff7469e455f5ab66431f8849506dda44fc90dce))
+
+
+### Features
+
+- **serve:** Transcribe speech through a configured server in [#7558](https://github.com/agent-of-empires/agent-of-empires/pull/7558) by [@njbrake](https://github.com/njbrake) ([`6442b32`](https://github.com/agent-of-empires/agent-of-empires/commit/6442b32c1591e3efb36a38ae1ecd8ec2c5eb6783))
+- Copy the link that adds a device in [#8553](https://github.com/agent-of-empires/agent-of-empires/pull/8553) by [@njbrake](https://github.com/njbrake) ([`303fee8`](https://github.com/agent-of-empires/agent-of-empires/commit/303fee89623c62eb5b17ce13ade59fcf5a196578))
+- **web:** Let a plugin page's header tabs be dragged in [#8552](https://github.com/agent-of-empires/agent-of-empires/pull/8552) by [@njbrake](https://github.com/njbrake) ([`5be4c3e`](https://github.com/agent-of-empires/agent-of-empires/commit/5be4c3e3d0157ab3c303b012d22e374c7757fc45))
+- **web:** Give the dashboard one background and fewer lines in [#8559](https://github.com/agent-of-empires/agent-of-empires/pull/8559) by [@njbrake](https://github.com/njbrake) ([`35ee352`](https://github.com/agent-of-empires/agent-of-empires/commit/35ee352f5ddfb0119fcf719238ef852944199327))
+- **plugin:** Move OpenCode's launch into a bundled declaration in [#8451](https://github.com/agent-of-empires/agent-of-empires/pull/8451) by [@athal7](https://github.com/athal7) ([`322d808`](https://github.com/agent-of-empires/agent-of-empires/commit/322d808de5bfa30d551e1624c8b2513530892a10))
+
+
+**Full Changelog**: https://github.com/agent-of-empires/agent-of-empires/compare/v1.32.0...v1.33.0
+
 ## [1.32.0](https://github.com/agent-of-empires/agent-of-empires/releases/tag/v1.32.0) - 2026-12-30
 
 
