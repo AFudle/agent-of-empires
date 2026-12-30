@@ -672,7 +672,27 @@ impl DeclaredAgent {
             bundled.unwrap_or(crate::agents::ManagedArgv::EMPTY),
             &floor,
         );
-        definition.managed_argv = Some(merged.table(&table));
+        let effective_argv = merged.table(&table);
+        definition.managed_argv = Some(effective_argv);
+        // A declared startup-turn table replaces the bundled one. Without one, a launch
+        // that uses OMP's argv grammar keeps the bundled OMP tables. Either way, the
+        // effective managed-argv arities are merged in so validation and stripping read
+        // options such as `-m` the same way.
+        let declared_turns = entry
+            .launch
+            .as_ref()
+            .and_then(|launch| launch.startup_turns.as_ref());
+        let base_turns = match declared_turns {
+            Some(_) => definition.startup_turns,
+            None if grammar == Some(crate::agents::SessionCaptureBackend::Omp) => {
+                argv_source.and_then(|agent| agent.startup_turns)
+            }
+            _ => None,
+        };
+        let merged_turns = base_turns.map(|base| MergedStartupTurns::merged(base, effective_argv));
+        if let Some(turns) = &merged_turns {
+            definition.startup_turns = Some(turns.table());
+        }
         Some(use_agent(&definition))
     }
 
@@ -827,6 +847,52 @@ impl<'a> MergedArgv<'a> {
             selector_flags: &self.selector_flags,
             hook_disabling: &self.hook_disabling,
             hook_disabling_unless: &self.hook_disabling_unless,
+        }
+    }
+}
+
+/// An inherited startup-turn table with the takeover's managed-argv arities merged in.
+struct MergedStartupTurns<'a> {
+    value_options: Vec<&'a str>,
+    optional_value_options: Vec<&'a str>,
+    switches: Vec<&'a str>,
+}
+
+impl<'a> MergedStartupTurns<'a> {
+    fn merged(
+        base: crate::agents::StartupTurns<'a>,
+        managed: crate::agents::ManagedArgv<'a>,
+    ) -> Self {
+        let mut value_options: Vec<&'a str> = base.value_options.to_vec();
+        let mut optional_value_options: Vec<&'a str> = base.optional_value_options.to_vec();
+        let mut switches: Vec<&'a str> = base.switches.to_vec();
+        let push_unique = |list: &mut Vec<&'a str>, flag: &'a str| {
+            if !list.contains(&flag) {
+                list.push(flag);
+            }
+        };
+        for flag in managed.value_options.iter().copied() {
+            switches.retain(|listed| *listed != flag);
+            optional_value_options.retain(|listed| *listed != flag);
+            push_unique(&mut value_options, flag);
+        }
+        for flag in managed.switches.iter().copied() {
+            value_options.retain(|listed| *listed != flag);
+            optional_value_options.retain(|listed| *listed != flag);
+            push_unique(&mut switches, flag);
+        }
+        Self {
+            value_options,
+            optional_value_options,
+            switches,
+        }
+    }
+
+    fn table(&self) -> crate::agents::StartupTurns<'_> {
+        crate::agents::StartupTurns {
+            value_options: &self.value_options,
+            optional_value_options: &self.optional_value_options,
+            switches: &self.switches,
         }
     }
 }
@@ -1296,6 +1362,14 @@ pub(super) fn inherited_env_digest(mut inherited: Vec<(String, AcpEnv)>) -> Opti
     Some(aoe_plugin_api::PluginManifest::hash_bytes(&bytes))
 }
 
+fn quoted_list(values: &[String]) -> String {
+    values
+        .iter()
+        .map(|value| quoted(value))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A literal in double quotes, so a value holding `, ` can't read as two.
 fn quoted(value: &str) -> String {
     format!(
@@ -1554,10 +1628,39 @@ pub fn consent_lines(plugin_id: &str, integration: &AgentIntegrationContribution
             };
             lines.push(format!("  resume: {resume}"));
         }
+        if let Some(turns) = &launch.startup_turns {
+            let join = |list: &[String]| {
+                list.iter()
+                    .map(|value| display_command(value))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut tables = Vec::new();
+            for (label, list) in [
+                ("value options", &turns.value_options),
+                ("optional value options", &turns.optional_value_options),
+                ("switches", &turns.switches),
+            ] {
+                if !list.is_empty() {
+                    tables.push(format!("{label}: {}", join(list)));
+                }
+            }
+            if tables.is_empty() {
+                lines.push("  startup turns: positional words are turns".to_string());
+            } else {
+                lines.push(format!("  startup turns: {}", tables.join("; ")));
+            }
+        }
         if let Some(capture) = &launch.capture {
+            let deprecated =
+                if capture.backend == aoe_plugin_api::agent_integration::AgentCaptureBackend::Omp {
+                    " (deprecated)"
+                } else {
+                    ""
+                };
             lines.push(format!(
-                "  capture: {:?} (host {:?}, sandbox {:?})",
-                capture.backend, capture.host, capture.sandbox
+                "  capture: {:?}{} (host {:?}, sandbox {:?})",
+                capture.backend, deprecated, capture.host, capture.sandbox
             ));
         }
         lines.push(format!(
@@ -1992,12 +2095,7 @@ fn profile_consent_lines(profile: &AgentProfileDeclaration) -> Vec<String> {
         lines.push(format!(
             "    free-text options (highlighted by {}): {}",
             quoted(&options.selected),
-            options
-                .labels
-                .iter()
-                .map(|label| quoted(label))
-                .collect::<Vec<_>>()
-                .join(", ")
+            quoted_list(&options.labels)
         ));
     }
     if let Some(sign_in) = &profile.sign_in {
@@ -2032,6 +2130,17 @@ fn profile_consent_lines(profile: &AgentProfileDeclaration) -> Vec<String> {
         lines.push(format!(
             "    profile use agent wording: {}",
             if wording { "on" } else { "off" }
+        ));
+    }
+    if let Some(banner) = &profile.startup_banner {
+        let when = banner
+            .gate
+            .as_deref()
+            .map(|gate| format!(" (when the text matches {})", quoted(gate)))
+            .unwrap_or_default();
+        lines.push(format!(
+            "    startup banner lines dropped before auto-naming{when}: {}",
+            quoted_list(&banner.lines)
         ));
     }
     if profile.declares_execution() {
@@ -5822,12 +5931,16 @@ api_version = 36
             ),
             clear_aliases: vec!["/reset".into()],
             yolo_mode_id: Some("bypass".into()),
-            ..Default::default()
+            ..toml::from_str::<AgentProfileDeclaration>(
+                r#"startup_banner = { gate = "helper cli", lines = ["^\\s*[|]", "tips, news"] }"#,
+            )
+            .unwrap()
         });
         let lines = consent_lines("acme.helper", &integration);
         for expected in [
             "  profile: todos, skills",
             "    subagent tools: Task",
+            r#"    startup banner lines dropped before auto-naming (when the text matches "helper cli"): "^\\s*[|]", "tips, news""#,
             "    memory path regex (runs in the browser):",
             r#"    mcp title separator: ": ""#,
             r#"    free-text options (highlighted by ">"): "No, and tell me", "Say \"stop\"""#,
@@ -6272,19 +6385,25 @@ api_version = 36
         )
     }
 
-    fn test_registry(plugins: &[(String, bool)]) -> std::sync::Arc<super::super::PluginRegistry> {
+    pub(crate) fn loaded_plugin(manifest: &str, enabled: bool) -> super::super::LoadedPlugin {
+        super::super::LoadedPlugin {
+            manifest: toml::from_str(manifest).unwrap(),
+            enabled,
+            trust: aoe_plugin_api::TrustLevel::Community,
+            validation: super::super::registry::ValidationState::Local,
+            source: None,
+            dir: None,
+            manifest_hash: String::new(),
+            granted: true,
+        }
+    }
+
+    pub(crate) fn test_registry(
+        plugins: &[(String, bool)],
+    ) -> std::sync::Arc<super::super::PluginRegistry> {
         let loaded = plugins
             .iter()
-            .map(|(manifest, enabled)| super::super::LoadedPlugin {
-                manifest: toml::from_str(manifest).unwrap(),
-                enabled: *enabled,
-                trust: aoe_plugin_api::TrustLevel::Community,
-                validation: super::super::registry::ValidationState::Local,
-                source: None,
-                dir: None,
-                manifest_hash: String::new(),
-                granted: true,
-            })
+            .map(|(manifest, enabled)| loaded_plugin(manifest, *enabled))
             .collect();
         std::sync::Arc::new(super::super::PluginRegistry::from_test_plugins(loaded))
     }
@@ -6579,9 +6698,9 @@ switches = ["--verbose", "--session"]
         }
     }
 
-    fn profile_manifest(id: &str, tool: &str, extra_profile: &str) -> String {
+    pub(crate) fn profile_manifest(id: &str, tool: &str, extra_profile: &str) -> String {
         format!(
-            "id = \"{id}\"\nname = \"Profiled\"\nversion = \"1.0.0\"\napi_version = 49\n\n\
+            "id = \"{id}\"\nname = \"Profiled\"\nversion = \"1.0.0\"\napi_version = 75\n\n\
              [[agent_integrations]]\ntool = \"{tool}\"\ncommand = \"{tool}-next\"\n\
              [agent_integrations.launch]\noneshot_flag = \"-p\"\n\
              [agent_integrations.profile]\n{extra_profile}"
@@ -6753,7 +6872,6 @@ switches = ["--verbose", "--session"]
         assert_eq!(profile.mcp_prefixes, ["mcp__"]);
         assert!(profile.native_config_agent.is_none());
         assert!(profile.mcp_env_refs.is_none());
-        assert!(profile.oneshot_gate.is_none() && profile.oneshot_strip_patterns.is_empty());
     }
 
     struct IsolatedRegistry {
@@ -6917,6 +7035,69 @@ switches = ["--verbose", "--session"]
                 config.plugins.remove("aoe.x");
             })
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_takeover_inherits_startup_turns_for_omp_grammar_or_replaces_them() {
+        let tables = |tool: &str, launch: &str| {
+            let manifest = toml::from_str(&format!(
+                "id = \"aoe.omp-test\"\nname = \"OMP test\"\nversion = \"1.0.0\"\n\
+                 api_version = 75\n[[agent_integrations]]\ntool = \"{tool}\"\ncommand = \"omp\"\n\
+                 [agent_integrations.launch]\n{launch}"
+            ))
+            .unwrap();
+            let registry =
+                std::sync::Arc::new(super::super::PluginRegistry::from_test_plugins(vec![
+                    super::super::LoadedPlugin {
+                        manifest,
+                        enabled: true,
+                        trust: aoe_plugin_api::TrustLevel::Community,
+                        validation: super::super::registry::ValidationState::Local,
+                        source: None,
+                        dir: None,
+                        manifest_hash: String::new(),
+                        granted: true,
+                    },
+                ]));
+            declared_agent(registry, tool, std::iter::empty())
+                .unwrap()
+                .with_definition(|definition| {
+                    definition.startup_turns.map(|turns| {
+                        let owned = |list: &[&str]| {
+                            list.iter()
+                                .map(|flag| (*flag).to_owned())
+                                .collect::<Vec<_>>()
+                        };
+                        (owned(turns.value_options), owned(turns.switches))
+                    })
+                })
+                .unwrap()
+                .unwrap()
+        };
+        let omp_capture = "resume = { kind = \"flag\", flag = \"--resume\" }\n\
+             capture = { backend = \"omp\", host = \"pane_scoped\", sandbox = \"pane_scoped\" }";
+        let managed = "[agent_integrations.launch.managed_argv]\n\
+             value_options = [\"-t\"]\nswitches = [\"--custom\"]\n";
+        let declared = "[agent_integrations.launch.startup_turns]\nswitches = [\"--custom\"]\n";
+        for (tool, launch, model, t_option, yolo, custom) in [
+            ("omp", "", true, false, true, false),
+            ("omp", managed, true, true, true, true),
+            ("omp", declared, true, false, true, true),
+            ("my-omp", omp_capture, true, false, true, false),
+            ("my-helper", declared, true, false, true, true),
+        ] {
+            let (values, switches) = tables(tool, launch);
+            for (expected, list, flag) in [
+                (model, &values, "--model"),
+                (model, &values, "-m"),
+                (true, &values, "--agent"),
+                (t_option, &values, "-t"),
+                (yolo, &switches, "--yolo"),
+                (custom, &switches, "--custom"),
+            ] {
+                assert_eq!(expected, list.iter().any(|f| f == flag), "{tool}: {flag}");
+            }
         }
     }
 
