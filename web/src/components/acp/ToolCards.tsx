@@ -90,30 +90,16 @@ function renderToolCard(tool: ToolCall, result: ActivityRow | undefined, profile
   const todos = classifyTodoWrite(tool, profile);
   if (todos.isTodoWrite) return <TodoUpdateCard tool={tool} result={result} todos={todos.todos} />;
   if (classifyWorkflow(tool, profile)) return <WorkflowToolCard tool={tool} result={result} />;
-  const header = tool.tool_presentation;
-  const headed = Boolean(header && (header.icon || header.label || header.primary || header.chips?.length));
-  const untargeted = lacksTarget(tool);
-  if (header && (tool.kind === "other" || (headed && (untargeted || !Object.hasOwn(BODY_KINDS, tool.kind))))) {
-    return <PresentedToolCard tool={tool} result={result} />;
-  }
-  if (untargeted && tool.tool_name) return <GenericToolCard tool={tool} result={result} />;
-  // The search card does not show the command, so a header that hides it keeps the bash card.
-  const { kind, provenance } = headed ? { kind: tool.kind, provenance: null } : reclassifyBash(tool);
+  if (tool.kind === "other" && tool.tool_presentation) return <PresentedToolCard tool={tool} result={result} />;
+  if (tool.tool_name && lacksTarget(tool)) return <GenericToolCard tool={tool} result={result} />;
+  const { kind, provenance } = reclassifyBash(tool);
   const effectiveKind = resolveEffectiveKind(tool, kind, profile);
   if (effectiveKind === "search") return <SearchToolCard tool={tool} result={result} provenance={provenance} />;
   const Card = Object.hasOwn(KIND_CARDS, effectiveKind) ? KIND_CARDS[effectiveKind]! : GenericToolCard;
   return <Card tool={tool} result={result} />;
 }
 
-/** Kinds whose card keeps its own body under a header. */
-const BODY_KINDS: Record<string, true> = {
-  execute: true,
-  read: true,
-  edit: true,
-  delete: true,
-  search: true,
-  fetch: true,
-};
+const KNOWN_KINDS: ReadonlySet<string> = new Set(["execute", "read", "edit", "delete", "search", "fetch", "think"]);
 
 /** Input that says what an `execute` or `fetch` call ran, and input that only qualifies it. */
 const KIND_INPUT: Record<string, { target: string[]; context: string[] }> = {
@@ -122,7 +108,7 @@ const KIND_INPUT: Record<string, { target: string[]; context: string[] }> = {
 };
 
 /** Whether a call has input its kind's card cannot show: an `execute` with no command, a `fetch` with
- *  no URL. Mirrors `own_tool_name` in the TUI's render.rs. */
+ *  no URL. */
 function lacksTarget(tool: ToolCall): boolean {
   const input = Object.hasOwn(KIND_INPUT, tool.kind) ? KIND_INPUT[tool.kind] : undefined;
   if (!input) return false;
@@ -133,7 +119,7 @@ function lacksTarget(tool: ToolCall): boolean {
 /** Trust a concrete ACP kind; otherwise map the tool name through the profile's
  *  aliases (codex `shell`, gemini `run_shell_command`, ...). */
 function resolveEffectiveKind(tool: ToolCall, reclassifiedKind: string, profile: AgentProfile): string {
-  if (reclassifiedKind === "think" || Object.hasOwn(BODY_KINDS, reclassifiedKind)) return reclassifiedKind;
+  if (KNOWN_KINDS.has(reclassifiedKind)) return reclassifiedKind;
   const name = tool.name?.trim() ?? "";
   if (!name) return reclassifiedKind;
   for (const [card, aliases] of Object.entries(profile.card_aliases) as [CardKind, string[]][]) {
