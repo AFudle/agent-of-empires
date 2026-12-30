@@ -2556,8 +2556,8 @@ async fn approval_keeps_the_parent_a_proxy_claimed() {
     )
     .await;
     ready.expect("claimed hello accepted");
-    let start = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-a","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Read","_meta":{"aoe":{"v":4,"key":"k1","parent_tool_call":"proxy-parent"}}}}}"#;
-    let ask = r#"{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s-a","toolCall":{"toolCallId":"c1","name":"Bash","rawInput":{"command":"ls"},"_meta":{"claudeCode":{"parentToolUseId":"claude-parent"}}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}"#;
+    let start = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-a","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"CronList","_meta":{"aoe":{"v":4,"key":"k1","parent_tool_call":"proxy-parent"}}}}}"#;
+    let ask = r#"{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s-a","toolCall":{"toolCallId":"c1","name":"CronDelete","rawInput":{"command":"ls"},"_meta":{"claudeCode":{"parentToolUseId":"claude-parent"}}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}"#;
     write_line(&fake.agent_write, start).await;
     write_line(&fake.agent_write, ask).await;
     let mut state = crate::acp::state::AcpState::new(
@@ -2582,7 +2582,10 @@ async fn approval_keeps_the_parent_a_proxy_claimed() {
     .expect("approval requested");
     let tool = state.in_flight_tool.expect("tool in flight");
     assert_eq!(tool.parent_tool_call_id.as_deref(), Some("proxy-parent"));
-    assert_eq!(tool.tool_name.as_deref(), Some("Bash"));
+    assert_eq!(tool.tool_name.as_deref(), Some("CronDelete"));
+    // The start's title keeps its header; the name the request adds does not replace it.
+    let header = tool.tool_presentation.expect("header");
+    assert_eq!(header.label.as_deref(), Some("cron schedules"));
     assert!(tool.args_preview.contains("ls"));
     assert_eq!((starts, updates), (1, 1));
     fake.agent.abort();
