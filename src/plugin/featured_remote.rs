@@ -39,6 +39,16 @@ pub(super) struct SignedList {
     /// Commit count of `main` when the list was published. A lower one is older.
     pub serial: u64,
     pub plugins: BTreeMap<String, ListedPlugin>,
+    #[serde(skip)]
+    verified_payload_fingerprint: Option<String>,
+}
+
+impl SignedList {
+    pub(super) fn verified_payload_fingerprint(&self) -> Result<&str> {
+        self.verified_payload_fingerprint
+            .as_deref()
+            .context("signed featured list has no verified payload; refresh the featured list and review the candidate again")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,7 +75,9 @@ fn verify(keys: &[&str], bytes: &[u8]) -> Result<SignedList> {
     if !trusted {
         bail!("its signature matches no key this build trusts");
     }
-    serde_json::from_slice(&payload).context("reading its payload")
+    let mut list: SignedList = serde_json::from_slice(&payload).context("reading its payload")?;
+    list.verified_payload_fingerprint = Some(aoe_plugin_api::PluginManifest::hash_bytes(&payload));
+    Ok(list)
 }
 
 fn cache_path() -> Result<PathBuf> {
@@ -83,7 +95,28 @@ fn read(keys: &[&str], path: &Path) -> Option<SignedList> {
 }
 
 pub(super) fn cached() -> Option<SignedList> {
-    read(PUBLIC_KEYS, &cache_path().ok()?)
+    let path = cache_path().ok()?;
+    #[cfg(test)]
+    if test_support::trusts(&path) {
+        return read(&[test_support::TEST_KEY], &path);
+    }
+    read(PUBLIC_KEYS, &path)
+}
+
+/// Publication takes the config locks first, then excludes cache acceptance until it settles.
+pub(super) fn lock_cached() -> Result<std::fs::File> {
+    cache_lock(&cache_path()?)
+}
+
+fn cache_lock(path: &Path) -> Result<std::fs::File> {
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path.with_extension("lock"))?;
+    // Not waited for: a stopped holder would hang an install, and the next refresh tries again.
+    lock.try_lock()
+        .context("another aoe process is using the featured list")?;
+    Ok(lock)
 }
 
 /// Which list `FeaturedIndex::load` merges now; `None` while only the built-in one applies.
@@ -160,14 +193,8 @@ pub async fn follow_stored() {
 
 fn store(keys: &[&str], path: &Path, bytes: &[u8]) -> Result<()> {
     let fetched = verify(keys, bytes)?;
-    // The Daemon and a CLI command may store at the same time; the older list must not win.
-    let lock = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .open(path.with_extension("lock"))?;
-    // Not waited for: a stopped holder would hang an install, and the next refresh tries again.
-    lock.try_lock()
-        .context("another aoe process is storing a list")?;
+    // The Daemon, a CLI store and final plugin publication share this acceptance boundary.
+    let _lock = cache_lock(path)?;
     if let Some(current) = read(keys, path) {
         if fetched.serial < current.serial {
             bail!(
@@ -220,16 +247,70 @@ async fn download(base: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod test_support {
     use super::*;
     use p256::ecdsa::{signature::Signer as _, SigningKey};
 
-    /// The public half of the throwaway key `[7; 32]`.
-    const TEST_KEY: &str = "-----BEGIN PUBLIC KEY-----
+    /// The public half of the throwaway key `[7; 32]`; never trusted by a production build.
+    pub(crate) const TEST_KEY: &str = "-----BEGIN PUBLIC KEY-----
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHhhTL9R1TALzBB2cdc6zO4P/2BrH
 zk/ogsyxyYvFiW6kbDEcTi/0DdlqNlPm5FRF0y3+SG7O11x6kMahiIHAow==
 -----END PUBLIC KEY-----
 ";
+
+    static TRUSTED_CACHE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+    pub(super) fn trusts(path: &Path) -> bool {
+        TRUSTED_CACHE.lock().unwrap().as_deref() == Some(path)
+    }
+
+    pub(crate) struct Cache {
+        path: PathBuf,
+    }
+
+    impl Cache {
+        pub(crate) fn new() -> Self {
+            let path = cache_path().unwrap();
+            let mut trusted = TRUSTED_CACHE.lock().unwrap();
+            assert!(trusted.is_none(), "signed cache fixtures must be isolated");
+            *trusted = Some(path.clone());
+            Self { path }
+        }
+
+        pub(crate) fn store(&self, serial: u64, plugins: serde_json::Value) {
+            let payload = serde_json::to_vec(&serde_json::json!({
+                "serial": serial,
+                "plugins": plugins,
+            }))
+            .unwrap();
+            store(&[TEST_KEY], &self.path, &signed(&payload, 7)).unwrap();
+        }
+    }
+
+    impl Drop for Cache {
+        fn drop(&mut self) {
+            *TRUSTED_CACHE.lock().unwrap() = None;
+        }
+    }
+
+    pub(in crate::plugin) fn verified(payload: &[u8]) -> SignedList {
+        verify(&[TEST_KEY], &signed(payload, 7)).unwrap()
+    }
+
+    pub(super) fn signed(payload: &[u8], key: u8) -> Vec<u8> {
+        let signature: Signature = SigningKey::from_slice(&[key; 32]).unwrap().sign(payload);
+        serde_json::to_vec(&serde_json::json!({
+            "payload": BASE64.encode(payload),
+            "signature": BASE64.encode(signature.to_der()),
+        }))
+        .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::TEST_KEY;
+    use super::*;
 
     /// `verify` skips a key it cannot parse, and OpenSSL accepts curves it does not.
     #[test]
@@ -241,14 +322,7 @@ zk/ogsyxyYvFiW6kbDEcTi/0DdlqNlPm5FRF0y3+SG7O11x6kMahiIHAow==
 
     fn signed(serial: u64, key: u8) -> Vec<u8> {
         let payload = format!(r#"{{"serial":{serial},"plugins":{{}}}}"#);
-        let signature: Signature = SigningKey::from_slice(&[key; 32])
-            .unwrap()
-            .sign(payload.as_bytes());
-        serde_json::to_vec(&serde_json::json!({
-            "payload": BASE64.encode(payload),
-            "signature": BASE64.encode(signature.to_der()),
-        }))
-        .unwrap()
+        test_support::signed(payload.as_bytes(), key)
     }
 
     #[test]

@@ -4945,6 +4945,11 @@ pub fn load_config() -> Result<Option<Config>> {
 /// Closure errors do not undo edits. Validate before mutating when an edit
 /// must be all-or-nothing.
 pub fn update_config<R>(f: impl FnOnce(&mut Config) -> R) -> Result<R> {
+    try_update_config(|config| Ok(f(config)))
+}
+
+/// Validates under the config locks and leaves the file untouched when the edit is refused.
+pub(crate) fn try_update_config<R>(f: impl FnOnce(&mut Config) -> Result<R>) -> Result<R> {
     let _mu = config_save_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -4956,7 +4961,7 @@ pub fn update_config<R>(f: impl FnOnce(&mut Config) -> R) -> Result<R> {
         .plugins
         .get("aoe.web")
         .is_some_and(|plugin| !plugin.enabled);
-    let result = f(&mut config);
+    let result = f(&mut config)?;
     let web_is_disabled = config
         .plugins
         .get("aoe.web")

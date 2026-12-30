@@ -22,6 +22,7 @@ pub struct FetchedPlugin {
     pub manifest_bytes: Vec<u8>,
     pub tree_hash: String,
     publication_hash: String,
+    featured_identity: Option<super::featured::VerifiedEntry>,
     pub source: PluginSource,
     pub requested_ref: Option<String>,
     pub resolved_commit: Option<String>,
@@ -185,6 +186,10 @@ fn cleanup_staging(
 }
 
 impl FetchedPlugin {
+    pub(super) fn featured_identity(&self) -> Option<&super::featured::VerifiedEntry> {
+        self.featured_identity.as_ref()
+    }
+
     pub(super) fn journals_publication(&self) -> bool {
         matches!(&self.source, PluginSource::Github { .. })
             && self
@@ -397,6 +402,7 @@ fn stage_with_limits(
             manifest_bytes,
             tree_hash,
             publication_hash,
+            featured_identity: None,
             source,
             requested_ref,
             resolved_commit,
@@ -801,11 +807,20 @@ async fn fetch_pinned(
         Some(operation) => operation,
         None => super::install::begin_operation()?,
     };
-    let fetched = fetch(&source, Some(operation)).await?;
-    if entry.pin_mismatch(version, &fetched.tree_hash).is_some() {
+    let mut fetched = fetch(&source, Some(operation)).await?;
+    if fetched.manifest.version != version
+        || entry.pin_mismatch(version, &fetched.tree_hash).is_some()
+    {
         fetched.cleanup().await?;
         return Ok(None);
     }
+    fetched.featured_identity = Some(match entry.verified_identity() {
+        Ok(identity) => identity.clone(),
+        Err(error) => {
+            fetched.cleanup().await?;
+            return Err(error);
+        }
+    });
     Ok(Some(fetched))
 }
 

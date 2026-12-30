@@ -236,7 +236,7 @@ pub fn open(
         .to_str()
         .context("the plugin's path is not UTF-8")?
         .to_owned();
-    let command = launch_command(plugin_id, &program, &command[1..])?;
+    let command = launch_command(plugin, &program, &command[1..])?;
     // Accepted: a tmux error in `start` after this still leaves the page with no view.
     if let Some(view) = &view {
         stop(view)?;
@@ -254,34 +254,40 @@ pub fn open(
 /// Updates replace the installed directory, so an asynchronous tmux launch must not just
 /// resolve the same program path again under the old version's arguments.
 #[cfg(unix)]
-fn installed_directory_id(app: &std::path::Path, plugin_id: &str) -> Result<String> {
+fn directory_id(dir: &std::path::Path) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
-    let dir = super::plugins_dir_in(app).join(plugin_id);
     let metadata = std::fs::metadata(dir)?;
     Ok(format!("{}:{}", metadata.dev(), metadata.ino()))
 }
 
-fn launch_command(plugin_id: &str, program: &str, args: &[String]) -> Result<String> {
+fn launch_command(plugin: &LoadedPlugin, program: &str, args: &[String]) -> Result<String> {
     let mut command = String::from("exec");
     // In-process test harnesses do not have the CLI's exec subcommand.
     #[cfg(unix)]
     if !crate::test_mode::on() {
         let app = crate::session::get_app_dir()?;
-        let dir = installed_directory_id(&app, plugin_id)?;
+        let selected = plugin
+            .dir
+            .as_deref()
+            .context("the plugin has no directory")?;
+        let identity = directory_id(selected)?;
         let exe = std::env::current_exe()?;
         for word in [
             exe.to_str().context("AoE's path is not UTF-8")?,
             "__plugin-page-exec",
             app.to_str().context("AoE's data path is not UTF-8")?,
-            plugin_id,
-            &dir,
+            plugin.id(),
+            selected
+                .to_str()
+                .context("the plugin's path is not UTF-8")?,
+            &identity,
         ] {
             command.push(' ');
             command.push_str(&shell_escape(word));
         }
     }
     #[cfg(not(unix))]
-    let _ = plugin_id;
+    let _ = plugin;
     for word in std::iter::once(program).chain(args.iter().map(String::as_str)) {
         command.push(' ');
         command.push_str(&shell_escape(word));
@@ -294,7 +300,7 @@ pub fn exec_view(args: &[std::ffi::OsString]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let [app, id, expected, program, args @ ..] = args else {
+        let [app, id, selected, expected, program, args @ ..] = args else {
             bail!("Incomplete terminal view command.");
         };
         let app = std::path::Path::new(app);
@@ -305,7 +311,7 @@ pub fn exec_view(args: &[std::ffi::OsString]) -> Result<()> {
             &super::install::publication_lock_name(id),
         )?
         .context("This plugin is being updated. Open its view again when the update finishes.")?;
-        if expected != std::ffi::OsStr::new(&installed_directory_id(app, id)?) {
+        if expected != std::ffi::OsStr::new(&directory_id(std::path::Path::new(selected))?) {
             bail!("This plugin changed before its view could start. Open the view again.");
         }
         // The lock's file descriptor is closed at exec, not before path lookup.

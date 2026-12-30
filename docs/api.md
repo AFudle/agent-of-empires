@@ -574,6 +574,9 @@ every search answers 503 `no_host`, and in CityHall mode 403.
 
 ## Plugin lifecycle
 
+`GET /api/plugins` includes loaded plugins and withdrawn installed entries.
+Withdrawn entries have `withdrawn: true` and do not load until updated.
+
 In `GET /api/plugins`, `revision` identifies what is installed and
 `featured_revision` the plugin's featured pins and withdrawals (null when the
 index has none). A Client drops an update check result once either differs from

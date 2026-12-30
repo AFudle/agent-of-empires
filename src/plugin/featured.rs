@@ -9,6 +9,13 @@ use super::featured_remote::SignedList;
 
 const EMBEDDED: &str = include_str!("../../plugins/featured.toml");
 
+/// The verified repository and exact index content that authorized a candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct VerifiedEntry {
+    source: String,
+    fingerprint: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeaturedEntry {
@@ -25,6 +32,8 @@ pub struct FeaturedEntry {
     /// Agent ids the plugin provides, so a missing plugin can be named for them.
     #[serde(default)]
     pub provides_agents: Vec<String>,
+    #[serde(skip)]
+    verified: Option<VerifiedEntry>,
 }
 
 /// How a user replaces an installed version that was withdrawn. Each Client words it.
@@ -48,6 +57,20 @@ pub enum PinMismatch {
 }
 
 impl FeaturedEntry {
+    pub(super) fn verified_identity(&self) -> Result<&VerifiedEntry> {
+        self.verified
+            .as_ref()
+            .filter(|identity| identity.source.eq_ignore_ascii_case(&self.source))
+            .context("featured entry has no verified provenance; refresh the featured list and review the candidate again")
+    }
+
+    fn bind_verified(&mut self, fingerprint: &str) {
+        self.verified = Some(VerifiedEntry {
+            source: self.source.to_ascii_lowercase(),
+            fingerprint: fingerprint.to_owned(),
+        });
+    }
+
     pub fn verifies(&self, tree_hash: &str) -> bool {
         self.versions.values().any(|v| v == tree_hash)
     }
@@ -91,18 +114,28 @@ impl FeaturedIndex {
         if let Ok(path) = std::env::var("AOE_FEATURED_INDEX_PATH") {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading AOE_FEATURED_INDEX_PATH {path}"))?;
-            return Self::from_toml_str(&text);
+            return Self::from_verified_toml(&text);
         }
-        let mut index = Self::from_toml_str(EMBEDDED)?;
+        let mut index = Self::from_verified_toml(EMBEDDED)?;
         if let Some(list) = super::featured_remote::cached() {
-            index.merge(list);
+            index.merge(list)?;
+        }
+        Ok(index)
+    }
+
+    fn from_verified_toml(text: &str) -> Result<Self> {
+        let mut index = Self::from_toml_str(text)?;
+        let fingerprint = aoe_plugin_api::PluginManifest::hash_bytes(text.as_bytes());
+        for entry in index.plugins.values_mut() {
+            entry.bind_verified(&fingerprint);
         }
         Ok(index)
     }
 
     /// Adds the pins and withdrawals of plugins this build knows, from the same repository.
     /// Everything else about an entry stays as built in.
-    fn merge(&mut self, list: SignedList) {
+    fn merge(&mut self, list: SignedList) -> Result<()> {
+        let fingerprint = list.verified_payload_fingerprint()?.to_owned();
         for (id, listed) in list.plugins {
             let Some(entry) = self.plugins.get_mut(&id) else {
                 continue;
@@ -116,7 +149,9 @@ impl FeaturedIndex {
             }
             entry.revoked.extend(listed.revoked);
             entry.versions.retain(|v, _| !entry.revoked.contains(v));
+            entry.bind_verified(&fingerprint);
         }
+        Ok(())
     }
 
     pub fn from_toml_str(text: &str) -> Result<Self> {
@@ -259,6 +294,10 @@ versions = { "1.0" = "sha256:aaa", "1.1" = "sha256:bbb" }
         .unwrap();
 
         let entry = index.get("agent-of-empires.example").expect("present");
+        assert!(
+            entry.verified_identity().is_err(),
+            "parsing an index alone must not authorize publication"
+        );
         assert_eq!(entry.source, "gh:agent-of-empires/example");
         assert_eq!(
             entry.versions.get("1.0").map(String::as_str),
@@ -320,16 +359,27 @@ versions = { "1.0.0" = "sha256:c" }
 "#,
         )
         .unwrap();
-        index.merge(
-            serde_json::from_str(
-                r#"{"serial": 1, "plugins": {
-                    "a.board": {"source": "gh:Acme/Board", "versions": {"1.9.0": "sha256:x", "1.11.0": "sha256:d"}, "revoked": ["1.10.0"]},
-                    "a.moved": {"source": "gh:evil/moved", "versions": {"2.0.0": "sha256:e"}, "revoked": ["1.0.0"]},
-                    "a.new": {"source": "gh:acme/new", "versions": {"1.0.0": "sha256:f"}}
-                }}"#,
-            )
-            .unwrap(),
+        let payload = br#"{"serial": 1, "plugins": {
+            "a.board": {"source": "gh:Acme/Board", "versions": {"1.9.0": "sha256:x", "1.11.0": "sha256:d"}, "revoked": ["1.10.0"]},
+            "a.moved": {"source": "gh:evil/moved", "versions": {"2.0.0": "sha256:e"}, "revoked": ["1.0.0"]},
+            "a.new": {"source": "gh:acme/new", "versions": {"1.0.0": "sha256:f"}}
+        }}"#;
+        assert!(
+            index
+                .merge(serde_json::from_slice(payload).unwrap())
+                .is_err(),
+            "a deserialized list without signature verification cannot authorize pins"
         );
+        assert_eq!(
+            index.get("a.board").unwrap().newest_first(),
+            ["1.10.0", "1.9.0"]
+        );
+        assert!(index.get("a.board").unwrap().verified_identity().is_err());
+        index
+            .merge(super::super::featured_remote::test_support::verified(
+                payload,
+            ))
+            .unwrap();
 
         let board = index.get("a.board").unwrap();
         assert_eq!(board.newest_first(), ["1.11.0", "1.9.0"]);
@@ -338,6 +388,23 @@ versions = { "1.0.0" = "sha256:c" }
         assert!(index.is_revoked("a.board", "1.10.0"));
         assert_eq!(index.get("a.moved").unwrap().newest_first(), ["1.0.0"]);
         assert!(index.get("a.new").is_none());
+        assert!(index.get("a.moved").unwrap().verified_identity().is_err());
+        let identity = board.verified_identity().unwrap().clone();
+        let next_payload = String::from_utf8(payload.to_vec())
+            .unwrap()
+            .replace("\"serial\": 1", "\"serial\": 2");
+        index
+            .merge(super::super::featured_remote::test_support::verified(
+                next_payload.as_bytes(),
+            ))
+            .unwrap();
+        let board = index.get("a.board").unwrap();
+        assert_eq!(board.pin_mismatch("1.9.0", "sha256:a"), None);
+        assert_ne!(
+            board.verified_identity().unwrap(),
+            &identity,
+            "a newer signed payload invalidates a candidate even when its pin is unchanged"
+        );
     }
 
     #[test]
@@ -368,7 +435,7 @@ versions = { "1.0.0" = "sha256:c" }
     /// vouch for are asserted here: a copy-paste cannot silently vouch for the wrong repo.
     #[test]
     fn embedded_index_lists_the_expected_ids_and_sources() {
-        let index = FeaturedIndex::from_toml_str(EMBEDDED).expect("embedded index parses");
+        let index = FeaturedIndex::from_verified_toml(EMBEDDED).expect("embedded index parses");
         let expected = [
             (
                 "agent-of-empires.github",
@@ -393,6 +460,10 @@ versions = { "1.0.0" = "sha256:c" }
         for (id, source) in expected {
             let entry = index.get(id).unwrap_or_else(|| panic!("{id} is listed"));
             assert_eq!(entry.source, source, "{id} names its own repository");
+            assert!(
+                entry.verified_identity().is_ok(),
+                "{id} has embedded provenance"
+            );
             assert!(
                 !(entry.versions.is_empty() && entry.revoked.is_empty()),
                 "{id} never had a vetted release"
