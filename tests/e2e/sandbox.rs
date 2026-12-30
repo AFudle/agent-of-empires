@@ -733,15 +733,16 @@ fn declared_image_layers_build_on_each_runtime() {
             );
             let base_tags = run(&["image", "inspect", "--format", "{{.RepoTags}}", &base]);
             assert!(base_tags.contains(&pin.image), "{binary}: {base_tags}");
-            let output = Command::new(binary)
-                .args(["run", "--rm", &built.image, "cat", "/layer"])
-                .output()
-                .unwrap();
+            // Copied out, not run: starting a container needs cgroups, which CI's rootless
+            // Podman can't set up without a session bus.
+            let container = run(&["create", &built.image, "true"]);
+            let copy = context.path().join("layer");
+            run(&["cp", &format!("{container}:/layer"), copy.to_str().unwrap()]);
+            run(&["rm", &container]);
             assert_eq!(
-                String::from_utf8_lossy(&output.stdout).trim(),
+                std::fs::read_to_string(&copy).unwrap().trim(),
                 format!("built {id}"),
-                "{binary}: {}",
-                String::from_utf8_lossy(&output.stderr)
+                "{binary}"
             );
         }
     }
