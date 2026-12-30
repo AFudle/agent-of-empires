@@ -174,6 +174,15 @@ impl RuntimeExecutionSnapshot {
             .does_container_exist_with_command(id, &mut self.command(&[]))?)
     }
 
+    pub(crate) fn inspect_container(
+        &self,
+        id: &str,
+    ) -> anyhow::Result<Option<super::InspectedContainer>> {
+        Ok(self
+            .runtime()
+            .inspect_container_with_command(id, || self.command(&[]))?)
+    }
+
     fn probe(&self, args: &[&str]) -> anyhow::Result<Vec<u8>> {
         const PROBE_LIMIT: usize = 2 * 1024 * 1024;
         let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();

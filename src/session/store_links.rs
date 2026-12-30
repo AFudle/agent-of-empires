@@ -15,9 +15,9 @@ use super::config::container_config::{
 use super::config::repo_config::resolve_sandbox_config_with_repo;
 use super::config::SandboxConfig;
 use super::{Instance, MAX_SYMLINK_HOPS};
-use crate::containers::VolumeMount;
+use crate::containers::{DockerContainer, InspectedContainer, VolumeMount};
 use crate::migrations::v033_isolate_sandbox_content::{
-    host_source, sandbox_mounts, trashed_container_runs, MountOwner,
+    host_source, sandbox_mounts, trashed_container_runs, MountOwner, SandboxMounts,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -38,6 +38,8 @@ pub struct LinkedStore {
     pub session: Option<String>,
     /// The container that still runs when that session is in the trash.
     pub trashed_container: Option<String>,
+    /// Settings hide `folder`, but an existing container does not, or cannot be asked.
+    pub unverified_container_mask: bool,
 }
 
 impl LinkedStore {
@@ -64,6 +66,13 @@ impl LinkedStore {
                 "Make sure that the container {container} is stopped in the runtime it was \
                  created with, and that this runtime and the current one answer, then try again."
             );
+        }
+        if self.unverified_container_mask {
+            return "Your settings hide that folder, but AoE cannot confirm that the existing container \
+                    does. Make sure that its original runtime and the current one answer, then try \
+                    again. If the container still exposes the folder, stop and remove it in the \
+                    runtime it was created with before retrying."
+                .into();
         }
         let (link, folder) = (self.link.display(), self.folder.display());
         // Replacing a link cannot help if the sandbox can still write where it lives.
@@ -239,6 +248,131 @@ fn ignores_case(dir: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// A link a sandbox can write, and the mounted folder it writes it through.
+struct Reached<'a> {
+    link: &'a Link,
+    link_in_folder: bool,
+    folder: PathBuf,
+}
+
+/// The first of `links` that `mounts` leave writable, and the first that only a mount over a folder
+/// keeps out of reach.
+fn exposure<'a>(
+    links: &'a [Link],
+    mounts: &[VolumeMount],
+    read_only_holds: bool,
+) -> (Option<Reached<'a>>, Option<Reached<'a>>) {
+    let mut covered = None;
+    for mount in mounts {
+        if mount.read_only && read_only_holds {
+            continue;
+        }
+        let Some(source) = host_source(&mount.host_path) else {
+            continue;
+        };
+        let folder = resolve(PathBuf::from("/"), &source, &mut Vec::new()).unwrap_or(source);
+        // A mount over a direct child hides it, through this mapping only. The sandbox can
+        // rename the folders above a deeper mount. Compared by spelling: a doubtful match
+        // must not hide anything.
+        let target = Path::new(&mount.container_path);
+        let hidden = |path: &Path| {
+            !mount.container_path.is_empty()
+                && mounts.iter().any(|other| {
+                    let other = Path::new(&other.container_path);
+                    other != target
+                        && other.strip_prefix(target).is_ok_and(|below| {
+                            below.components().count() == 1 && path.starts_with(folder.join(below))
+                        })
+                })
+        };
+        let within = |path: &Path| is_within(path, &folder);
+        let writable = |path: &Path| within(path) && !hidden(path);
+        let holds = |link: &Link| link.path.parent().is_some_and(writable);
+        if let Some(link) = links
+            .iter()
+            .find(|link| writable(&link.target) || holds(link))
+        {
+            let link_in_folder = holds(link);
+            let reached = Reached {
+                link,
+                link_in_folder,
+                folder,
+            };
+            return (Some(reached), covered);
+        }
+        if covered.is_none() {
+            let in_folder = |link: &Link| link.path.parent().is_some_and(within);
+            let found = links
+                .iter()
+                .find(|link| within(&link.target) || in_folder(link))
+                .map(|link| (link, in_folder(link)));
+            covered = found.map(|(link, link_in_folder)| Reached {
+                link,
+                link_in_folder,
+                folder,
+            });
+        }
+    }
+    (None, covered)
+}
+
+/// What each existing container of a session mounts: the one it was last launched on and the one
+/// under its name in the current runtime. A mount without a host source only covers.
+fn existing_container_mounts(entry: &SandboxMounts) -> Result<Vec<(Vec<VolumeMount>, bool)>> {
+    let cover = |container_path: String| VolumeMount {
+        host_path: String::new(),
+        container_path,
+        read_only: false,
+    };
+    let trashed = entry
+        .owner
+        .as_ref()
+        .is_some_and(|owner| owner.trashed.is_some());
+    let mounts = |inspected: InspectedContainer, read_only_holds| {
+        if trashed && !inspected.running {
+            return None;
+        }
+        let mut mounts = inspected.bind_mounts;
+        // Unknown volume drivers may themselves bind a host folder. Only the volumes the
+        // existing inspector proves private can hide anything.
+        mounts.extend(
+            inspected
+                .ordinary_mounts
+                .into_iter()
+                .map(|mount| cover(mount.container_path.to_string_lossy().into_owned())),
+        );
+        Some((mounts, read_only_holds))
+    };
+    let mut found = Vec::new();
+    if let Some(pin) = &entry.pin {
+        let pin = pin.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let mut runtime = pin.runtime.clone();
+        // The folder this was captured in can be gone, and then no command starts there.
+        if !runtime.cwd.is_dir() {
+            runtime.cwd = "/".into();
+        }
+        if runtime.container_exists(&pin.container_id)?
+            && (!trashed || runtime.container_runs(&pin.container_id)?)
+        {
+            let inspected = runtime
+                .inspect_container(&pin.container_id)?
+                .context("the original container runtime did not describe the container")?;
+            found.extend(mounts(inspected, runtime.supports_read_only_volumes()));
+        }
+    }
+    let container = DockerContainer::from_session_id(&entry.session_id);
+    if container.exists()? && (!trashed || container.is_running()?) {
+        let inspected = container
+            .inspect()?
+            .context("the container runtime did not describe the container")?;
+        found.extend(mounts(
+            inspected,
+            container.runtime().supports_read_only_volumes(),
+        ));
+    }
+    Ok(found)
+}
+
 /// Refuses a symlink on the way to `paths` that is in, or leads to, a folder mounted writable in
 /// a sandboxed session. `own` lists the mounts of the session being started, `own_id`: they stand
 /// in for those of its stored row, which can be about to change.
@@ -258,58 +392,46 @@ pub(crate) fn ensure_safe_links(
     }
     let mounts = sandbox_mounts(&super::get_app_dir()?, own_id, own()?)?;
     let read_only_holds = crate::containers::get_container_runtime().supports_read_only_volumes();
-    for (owner, mounts) in &mounts {
-        for mount in mounts {
-            // The container keeps the runtime it was created on; the next launch uses the
-            // current one.
-            if mount.read_only
-                && read_only_holds
-                && owner.as_ref().is_none_or(|owner| owner.read_only_holds)
-            {
-                continue;
-            }
-            let Some(source) = host_source(&mount.host_path) else {
-                continue;
-            };
-            let folder = resolve(PathBuf::from("/"), &source, &mut Vec::new()).unwrap_or(source);
-            // A mount over a direct child hides it, through this mapping only. The sandbox can
-            // rename the folders above a deeper mount. Compared by spelling: a doubtful match
-            // must not hide anything.
-            let target = Path::new(&mount.container_path);
-            let hidden = |path: &Path| {
-                !mount.container_path.is_empty()
-                    && mounts.iter().any(|other| {
-                        let other = Path::new(&other.container_path);
-                        other != target
-                            && other.strip_prefix(target).is_ok_and(|below| {
-                                below.components().count() == 1
-                                    && path.starts_with(folder.join(below))
-                            })
-                    })
-            };
-            let writable = |path: &Path| is_within(path, &folder) && !hidden(path);
-            let holds = |link: &Link| link.path.parent().is_some_and(writable);
-            if let Some(link) = links
-                .iter()
-                .find(|link| writable(&link.target) || holds(link))
-            {
-                // Asked only here: a runtime call for each trashed session would slow every launch.
-                let trashed = owner.as_ref().and_then(|owner| owner.trashed.as_ref());
-                if trashed.is_some_and(|row| !trashed_container_runs(row)) {
-                    continue;
+    for entry in &mounts {
+        let owner = entry.owner.as_ref();
+        // The container keeps the runtime it was created on; the next launch uses the current one.
+        let holds = read_only_holds && owner.is_none_or(|owner| owner.read_only_holds);
+        let (open, covered) = exposure(&links, &entry.mounts, holds);
+        let mut unverified_container_mask = false;
+        // Asked only for a covered link: a launch reuses a container with the mounts it has.
+        let reached = open.or_else(|| {
+            let covered = covered?;
+            let reached = match existing_container_mounts(entry) {
+                Ok(containers) => containers
+                    .iter()
+                    .find_map(|(mounts, read_only_holds)| exposure(&links, mounts, *read_only_holds).0),
+                Err(error) => {
+                    tracing::warn!(target: "containers.runtime", session = %entry.session_id, %error, "cannot tell what a sandbox container mounts");
+                    Some(covered)
                 }
-                return Err(SandboxStoreLinked(LinkedStore {
-                    link: link.path.clone(),
-                    target: link.target.clone(),
-                    link_in_folder: holds(link),
-                    agent_config_link: false,
-                    folder,
-                    trashed_container: owner.as_ref().and_then(MountOwner::trashed_container),
-                    session: owner.as_ref().map(|owner| owner.name.clone()),
-                })
-                .into());
-            }
+            };
+            unverified_container_mask = reached.is_some();
+            reached
+        });
+        let Some(reached) = reached else {
+            continue;
+        };
+        // Asked only here: a runtime call for each trashed session would slow every launch.
+        let trashed = owner.and_then(|owner| owner.trashed.as_ref());
+        if trashed.is_some_and(|row| !trashed_container_runs(row)) {
+            continue;
         }
+        return Err(SandboxStoreLinked(LinkedStore {
+            link: reached.link.path.clone(),
+            target: reached.link.target.clone(),
+            link_in_folder: reached.link_in_folder,
+            agent_config_link: false,
+            folder: reached.folder,
+            trashed_container: owner.and_then(MountOwner::trashed_container),
+            unverified_container_mask,
+            session: owner.map(|owner| owner.name.clone()),
+        })
+        .into());
     }
     Ok(())
 }
@@ -525,11 +647,166 @@ mod tests {
         }
     }
 
+    /// A fake `docker` in `dir`. It answers `container inspect` with the returned file, or says
+    /// that there is none, and fails every call while that file holds `down`.
+    fn fake_docker(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let answer = dir.join("container");
+        let program = dir.join("docker");
+        let script = format!(
+            "#!/bin/sh\nanswer='{}'\n\
+             grep -qs '^down$' \"$answer\" && {{ echo 'daemon is not running' >&2; exit 1; }}\n\
+             case \"$1 $2\" in\n\
+             'volume inspect')\n\
+             [ -f \"$answer-volume\" ] && exec cat \"$answer-volume\"\n\
+             echo '[{{\"Driver\":\"local\",\"Options\":null}}]';;\n\
+             'container inspect')\n\
+             if [ \"$3\" = '-f' ] && [ -f \"$answer\" ]; then\n\
+             grep -q '\"Running\":true' \"$answer\" && echo true || echo false; exit 0; fi\n\
+             [ -f \"$answer\" ] && exec cat \"$answer\"\n\
+             echo \"Error response from daemon: No such container: $3\" >&2; exit 1;;\n\
+             *) exit 1;;\nesac\n",
+            answer.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        answer
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn a_mask_counts_only_when_the_existing_container_mounts_it() {
+        let app = crate::session::test_support::isolate_app_dir();
+        let bin = tempfile::tempdir().unwrap();
+        let answer = fake_docker(bin.path());
+        let _path = crate::session::test_support::path_prepended(bin.path());
+        let project = tempfile::tempdir().unwrap();
+        let project = project.path().canonicalize().unwrap();
+        std::fs::create_dir_all(project.join("cache/claude")).unwrap();
+        std::os::unix::fs::symlink(project.join("cache/claude"), app.path().join(".claude"))
+            .unwrap();
+        let store = [app.path().join(".claude/sandbox-v2")];
+        let name = project.file_name().unwrap().to_str().unwrap();
+        crate::session::update_config(|config| {
+            config.sandbox.volume_ignores = vec!["cache".into()];
+        })
+        .unwrap();
+        let sandbox = crate::session::Config::load().unwrap().sandbox;
+        let base = format!("/workspace/{name}");
+        let bind = |source: &Path, at: &str| {
+            serde_json::json!(
+                {"Type": "bind", "Source": source, "Destination": at, "RW": true}
+            )
+        };
+        let volume = serde_json::json!(
+            {"Type": "volume", "Name": "v", "Destination": format!("{base}/cache"), "RW": true}
+        );
+        let inspected = |mounts: &[&serde_json::Value]| {
+            serde_json::json!([{"Id": "c1", "State": {"Running": false}, "Mounts": mounts}])
+                .to_string()
+        };
+        let root = bind(&project, &base);
+        let over_mask = bind(&project.join("cache"), &format!("{base}/cache"));
+        let mut row = Instance::new("other", project.to_str().unwrap());
+        row.tool = "claude".into();
+        row.sandbox_info = Some(crate::session::test_support::sandbox_fixture());
+        // The container on the runtime the session was last launched on, which has no mask.
+        let pinned = tempfile::tempdir().unwrap();
+        let pinned_docker = fake_docker(pinned.path());
+        let (mut pin, _) =
+            crate::session::test_support::fake_sandbox_pin(pinned.path(), "c1", 0, "");
+        pin.runtime.program = pinned.path().join("docker");
+        for (container, volume_config, pin, refused) in [
+            (None, None, None, false),
+            (Some(inspected(&[&root, &volume])), None, None, false),
+            (Some(inspected(&[&root])), None, None, true),
+            (
+                Some(inspected(&[&root, &volume])),
+                Some("[{\"Driver\":\"unknown\"}]".to_owned()),
+                None,
+                true,
+            ),
+            (Some(inspected(&[&root, &over_mask])), None, None, true),
+            (Some("down".to_owned()), None, None, true),
+            (Some("{".to_owned()), None, None, true),
+            (None, None, Some((pin.clone(), inspected(&[&root]))), true),
+            (
+                None,
+                None,
+                Some((pin.clone(), inspected(&[&root, &volume]))),
+                false,
+            ),
+            (
+                Some(inspected(&[&root, &volume])),
+                None,
+                Some((pin.clone(), inspected(&[&root]))),
+                true,
+            ),
+        ] {
+            let _ = std::fs::remove_file(&answer);
+            if let Some(container) = &container {
+                std::fs::write(&answer, container).unwrap();
+            }
+            let volume_answer = answer.with_file_name("container-volume");
+            let _ = std::fs::remove_file(&volume_answer);
+            if let Some(volume) = &volume_config {
+                std::fs::write(&volume_answer, volume).unwrap();
+            }
+            row.sandbox_pin = pin.map(|(pin, inspected)| {
+                std::fs::write(&pinned_docker, inspected).unwrap();
+                pin
+            });
+            let sessions = crate::session::get_app_dir().unwrap().join("sessions.json");
+            std::fs::write(sessions, serde_json::to_vec(&[&row]).unwrap()).unwrap();
+            let own = || planned_mounts(&row.project_path, None, &sandbox);
+            for checked in [
+                ensure_safe_path(&store[0]),
+                ensure_safe_links(&store, Some(&row.id), own),
+                ensure_safe_relaunch(&row),
+            ] {
+                let linked = checked.as_ref().err().map(|error| {
+                    let error = error.downcast_ref::<SandboxStoreLinked>().unwrap();
+                    error.0.unverified_container_mask
+                });
+                assert_eq!(
+                    linked,
+                    refused.then_some(true),
+                    "{container:?}: {checked:?}"
+                );
+            }
+        }
+        row.trashed_at = Some(crate::time::Timestamp::now());
+        row.sandbox_pin = Some(pin);
+        let sessions = crate::session::get_app_dir().unwrap().join("sessions.json");
+        std::fs::write(sessions, serde_json::to_vec(&[&row]).unwrap()).unwrap();
+        let running = |payload: String| payload.replace("\"Running\":false", "\"Running\":true");
+        std::fs::write(&answer, running(inspected(&[&root, &volume]))).unwrap();
+        std::fs::write(pinned_docker.with_file_name("container-volume"), "{").unwrap();
+        for (original, refused) in [
+            (inspected(&[&root, &volume]), false), // Stopped: do not ask its broken volume driver.
+            (running(inspected(&[&root])), true),
+            ("down".into(), true),
+        ] {
+            std::fs::write(&pinned_docker, original).unwrap();
+            let checked = crate::migrations::v033_isolate_sandbox_content::TRASHED_CONTAINER_RUNS
+                .with(|flag| {
+                    let was = flag.replace(true);
+                    let checked = ensure_safe_path(&store[0]);
+                    flag.set(was);
+                    checked
+                });
+            assert_eq!(checked.is_err(), refused, "{checked:?}");
+        }
+    }
+
     #[test]
     #[serial_test::serial]
     fn a_mask_hides_a_store_link_only_through_its_own_mount() {
         use crate::session::config::VolumeIgnoresStrategy::{Anonymous, Named};
         let app = crate::session::test_support::isolate_app_dir();
+        let bin = tempfile::tempdir().unwrap();
+        fake_docker(bin.path());
+        let _path = crate::session::test_support::path_prepended(bin.path());
         let project = tempfile::tempdir().unwrap();
         let project = project.path().canonicalize().unwrap();
         std::fs::create_dir_all(project.join("cache/claude")).unwrap();

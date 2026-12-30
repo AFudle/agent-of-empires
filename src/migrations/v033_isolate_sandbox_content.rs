@@ -1362,17 +1362,28 @@ fn private_folders(
     folders
 }
 
+/// What one session's sandbox can mount.
+pub(crate) struct SandboxMounts {
+    /// `None` is the session being started.
+    pub owner: Option<MountOwner>,
+    pub session_id: String,
+    /// The runtime and container it was last launched on.
+    pub pin: Option<Result<crate::session::SandboxPin>>,
+    pub mounts: Vec<crate::containers::VolumeMount>,
+}
+
 /// What the sandbox of every stored session can mount. For `own_id`, the session being started,
 /// `own` replaces the mounts of its stored row, except the folders AoE keeps for it.
 pub(crate) fn sandbox_mounts(
     app: &Path,
     own_id: Option<&str>,
     mut own: Vec<crate::containers::VolumeMount>,
-) -> Result<Vec<(Option<MountOwner>, Vec<crate::containers::VolumeMount>)>> {
+) -> Result<Vec<SandboxMounts>> {
     use crate::session::config::container_config::sandbox_exposure_mounts;
     use crate::session::store_links::planned_mounts;
     let home = dirs::home_dir().context("Could not find home directory")?;
     let mut mounts = Vec::new();
+    let mut own_pin = None;
     for (path, registry) in read_registries(app)? {
         let rows = registry
             .as_array()
@@ -1399,13 +1410,17 @@ pub(crate) fn sandbox_mounts(
                     container_path: String::new(),
                     read_only: false,
                 });
-            let read_only_holds = recorded_pin(row)
-                .is_none_or(|pin| pin.is_ok_and(|pin| pin.runtime.supports_read_only_volumes()));
+            let pin = recorded_pin(row);
+            let read_only_holds = pin.as_ref().is_none_or(|pin| {
+                pin.as_ref()
+                    .is_ok_and(|pin| pin.runtime.supports_read_only_volumes())
+            });
             if own_id == Some(id) {
                 for mount in &mut own {
                     mount.read_only &= read_only_holds;
                 }
                 own.extend(private);
+                own_pin = pin;
                 continue;
             }
             let Some(project) = row.get("project_path").and_then(Value::as_str) else {
@@ -1446,11 +1461,22 @@ pub(crate) fn sandbox_mounts(
                 trashed: is_trashed(row).then(|| row.clone()),
                 read_only_holds,
             };
-            mounts.push((Some(owner), planned));
+            mounts.push(SandboxMounts {
+                owner: Some(owner),
+                session_id: id.to_owned(),
+                pin,
+                mounts: planned,
+            });
         }
     }
     // First, so that a link the session being started can write is reported as its own.
-    mounts.insert(0, (None, own));
+    let own = SandboxMounts {
+        owner: None,
+        session_id: own_id.unwrap_or_default().to_owned(),
+        pin: own_pin,
+        mounts: own,
+    };
+    mounts.insert(0, own);
     Ok(mounts)
 }
 

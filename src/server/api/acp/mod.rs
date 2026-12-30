@@ -472,6 +472,7 @@ mod tests {
             agent_config_link: false,
             session: None,
             trashed_container: None,
+            unverified_container_mask: false,
         });
         let message = linked.to_string();
         let response =

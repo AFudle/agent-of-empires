@@ -230,7 +230,8 @@ leads to, a folder that a sandboxed session mounts writable (its project, its re
 folder does not count through that mount when another mount covers it, or when `volume_ignores` in
 your global or profile settings leaves it out (an `extra_volumes` entry that overlaps the ignore
 wins). Deeper ignores and ignores added only by the repository config do not count, and another
-writable mount of the same folder still does. A session in the trash counts
+writable mount of the same folder still does. A container that already exists keeps the mounts it was
+created with, so it must hide the folder too; if it does not, remove it. A session in the trash counts
 only while its container still runs, or while AoE cannot ask the container runtime about it. Stop
 that container in the runtime it was created with. Make sure that the runtime answers, or both
 runtimes if you changed the setting since. For an ancestor link (such as `$HOME`, `/tmp`, or

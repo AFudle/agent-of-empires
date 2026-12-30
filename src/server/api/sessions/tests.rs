@@ -6434,6 +6434,7 @@ fn public_create_session_error_forwards_typed_causes_as_fixed_templates() {
         agent_config_link: true,
         session: None,
         trashed_container: None,
+        unverified_container_mask: false,
         folder: "/home/u/dotfiles".into(),
     });
     let rows: Vec<(&str, anyhow::Error, (&str, String))> = vec![
@@ -6768,6 +6769,7 @@ async fn a_linked_store_refusal_is_not_replayed() {
         agent_config_link: true,
         session: None,
         trashed_container: None,
+        unverified_container_mask: false,
         folder: "/home/u/dotfiles".into(),
     });
     // Container setup, and with it the check, runs inside the on_create hooks.
