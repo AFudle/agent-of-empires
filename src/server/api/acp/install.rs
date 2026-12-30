@@ -176,7 +176,7 @@ const CONTAINER_INSTALL_SCRIPT: &str = concat!(
 );
 
 /// Builds a plugin's adapter in a directory of its own, which nothing runs yet:
-/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path> <image binary> <sha256 of stdin> <version dir>`,
+/// `sh -c <this> sh <binary> <plugin>/<agent> <bin path> <image binary> <sha256 of stdin> <version dir> <package@version>`,
 /// with `package.json` on the first line of stdin and `package-lock.json` after it. The hash stops a
 /// command run by hand from installing files that changed since the approval it was made under.
 const CONTAINER_STAGE_SCRIPT: &str = concat!(
@@ -187,7 +187,21 @@ const CONTAINER_STAGE_SCRIPT: &str = concat!(
     r#"[ "$(cat package.json package-lock.json | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)" = "$5" ] "#,
     r#"|| { echo "The plugin's files changed since AoE made this command. Copy it again." >&2; false; } "#,
     r#"&& npm ci --ignore-scripts --no-audit --no-fund "#,
-    r#"&& { [ -f "$3" ] || { echo "The package has no file $3." >&2; false; }; } && chmod +x "$3" "#,
+    r#"&& node -e 'const fs = require("node:fs"), path = require("node:path"); "#,
+    r#"const [spec, binary, selected] = process.argv.slice(1), at = spec.lastIndexOf("@"); "#,
+    r#"const name = spec.slice(0, at), version = spec.slice(at + 1); "#,
+    r#"const root = fs.realpathSync.native(path.join("node_modules", name)); "#,
+    r#"const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")); "#,
+    r#"const refuse = () => { throw new Error("The installed package does not match the approved connector."); }; "#,
+    r#"if (manifest.name !== name || manifest.version !== version) refuse(); "#,
+    r#"const bin = manifest.bin, rel = typeof bin === "string" "#,
+    r#"? (name.split("/").pop() === binary ? bin : undefined) "#,
+    r#": bin && typeof bin === "object" && !Array.isArray(bin) ? bin[binary] : undefined; "#,
+    r#"if (typeof rel !== "string") refuse(); "#,
+    r#"const target = fs.realpathSync.native(path.isAbsolute(rel) ? rel : root + path.sep + rel); "#,
+    r#"if (!target.startsWith(root + path.sep) || !fs.statSync(target).isFile() "#,
+    r#"|| target !== fs.realpathSync.native(selected)) refuse();' -- "$7" "$4" "$3" "#,
+    r#"&& chmod +x "$3" "#,
     r#"|| { cd /; rm -rf "$n"; exit 1; }"#,
 );
 
@@ -291,7 +305,14 @@ impl NpmInstall {
         match &self.plugin {
             Some(lock) => {
                 let hash = crate::acp::adapters::sha256_hex(&lock.stdin);
-                let args: [&str; 5] = [&lock.key, &lock.bin, &lock.image_binary, &hash, version];
+                let args: [&str; 6] = [
+                    &lock.key,
+                    &lock.bin,
+                    &lock.image_binary,
+                    &hash,
+                    version,
+                    &self.package,
+                ];
                 [
                     CONTAINER_STAGE_SCRIPT,
                     CONTAINER_PUBLISH_SCRIPT,
@@ -313,8 +334,12 @@ impl NpmInstall {
         // Each run needs a version dir of its own, so the shell names it.
         let steps = self.steps("");
         let exec = |step: &[String], stdin| {
-            let argv = exec_argv(session_id, options, stdin, &step[..step.len() - 1]);
-            format!(r#"{} "$v""#, shell_words::join(argv))
+            let argv = exec_argv(session_id, options, stdin, &step[..step.len() - 2]);
+            format!(
+                r#"{} "$v" {}"#,
+                shell_words::join(argv),
+                shell_words::quote(&self.package),
+            )
         };
         format!(
             r"v=$(date +%s)-$$; {{ tr -d '\n' < {}; echo; cat {}; }} | {} && {}",
@@ -1030,7 +1055,7 @@ package_dir = "adapter"
             format!("cat {}; }} | podman exec -i ", lock_path.display()),
             " acme.zeta/zeta node_modules/@acme/claude-agent-acp/dist/cli.js claude-agent-acp "
                 .to_string(),
-            " \"$v\" && podman exec ".to_string(),
+            " \"$v\" @acme/claude-agent-acp@9.8.7 && podman exec ".to_string(),
         ] {
             assert!(command.contains(&part), "{part}: {command}");
         }
@@ -1401,6 +1426,16 @@ allowlist = ["ZZ_KEY"]
         assert_eq!(info().await["install_refused"], serde_json::json!(null));
     }
 
+    #[cfg(unix)]
+    fn link_node(bin: &std::path::Path) {
+        std::fs::create_dir_all(bin).unwrap();
+        std::os::unix::fs::symlink(
+            which::which("node").expect("stage validation requires Node.js"),
+            bin.join("node"),
+        )
+        .unwrap();
+    }
+
     /// The install lands where PATH finds it first, in the layouts sandbox images use.
     #[cfg(unix)]
     #[test]
@@ -1535,7 +1570,8 @@ allowlist = ["ZZ_KEY"]
             };
             let npm_script = format!(
                 "#!/bin/sh\ncase $1 in prefix) echo '{}';; config) echo npmrc;; \
-                 ci) mkdir -p node_modules/pkg; printf '#!/bin/sh\\necho ran' > node_modules/pkg/cli.js;; \
+                 ci) mkdir -p node_modules/pkg; printf '#!/bin/sh\\necho ran' > node_modules/pkg/cli.js; \
+                 echo '{{\"name\":\"pkg\",\"version\":\"1.0.0\",\"bin\":{{\"zeta\":\"cli.js\"}}}}' > node_modules/pkg/package.json;; \
                  *) echo \"$*\"; mkdir -p \"$7/bin\"; echo '#!/bin/sh' > \"$7/bin/zeta\"; \
                  chmod +x \"$7/bin/zeta\";; esac\n",
                 at(npm_prefix).display()
@@ -1548,6 +1584,7 @@ allowlist = ["ZZ_KEY"]
                     std::fs::set_permissions(at(rel), mode).unwrap();
                 }
             }
+            link_node(&at("test-tools"));
             let mut path = std::env::join_paths(
                 path.iter()
                     // A relative entry stays as a sandbox environment would spell it.
@@ -1555,7 +1592,7 @@ allowlist = ["ZZ_KEY"]
                         true => std::path::PathBuf::from(dir),
                         false => at(dir),
                     })
-                    .chain(["/usr/bin".into(), "/bin".into()]),
+                    .chain([at("test-tools"), "/usr/bin".into(), "/bin".into()]),
             )
             .unwrap();
             let cwd = match layout {
@@ -1648,6 +1685,207 @@ allowlist = ["ZZ_KEY"]
                 "{layout}"
             );
             assert_eq!(file("package-lock.json"), "the lock\n", "{layout}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_and_installed_manifest_disagree_keeps_published_connector() {
+        use serde_json::json;
+        use std::io::{Seek, Write};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let mismatch = json!({"bin":{"zeta":"other.js"}});
+        let escape = json!({"bin":{"zeta":"redirect/../cli.js"}});
+        for (case, name, binary, patch, target, accepted) in [
+            ("bin disagreement", "pkg", "zeta", mismatch, "file", false),
+            (
+                "wrong name",
+                "pkg",
+                "zeta",
+                json!({"name":"other"}),
+                "file",
+                false,
+            ),
+            (
+                "wrong version",
+                "pkg",
+                "zeta",
+                json!({"version":"2.0.0"}),
+                "file",
+                false,
+            ),
+            (
+                "nonmatching string bin",
+                "pkg",
+                "zeta",
+                json!({"bin":"cli.js"}),
+                "file",
+                false,
+            ),
+            (
+                "missing bin",
+                "pkg",
+                "zeta",
+                json!({"bin":null}),
+                "file",
+                false,
+            ),
+            ("missing target", "pkg", "zeta", json!({}), "missing", false),
+            ("escaping target", "pkg", "zeta", json!({}), "escape", false),
+            (
+                "symlink parent escape",
+                "pkg",
+                "zeta",
+                escape,
+                "symlink parent",
+                false,
+            ),
+            (
+                "directory target",
+                "pkg",
+                "zeta",
+                json!({}),
+                "directory",
+                false,
+            ),
+            (
+                "scoped object bin",
+                "@acme/pkg",
+                "zeta",
+                json!({}),
+                "file",
+                true,
+            ),
+            ("leading hyphen", "-pkg", "zeta", json!({}), "file", true),
+            (
+                "unscoped string bin",
+                "pkg",
+                "pkg",
+                json!({"bin":"cli.js"}),
+                "file",
+                true,
+            ),
+            (
+                "scoped string bin",
+                "@acme/pkg",
+                "pkg",
+                json!({"bin":"cli.js"}),
+                "file",
+                true,
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let prefix = tmp.path().join("prefix");
+            let tools = prefix.join("bin");
+            link_node(&tools);
+            let fixture = tmp.path().join("installed");
+            std::fs::create_dir(&fixture).unwrap();
+            std::fs::write(
+                tools.join("npm"),
+                "#!/bin/sh\ncase $1 in prefix) echo \"$TEST_PREFIX\";; ci) mkdir -p \"node_modules/$TEST_PACKAGE\"; cp -R \"$TEST_INSTALLED/.\" \"node_modules/$TEST_PACKAGE/\";; *) exit 1;; esac\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(tools.join("npm"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let path =
+                std::env::join_paths([tools.clone(), "/usr/bin".into(), "/bin".into()]).unwrap();
+            let lock = json!({"lockfileVersion":3,"packages":{
+                "":{"dependencies":{(name):"1.0.0"}},
+                (format!("node_modules/{name}")):{"version":"1.0.0","bin":{(binary):"cli.js"}}
+            }});
+            let plugin = NpmInstall {
+                binary: "own-zeta".into(),
+                package: format!("{name}@1.0.0"),
+                plugin: Some(PluginLock {
+                    key: "acme.zeta/zeta".into(),
+                    bin: format!("node_modules/{name}/cli.js"),
+                    image_binary: binary.into(),
+                    dir: Default::default(),
+                    stdin: format!("{}\n{lock}\n", json!({"dependencies":{(name):"1.0.0"}}))
+                        .into_bytes(),
+                }),
+            };
+            let run = |step: &[String], stdin: &[u8]| {
+                let mut input = tempfile::tempfile().unwrap();
+                input.write_all(stdin).unwrap();
+                input.rewind().unwrap();
+                std::process::Command::new("/bin/sh")
+                    .args(&step[1..])
+                    .env("PATH", &path)
+                    .env("TEST_PREFIX", &prefix)
+                    .env("TEST_PACKAGE", name)
+                    .env("TEST_INSTALLED", &fixture)
+                    .current_dir(tmp.path())
+                    .stdin(input)
+                    .output()
+                    .unwrap()
+            };
+            let mut manifest = json!({"name":name,"version":"1.0.0","bin":{(binary):"cli.js"}});
+            std::fs::write(fixture.join("package.json"), manifest.to_string()).unwrap();
+            std::fs::write(fixture.join("cli.js"), "#!/bin/sh\necho v1\n").unwrap();
+            let stdin = &plugin.plugin.as_ref().unwrap().stdin;
+            let initial = plugin.steps("v1");
+            for (step, input) in [(&initial[0], stdin.as_slice()), (&initial[1], &b""[..])] {
+                let output = run(step, input);
+                assert!(
+                    output.status.success(),
+                    "{case}: initial install: {output:?}"
+                );
+            }
+            let link = tools.join("own-zeta");
+            let previous = std::fs::read_link(&link).unwrap();
+            manifest
+                .as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            manifest
+                .as_object_mut()
+                .unwrap()
+                .retain(|_, value| !value.is_null());
+            std::fs::write(fixture.join("package.json"), manifest.to_string()).unwrap();
+            std::fs::write(fixture.join("cli.js"), "#!/bin/sh\necho v2\n").unwrap();
+            std::fs::write(fixture.join("other.js"), "#!/bin/sh\necho other\n").unwrap();
+            if target == "symlink parent" {
+                let outside = tmp.path().join("outside");
+                std::fs::create_dir_all(outside.join("nested")).unwrap();
+                std::fs::write(outside.join("cli.js"), "#!/bin/sh\necho outside\n").unwrap();
+                symlink(outside.join("nested"), fixture.join("redirect")).unwrap();
+            } else if target != "file" {
+                std::fs::remove_file(fixture.join("cli.js")).unwrap();
+                match target {
+                    "escape" => {
+                        let outside = tmp.path().join("outside");
+                        std::fs::write(&outside, "#!/bin/sh\necho outside\n").unwrap();
+                        symlink(outside, fixture.join("cli.js")).unwrap();
+                    }
+                    "directory" => std::fs::create_dir(fixture.join("cli.js")).unwrap(),
+                    "missing" => {}
+                    _ => unreachable!(),
+                }
+            }
+            let steps = plugin.steps("v2");
+            let output = run(&steps[0], stdin);
+            assert_eq!(output.status.success(), accepted, "{case}: {output:?}");
+            assert_eq!(
+                std::fs::read_link(&link).unwrap(),
+                previous,
+                "{case}: staging switched PATH"
+            );
+            if accepted {
+                let output = run(&steps[1], b"");
+                assert!(output.status.success(), "{case}: {output:?}");
+            } else {
+                assert!(
+                    !prefix
+                        .join("lib/aoe-plugin-adapters/acme.zeta/zeta/v2")
+                        .exists(),
+                    "{case}: refused version survived"
+                );
+            }
+            let output = std::process::Command::new(&link).output().unwrap();
+            assert!(output.status.success(), "{case}: {output:?}");
+            let expected: &[u8] = if accepted { b"v2\n" } else { b"v1\n" };
+            assert_eq!(output.stdout, expected, "{case}");
         }
     }
 
