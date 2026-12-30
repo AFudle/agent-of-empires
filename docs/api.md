@@ -549,17 +549,28 @@ manifest. A completed command returns `200 OK` with `stdout`, `stderr` and
 for limits and context. Read-only allows discovery but not invocation.
 CityHall mode refuses both. No elevation is required.
 
-## Plugin terminal views
+## Plugin pages
 
 `POST /api/plugins/{id}/pages/{page_id}/terminal` opens the [terminal view](plugin-api.md#terminal-view)
 of a plugin's page. The body is `{}` or `{"size": {"cols": 120, "rows": 40}}`; the answer is
-`{"tmux_session": "…", "status": "created"}`, or `"exists"` when it still runs. With
+`{"tmux_session": "…", "status": "created", "input_pane": {…}}`, or `"exists"` when it still runs. With
 `"only_if_running": true` it starts nothing and answers 409 `session_not_running` when the program has
-ended; `/ensure`, `/terminal`, `/container-terminal` and `/tools/ensure` of a session take the same
-field. Errors, as
-`AoE-Error-Code` too: 403 `local_owner_required` for any caller but the Daemon's owner on its Unix
+ended; `/ensure`, `/terminal`, `/container-terminal` and `/tools/ensure` of a session take the same field.
+`"link"` is what the page should show; its plugin gets it once the view is open. The answer has
+`"link_refused": true` when the plugin didn't take it within 2 seconds; the view is open then too. Without
+`input_pane` the program isn't running, and the plugin did not get the link. Errors, as `AoE-Error-Code`
+too: 400 `invalid_link`, 403 `local_owner_required` for any caller but the Daemon's owner on its Unix
 socket, 403 `read_only` and `cityhall_mode`, 404 `plugin_terminal_not_found`, 409 `plugin_inactive` when the
 plugin is off or not approved, and 500 `terminal_failed`.
+
+`GET /api/plugins/{id}/pages/{page_id}/search?q=` asks the page's plugin what it finds for `q`,
+and answers `{ total, results }` as in
+[Search in the command palette](plugin-api.md#search-in-the-command-palette). A `q` of
+fewer than two characters finds nothing, and so does a page that its setting hides, or whose setting can't
+be read. Other failures have the statuses and codes of a [provider call](plugin-api.md#provider-calls-api_version--30),
+such as 404 `provider_call_undeclared` for a page without `search`, 502 `provider_rejected` for an answer
+without a `results` list, and 504 `provider_timeout` after 2 seconds or the call's shorter `timeout_ms`. With `--read-only`, where no plugin runs,
+every search answers 503 `no_host`, and in CityHall mode 403.
 
 ## Plugin lifecycle
 
@@ -812,6 +823,43 @@ response is `201 {"ok": true}` with the mutation receipt headers.
 
 Nothing is written when a request is refused. Without `sessions`, an empty Group
 is created; `aoe group create` does this.
+
+## PATCH /api/groups
+
+Move a Group, with every Group and Session under it, to another path or
+profile. The body is
+
+```json
+{
+  "source": { "profile": "default", "path": "work/api" },
+  "target": { "profile": "default", "path": "work/backend" },
+  "expected_session_ids": ["<session id>"]
+}
+```
+
+`expected_session_ids` is optional: the ids of every Session in the source
+profile whose group path is the source path or under it, trashed, archived and
+hidden ones included, not only the ones on screen. When it is present and the
+Sessions under that path differ, the move is refused. Whether or not it is sent, the
+Daemon reads the Sessions to move once before it takes its locks and again
+under them, and refuses a move whose Sessions changed in between. The response
+is `200 {"ok": true}` with the mutation receipt headers.
+
+| Status | `AoE-Error-Code` | Meaning |
+| --- | --- | --- |
+| `400` | | A path is empty, a project header, or not a valid label. |
+| `403` | `read_only` | The Daemon runs `--read-only`. |
+| `403` | `cityhall_mode` | CityHall mode and the move changes profile. |
+| `403` | | CityHall mode and a Session under the Group is not in Structured view. |
+| `404` | | A profile does not exist, or, in a move within one profile without a non-empty `expected_session_ids`, the source Group does not exist. |
+| `409` | `group_membership_changed` | The Sessions under the source Group are not the ones named (a missing source Group with a non-empty list included), or changed before the move committed. |
+| `409` | | The target Group exists, a moved Session would duplicate one in the target profile, a Session is being created or deleted, or, in a move to another profile without a non-empty `expected_session_ids`, the source Group does not exist. |
+| `500` | | The move failed after it started, with the runtime still healthy. |
+| `503` | | The runtime is not healthy, before the move or after it failed. |
+
+Nothing is written when a request is refused with a `4xx` status. A `500` or
+`503` can come after the move was written in full or in part, so read the
+Groups again before retrying.
 
 ## GET /api/sessions
 
@@ -1231,6 +1279,17 @@ conversation, and otherwise it is the recording session with the lowest ID whose
 store is ready. An ID no session records counts as on the host, so the fork is
 accepted and fails when the agent starts if the host does not have that
 conversation.
+
+A Terminal view fork of a sandboxed Claude session with `"sandbox": true` is
+sandboxed, with the source's image, extra env and hook env. Leave
+`sandbox_image`, `extra_env` and `hook_env` out: any of them returns `400
+fork_unsupported`. So do a `tool` other than the source's, a `path` other than
+the source's folder, `worktree_enabled`, `worktree_branch`, `scratch`, and a
+source whose sandbox store hasn't moved to its own folder yet, whose
+conversation is waiting to be reset or isn't stored on this machine. So does
+`"sandbox": true` on a fork of a host Claude session. The conversation is copied
+during the create, which returns `400 fork_unsupported` and creates no session
+if the copy fails. Without `"sandbox": true` the fork runs on the host.
 
 The `acp_can_fork` field of `GET /api/sessions` says whether a Structured view
 session's ACP adapter forks, independently of terminal
@@ -1668,7 +1727,7 @@ A structured-view prompt (`POST /api/sessions/{id}/acp/prompt`) that would reviv
 
 If the session's `host_hooks.before_start` hook fails while that launch is admitted, the prompt is kept the same way and the answer is `502` with `{"error": "before_start_hook_failed", "message", "queued_id"}`. Nothing is held: the next launch that works delivers the queue. `message` is fixed text and never carries the hook's command or output.
 
-`/start`, `/ensure`, `/restart`, `/recreate-container` and `/acp/spawn` refuse a launch that needs the login the same way (`409` `sandbox_login_required`, or `502` `before_start_hook_failed`), without `queued_id`. A restart or recreate is refused before the running agent is stopped or its container is discarded. With Apple Container, which cannot run the login helper, they answer `409` `{"error": "sandbox_login_unsupported", "message"}` instead, and nothing is held. Any other launch (a prompt that revives the session, the reconciler, a terminal send) reports the same message as a launch error, such as the session's startup error, whose `cause` is `{"kind": "sandbox_login_unsupported"}`. When a symlink on the way to the sandbox's store is in, or leads to, a folder a sandboxed session mounts writable, `/start`, `/ensure`, `/restart`, `/recreate-container`, `/container-terminal`, `/acp/spawn`, `POST /api/sessions` and the view, agent and provider switches answer `409` `{"error": "sandbox_store_linked", "message"}`, as do a project attachment, and a worktree or profile move while the structured view agent runs, before anything is stopped, and a structured view's startup error has the `cause` `{"kind": "sandbox_store_linked", "problem", "fix"}`. `/acp/spawn` gives the same refusal if a Structured fork's source store is blocked, even when the new session's store is safe. A create refused this way isn't kept under its `idempotency_key` once it is rolled back, so a retry with the same key runs again. If the rollback isn't confirmed, a retry gets the same refusal for 24 hours, or until the Daemon restarts. After that, a leftover session still `Creating` answers `409 create_outcome_unknown` and any other leftover session is returned with `200`. With no leftover session the retry creates again, except that one naming an earlier Daemon run in `retry_origin` answers `409 create_outcome_unknown`.
+`/start`, `/ensure`, `/restart`, `/recreate-container` and `/acp/spawn` refuse a launch that needs the login the same way (`409` `sandbox_login_required`, or `502` `before_start_hook_failed`), without `queued_id`. A restart or recreate is refused before the running agent is stopped or its container is discarded. With Apple Container, which cannot run the login helper, they answer `409` `{"error": "sandbox_login_unsupported", "message"}` instead, and nothing is held. Any other launch (a prompt that revives the session, the reconciler, a terminal send) reports the same message as a launch error, such as the session's startup error, whose `cause` is `{"kind": "sandbox_login_unsupported"}`. When a symlink on the way to the sandbox's store is in, or leads to, a folder a sandboxed session mounts writable, `/start`, `/ensure`, `/restart`, `/recreate-container`, `/container-terminal`, `/acp/spawn`, `POST /api/sessions` and the view, agent and provider switches answer `409` `{"error": "sandbox_store_linked", "message"}`, as do a project attachment, and a worktree or profile move while the structured view agent runs, before anything is stopped, and a structured view's startup error has the `cause` `{"kind": "sandbox_store_linked", "problem", "fix"}`. A fork of a sandboxed session is refused the same way when its source's store is blocked, even when its own store is safe: a Structured view fork at `/acp/spawn`, a Terminal view fork when it copies the conversation. A create refused this way isn't kept under its `idempotency_key` once it is rolled back, so a retry with the same key runs again. If the rollback isn't confirmed, a retry gets the same refusal for 24 hours, or until the Daemon restarts. After that, a leftover session still `Creating` answers `409 create_outcome_unknown` and any other leftover session is returned with `200`. With no leftover session the retry creates again, except that one naming an earlier Daemon run in `retry_origin` answers `409 create_outcome_unknown`.
 
 While [`sandbox.required`](guides/sandbox.md#requiring-a-sandbox) is on, creating a session without a sandbox answers `409` `{"error": "sandbox_required", "message"}`, and so do the endpoints above, the view, agent and provider switches when they would launch an existing host session, a project attachment or session edit that would restart one, and a structured-view prompt, `POST /queue` message or scheduled-prompt change other than `cancel` for one whose agent isn't running or can't be reached. The message is not kept. A `config.toml` that cannot be read refuses those messages with `409` `sandbox_config_unreadable` instead, since it may hold the setting. Nothing is stopped or changed, unless the setting is turned on while the request is running. `POST /api/sessions` treats an omitted `sandbox` as `false`, so it needs `"sandbox": true`, except for a Structured view fork of a sandboxed session, which follows its source.
 
@@ -2173,7 +2232,10 @@ returns an epoch-bound target for an existing, running Terminal pane. It
 does not start a Session, run launch hooks or attach a tmux client.
 `409 attach_selection_busy` means no Session has been selected yet. The
 CLI briefly retries only that refusal, on the same Daemon and epoch.
-It does not retry `409 lifecycle_locked`, which can follow selection.
+Once a Session is selected, the Daemon tries again for up to one second
+while a lock it needs is taken, and checks the Session anew each time. If
+the lock stays taken, it answers `409 lifecycle_locked`. The CLI does not
+retry that.
 
 The Daemon checks the profile and runtime epoch at admission. The CLI asks
 tmux to check the server PID and the session and pane IDs on the admitted

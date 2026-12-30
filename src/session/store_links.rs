@@ -294,6 +294,11 @@ pub(crate) fn ensure_safe_links(
     Ok(())
 }
 
+/// [`ensure_safe_links`] for a store that AoE reads or writes outside a launch of its session.
+pub(crate) fn ensure_safe_path(path: &Path) -> Result<()> {
+    ensure_safe_links(&[path.to_path_buf()], None, || Ok(Vec::new()))
+}
+
 /// [`ensure_safe_links`] for every store a launch of `tool` fills.
 pub(crate) fn ensure_safe_agent_stores(
     tool: &str,
