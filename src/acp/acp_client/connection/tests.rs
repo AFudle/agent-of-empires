@@ -2611,8 +2611,8 @@ async fn approval_applies_an_unclaimed_parent_on_a_proxied_stream() {
     )
     .await;
     ready.expect("hello accepted");
-    let start = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-p","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Read","_meta":{"aoe":{"v":4,"key":"k1"}}}}}"#;
-    let ask = r#"{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s-p","toolCall":{"toolCallId":"c1","rawInput":{"command":"ls"},"_meta":{"claudeCode":{"parentToolUseId":"req-parent"}}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}"#;
+    let start = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-p","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Remove schedule","name":"CronDelete","_meta":{"aoe":{"v":4,"key":"k1"}}}}}"#;
+    let ask = r#"{"jsonrpc":"2.0","id":900,"method":"session/request_permission","params":{"sessionId":"s-p","toolCall":{"toolCallId":"c1","rawInput":{"id":"nightly"},"_meta":{"claudeCode":{"parentToolUseId":"req-parent"}}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}]}}"#;
     write_line(&fake.agent_write, start).await;
     write_line(&fake.agent_write, ask).await;
     let mut state = crate::acp::state::AcpState::new(
@@ -2637,6 +2637,9 @@ async fn approval_applies_an_unclaimed_parent_on_a_proxied_stream() {
     .expect("approval requested");
     let tool = state.in_flight_tool.expect("tool in flight");
     assert_eq!(tool.parent_tool_call_id.as_deref(), Some("req-parent"));
+    // The request supplies the input but neither the title nor the tool name.
+    let header = tool.tool_presentation.expect("header");
+    assert_eq!(header.primary.as_deref(), Some("nightly"));
     assert_eq!((starts, updates), (1, 1));
     fake.agent.abort();
     fake.connection.abort();

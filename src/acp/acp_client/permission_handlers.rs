@@ -192,13 +192,14 @@ pub(super) async fn handle_permission_request(
         .title
         .clone()
         .unwrap_or_else(|| "tool call".into());
-    let (cached_raw_input, cached_title) = {
+    let (cached_raw_input, cached_title, cached_name) = {
         let cache = tool_context_cache
             .lock()
             .expect("tool context cache mutex poisoned");
         (
             cache.get(&tool_call_id),
             cache.presented_title(&tool_call_id),
+            cache.presented_name(&tool_call_id),
         )
     };
     // Gemini's confirm-required tools routinely carry no raw_input (#1713), and
@@ -210,12 +211,12 @@ pub(super) async fn handle_permission_request(
     );
     let args_preview = preview_optional_args(enriched_raw_input.as_ref());
     let tool_name = clean_tool_name(request.tool_call.fields.name.as_deref());
-    // A request that omits the title keeps the header the call's own title declared.
+    // Fill in missing header keys from the start. A declared title still wins.
     let declared_title = cached_title.filter(|_| request.tool_call.fields.title.is_none());
     let tool_presentation = agent_profiles::tool_presentation(
         presentations,
         declared_title.as_deref().unwrap_or(&title),
-        tool_name.as_deref(),
+        tool_name.as_deref().or(cached_name.as_deref()),
         enriched_raw_input.as_ref(),
     );
     let tool_call = ToolCall {

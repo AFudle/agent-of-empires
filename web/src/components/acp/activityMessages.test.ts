@@ -204,9 +204,8 @@ describe("tool-call grouping", () => {
       ),
       [TOOL_GROUP_NAME],
     ],
-    // The role applies only to kind "other"; an execute call stays a generic tool.
     [
-      "ignores the todo_list role on a non-other kind",
+      "ignores the todo_list role on an execute call",
       ["a", "b", "c"].map((id) =>
         toolStart(id, {
           name: "run",
@@ -244,6 +243,23 @@ describe("tool-call grouping", () => {
     ],
   ])("%s", (_label, rows, expected) => {
     expect(names(toolParts(rows))).toEqual(expected);
+  });
+
+  it.each([
+    ["{}", true, TOOL_GROUP_NAME],
+    ['{"todos":[]}', true, TODO_GROUP_NAME],
+    ['{"todos":[]}', false, TOOL_GROUP_NAME],
+  ] as const)("groups declared think calls with %s and todos enabled=%s as %s", (args, enabled, expected) => {
+    const calls = ["a", "b", "c"].flatMap((id) => [
+      toolStart(id, {
+        name: "Update TODOs: x",
+        kind: "think",
+        args_preview: args,
+        tool_presentation: { role: "todo_list" },
+      }),
+      row(`done-${id}`, "tool_complete", "", { toolCallId: id }),
+    ]);
+    expect(names(toolParts(calls, false, enabled))).toEqual([expected]);
   });
 
   it.each([
