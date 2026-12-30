@@ -1548,21 +1548,18 @@ async fn fork_capture<S: BroadcastSink>(
     };
     move || {
         let _namespace = namespace;
-        let same_store = match (&host, &admission) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(launch), Some(admission)) => {
-                let rows = admission
-                    .store
-                    .load()
-                    .context("read the fork's parent row")?;
-                let proven = rows
-                    .iter()
-                    .find(|row| row.id == parent)
-                    .and_then(|row| row.proven_host_store(&from));
+        let rows = admission
+            .as_ref()
+            .map(|admission| admission.store.load())
+            .transpose()
+            .context("read the fork's parent row")?
+            .unwrap_or_default();
+        let same_store = rows.iter().find(|row| row.id == parent).is_some_and(|row| {
+            host.as_ref().is_none_or(|launch| {
+                let proven = row.proven_host_store(&from);
                 proven.is_some() && proven == crate::acp::acp_client::host_store(launch)
-            }
-        };
+            })
+        });
         let children = if same_store {
             sink.latest_subagents(&parent, &from)
                 .context("read the fork parent's subagents")?
@@ -3718,6 +3715,9 @@ time.sleep(60)
                 rows[0].fork_pending = Some(FORK_SID.into());
                 rows[0].fork_parent_session_id = Some("parent".into());
                 rows[0].fork_source_store = Some(source_store.to_path_buf());
+                let mut parent = crate::session::Instance::new("parent", "/tmp");
+                parent.id = "parent".into();
+                rows.push(parent);
                 Ok(())
             })
             .unwrap();
@@ -3834,6 +3834,84 @@ time.sleep(60)
 
         let captured = (vec!["c1".to_string()], "first\n".to_string());
         assert_eq!(*seen.lock().unwrap(), [captured.clone(), captured]);
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_sandboxed_fork_excludes_a_parent_moved_during_before_start() {
+        use crate::session::{GroupMovePlan, ProfileMovePlan, StorageTransition};
+        let (_home, temp) = isolate_home();
+        store_pending_fork("fork-child", temp.path());
+        let (sink, store, _rx, _store_tmp) = channel_sink();
+        let child = serde_json::from_value(serde_json::json!({"SubagentUpdated": {
+            "subagent": {"session_id": "private-child", "parent_session_id": FORK_SID},
+            "at": crate::time::Timestamp::now()
+        }}))
+        .unwrap();
+        store.record("parent", 1, &child).unwrap();
+        let source = crate::session::Storage::new_unwatched("").unwrap();
+        source
+            .update(|rows, _| {
+                let parent = rows.iter_mut().find(|row| row.id == "parent").unwrap();
+                crate::session::test_support::observe_host_store(
+                    parent,
+                    FORK_SID,
+                    temp.path().join(".claude"),
+                );
+                Ok(())
+            })
+            .unwrap();
+        let (mut admission, _) =
+            capture_durable_launch(Some(source.profile()), "fork-child", None, false)
+                .await
+                .unwrap();
+        let namespace = Arc::new(tokio::sync::RwLock::new(()));
+        admission.as_mut().unwrap().namespace = Some(namespace.clone());
+        // before_start runs after admission, without the namespace guard.
+        {
+            let _moving = namespace.write().await;
+            let target = crate::session::Storage::new_unwatched("moved").unwrap();
+            target.update(|_, _| Ok(())).unwrap();
+            let source = crate::session::Storage::open_unwatched(source.profile()).unwrap();
+            let target = crate::session::Storage::open_unwatched(target.profile()).unwrap();
+            let before = source
+                .load()
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == "parent")
+                .unwrap();
+            let mut after = before.clone();
+            after.source_profile = "moved".into();
+            StorageTransition::acquire()
+                .unwrap()
+                .move_instances_with_effect_snapshot(
+                    &source,
+                    &target,
+                    &[(before, after)],
+                    ProfileMovePlan {
+                        group_move: &GroupMovePlan::single("", ""),
+                        merge_complete_post: false,
+                        account_swap: false,
+                    },
+                    |_, _| Ok(()),
+                    |_| Ok(()),
+                )
+                .unwrap();
+        }
+        let captured = fork_capture(
+            sink,
+            admission,
+            "fork-child".into(),
+            "parent".into(),
+            FORK_SID.into(),
+            None,
+        )
+        .await;
+        assert!(captured().unwrap().is_empty());
+        assert_eq!(
+            store.latest_subagents("parent", FORK_SID).unwrap()[0].session_id,
+            "private-child"
+        );
     }
 
     #[tokio::test]
