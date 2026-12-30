@@ -475,10 +475,10 @@ pub type ForkLaunch<'a> = (&'a str, Option<&'a str>, &'a str, &'a std::path::Pat
 /// run the same row and command over the same configured store. Across profiles only a
 /// built-in, or a takeover launching its own row the same way in both, may go: a custom
 /// agent launches what its profile declares. A takeover's own name, or any name that is no
-/// built-in's and no own command, needs stores known from config: a `before_session` hook
-/// picks one at launch, and a relative folder is read from a launch directory not known
-/// here. A `sandboxed` source's own store is copied into the fork, so no host folder or hook
-/// counts.
+/// built-in's and no own command, needs stores known from config when it uses Claude's: a
+/// `before_session` hook picks one at launch, and a relative folder is read from a launch
+/// directory not known here. A `sandboxed` source's own store is copied into the fork, so no
+/// host folder or hook counts.
 pub fn structured_fork_profile_compatible(
     parent: ForkLaunch,
     child: ForkLaunch,
@@ -503,7 +503,7 @@ pub fn structured_fork_profile_compatible(
         let launched = registry.launched_row(&name, &config.session);
         let row = launched.map(|row| row.id.clone());
         let command = config.session.agent_acp_cmd.get(&name).cloned();
-        let (folders, unknown) = host_store(&config, launched, tool, &name);
+        let (folders, unknown) = host_store(&registry, &config, tool, &name);
         let needs_store = needs_known_store(&registry, &config.session, tool, agent_name, &name);
         let store = (
             folders.map(|dir| {
@@ -529,41 +529,60 @@ pub fn structured_fork_profile_compatible(
 const STORE_UNKNOWN_FORK: &str = "AoE can't fork this session, because a before_session hook or a relative settings folder may change its Claude folder when the agent starts. Start a new session instead.";
 
 /// The Claude folder and `HOME` that `config` sets for a launch of `tool` under `name`, and
-/// whether they leave the store unknown until the agent starts.
+/// whether they leave the Claude store unknown until the agent starts. An adapter with
+/// another store has no Claude folder to compare or to know.
 fn host_store(
+    registry: &crate::acp::AgentRegistry,
     config: &crate::session::Config,
-    launched: Option<&crate::acp::resolved_agent::ResolvedAcpAgent>,
     tool: &str,
     name: &str,
 ) -> ([Option<std::path::PathBuf>; 2], bool) {
+    const CLAUDE_DIR: &str = "CLAUDE_CONFIG_DIR";
+    // The user's own command under a takeover's name declares no agent: it stands in for
+    // the one it took over.
+    let claude = structured_fork_native_agent(registry, tool, Some(name), &config.session)
+        .map_or_else(|| bundled_name(registry, name), |agent| agent.name)
+        == "claude";
     // The stores compared are those config sets: what the adapter inherits underneath
     // follows the row and `inherit_host_environment`, both compared too.
     let mut env = crate::session::environment::resolve_host_environment_pairs(&config.environment);
     crate::acp::supervisor::apply_declared_config_dir(&mut env, config, tool, name, name);
-    const KEYS: [&str; 2] = ["CLAUDE_CONFIG_DIR", "HOME"];
-    let folders = KEYS.map(|key| {
+    let set = |key: &str| {
         env.iter()
+            .rev()
             .find(|(name, _)| name == key)
-            .map(|(_, value)| std::path::PathBuf::from(value))
-    });
-    // A relative folder is unknown from the adapter's defaults or the Daemon too.
-    let defaults = launched.and_then(|row| row.spec.plugin_env.as_ref());
-    let inherited = KEYS.iter().flat_map(|&key| {
-        let default = defaults.and_then(|env| env.defaults.get(key));
-        [default.cloned(), std::env::var(key).ok()]
-    });
+            .map(|(_, value)| value.clone())
+    };
+    let folders = [claude.then(|| set(CLAUDE_DIR)).flatten(), set("HOME")]
+        .map(|dir| dir.map(std::path::PathBuf::from));
+    if !claude {
+        return (folders, false);
+    }
+    // What the launch reads for `key`: config, else the Daemon's where it is passed on, else
+    // the adapter's default.
+    let spec = registry
+        .launched_row(name, &config.session)
+        .map(|row| &row.spec);
+    let launched = |key: &str| {
+        set(key)
+            .or_else(|| {
+                let passed_on = crate::session::environment::HOST_BASE_ENV_KEYS.contains(&key)
+                    || spec
+                        .and_then(|spec| spec.env_allowlist.as_ref())
+                        .is_some_and(|keys| keys.iter().any(|allowed| allowed == key))
+                    || crate::session::environment::inherited_host_env_for(config)
+                        .iter()
+                        .any(|(name, _)| name == key);
+                passed_on.then(|| std::env::var(key).ok()).flatten()
+            })
+            .or_else(|| spec?.plugin_env.as_ref()?.defaults.get(key).cloned())
+            .filter(|value| !value.is_empty())
+    };
+    // `HOME` names the folder only when no `CLAUDE_CONFIG_DIR` does.
     let unknown = !config.host_hooks.before_session.is_empty()
-        || folders
-            .iter()
-            .cloned()
-            .chain(
-                inherited
-                    .flatten()
-                    .filter(|value| !value.is_empty())
-                    .map(|value| Some(value.into())),
-            )
-            .flatten()
-            .any(|dir: std::path::PathBuf| dir.is_relative());
+        || launched(CLAUDE_DIR)
+            .or_else(|| launched("HOME"))
+            .is_some_and(|dir| std::path::Path::new(&dir).is_relative());
     (folders, unknown)
 }
 
@@ -586,9 +605,8 @@ pub fn structured_fork_source_refusal(
         project_path,
     );
     let name = spawn_name(registry, &config.session, tool, agent_name);
-    let launched = registry.launched_row(&name, &config.session);
     (needs_known_store(registry, &config.session, tool, agent_name, &name)
-        && host_store(&config, launched, tool, &name).1)
+        && host_store(registry, &config, tool, &name).1)
         .then_some(STORE_UNKNOWN_FORK)
 }
 
@@ -1293,6 +1311,63 @@ mod tests {
         .unwrap();
         let path = std::path::Path::new("/nonexistent");
         assert!(structured_fork_capable_in("default", path, "zzacct", None));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_claude_folder_gate_follows_the_launch_and_its_adapter() {
+        let _reload = crate::plugin::ReloadRegistryOnDrop;
+        let _home = crate::session::test_support::isolate_app_dir();
+        let path = std::path::Path::new("/nonexistent");
+        let in_place = |tool: &str, name: &str| {
+            let side = (tool, Some(name), "default", path);
+            structured_fork_profile_compatible(side, side, false)
+        };
+        // Takes `tool` over under the alias `taken`, with `extra` in its ACP table.
+        let take_over = |tool: &str, extra: &str| {
+            crate::session::test_support::install_acp_agent_plugin("aoe.takeover", tool);
+            let manifest = crate::plugin::plugins_dir()
+                .unwrap()
+                .join("aoe.takeover/aoe-plugin.toml");
+            let declared = std::fs::read_to_string(manifest)
+                .unwrap()
+                .replace("api_version = 37", "api_version = 75")
+                .replace(
+                    "display_name",
+                    "aliases = [\"taken\"]\nstructured_fork = true\ndisplay_name",
+                );
+            crate::session::test_support::install_agent_plugin(
+                "aoe.takeover",
+                &format!("{declared}{extra}"),
+            );
+        };
+
+        take_over(
+            "claude",
+            "[agent_integrations.acp.env.defaults]\nCLAUDE_CONFIG_DIR = \"accounts\"\n",
+        );
+        assert!(!in_place("claude", "taken"));
+        // The profile's folder is what the launch reads, so the default is shadowed.
+        crate::session::config::update_config(|config| {
+            config.environment = vec!["CLAUDE_CONFIG_DIR=/accounts/a".into()];
+        })
+        .unwrap();
+        assert!(in_place("claude", "taken"));
+
+        // Another agent's adapter reads no Claude folder, so a hook hides none from it.
+        take_over("gemini", "");
+        crate::session::config::update_config(|config| {
+            config.environment = vec!["CLAUDE_CONFIG_DIR=accounts".into()];
+            config.host_hooks.before_session = vec!["true".into()];
+        })
+        .unwrap();
+        assert!(structured_fork_capable_in(
+            "default",
+            path,
+            "gemini",
+            Some("taken")
+        ));
+        assert!(in_place("gemini", "taken"));
     }
 
     #[test]

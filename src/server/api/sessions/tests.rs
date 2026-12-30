@@ -4987,8 +4987,15 @@ fn a_structured_fork_runs_the_parents_agent() {
         ("unrecorded", "claude", Some("x"), ok(Some("x"))),
     ] {
         assert_eq!(
-            create::structured_fork_agent_name(&rows, parent, ("work", path), tool, agent_name)
-                .map_err(|_| ()),
+            create::structured_fork_agent_name(
+                &rows,
+                parent,
+                ("work", path.as_ref()),
+                None,
+                tool,
+                agent_name
+            )
+            .map_err(|_| ()),
             want,
             "{parent} / {tool} / {agent_name:?}"
         );
@@ -4996,14 +5003,22 @@ fn a_structured_fork_runs_the_parents_agent() {
     // Two profiles can share a custom alias with different commands and stores,
     // so only a built-in parent forks into another profile.
     for (parent, tool) in [("tool-only", "claude-acct"), ("named", "claude")] {
-        let refused = create::structured_fork_agent_name(&rows, parent, ("home", path), tool, None);
+        let home = ("home", path.as_ref());
+        let refused = create::structured_fork_agent_name(&rows, parent, home, None, tool, None);
         assert!(
             refused.is_err_and(|message| message.contains("profile")),
             "{parent}"
         );
     }
     assert_eq!(
-        create::structured_fork_agent_name(&rows, "builtin", ("home", path), "claude", None),
+        create::structured_fork_agent_name(
+            &rows,
+            "builtin",
+            ("home", path.as_ref()),
+            None,
+            "claude",
+            None
+        ),
         Ok(None)
     );
 }
@@ -5511,6 +5526,95 @@ async fn a_structured_fork_follows_the_sources_sandbox() {
         .unwrap();
     assert_eq!(made.view, crate::session::View::Structured);
     assert_eq!(made.fork_pending, None);
+}
+
+/// The checks of a `fork_from` create read the checkout of the row whose store is copied: not
+/// of a trimmed id's row, nor of a lower row that is not ready.
+#[cfg(unix)]
+#[tokio::test]
+#[serial_test::serial]
+async fn a_structured_fork_is_checked_where_the_copied_row_launches() {
+    const PADDED: &str = "conversation:7 ";
+    let _reload = crate::plugin::ReloadRegistryOnDrop;
+    let home = crate::session::test_support::isolate_app_dir();
+    // A takeover's alias follows the checkout's `agent_detect_as`; the built-in name does not.
+    crate::session::test_support::install_acp_agent_plugin("aoe.takeover", "claude");
+    let manifest = crate::plugin::plugins_dir()
+        .unwrap()
+        .join("aoe.takeover/aoe-plugin.toml");
+    let aliased = std::fs::read_to_string(manifest)
+        .unwrap()
+        .replace("display_name", "aliases = [\"claude-alias\"]\ndisplay_name");
+    crate::session::test_support::install_agent_plugin("aoe.takeover", &aliased);
+    crate::session::config::update_app_state(|s| s.has_acknowledged_agent_hooks = true).unwrap();
+    let _adapter = crate::session::test_support::stub_claude_adapter_on_agent_path();
+    let _runtime = crate::session::test_support::install_login_shell_path_command(
+        home.path(),
+        "docker",
+        CREATING_DOCKER,
+    );
+    let root = tempfile::tempdir().unwrap();
+    let workspace_row = |id: &str, acp: &str, name: &str| {
+        let dir = root.path().join(name);
+        let checkout = dir.join("repo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mut row = fork_source(id, acp, true);
+        row.agent_name = Some("claude-alias".into());
+        row.project_path = dir.to_string_lossy().into_owned();
+        row.workspace_info = Some(crate::session::WorkspaceInfo {
+            branch: "main".into(),
+            workspace_dir: row.project_path.clone(),
+            repos: vec![serde_json::from_value(serde_json::json!({
+                "name": "repo", "source_path": checkout, "branch": "main",
+                "worktree_path": checkout, "main_repo_path": checkout, "managed_by_aoe": false,
+            }))
+            .unwrap()],
+            created_at: crate::time::Timestamp::now(),
+            cleanup_on_delete: false,
+        });
+        row
+    };
+    // Rows a trimmed or unfiltered lookup would pick first.
+    let trimmed = workspace_row("a-trimmed", PADDED.trim(), "trimmed");
+    let mut stale = workspace_row("b-stale", PADDED, "stale");
+    stale.sandbox_store_generation = 0;
+    let ready = workspace_row("c-ready", PADDED, "ready");
+    let dir = ready.project_path.clone();
+    // A workspace directory's own config is never read, so it must not refuse the fork.
+    let ignored = std::path::Path::new(&dir).join(".agent-of-empires");
+    std::fs::create_dir(&ignored).unwrap();
+    std::fs::write(
+        ignored.join("config.toml"),
+        "[session.agent_detect_as]\nclaude-alias = \"codex\"\n",
+    )
+    .unwrap();
+    let rows = vec![trimmed, stale, ready];
+    crate::server::test_support::seed_instances_on_disk_for_test("test", rows.clone());
+    let (launcher, _) = crate::server::test_support::counting_failing_launcher();
+    let state = crate::server::test_support::build_test_app_state_with_launcher(rows, launcher);
+    crate::server::test_support::refresh_canonical_metadata_for_test(&state).await;
+
+    let request = serde_json::json!({
+        "path": dir, "tool": "claude", "view": "structured", "fork_from": PADDED,
+    });
+    let (status, _, body) = post_create_raw(&state, request).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let storage = Storage::new("test", state.file_watch.clone()).unwrap();
+    let rows = storage.load().unwrap();
+    let made = rows
+        .iter()
+        .find(|row| body["id"] == row.id.as_str())
+        .unwrap();
+    assert_eq!(made.fork_pending.as_deref(), Some(PADDED));
+    let inherited = made.workspace_info.as_ref().unwrap();
+    assert_eq!(inherited.workspace_dir, dir);
+    let store = crate::session::config::container_config::sandbox_store_dir(
+        "claude",
+        &dirs::home_dir().unwrap(),
+        None,
+        "c-ready",
+    );
+    assert_eq!(made.fork_source_store, store.unwrap());
 }
 
 /// [`fork_source`] as a Terminal view row whose conversation is recorded in its own sandbox's store.

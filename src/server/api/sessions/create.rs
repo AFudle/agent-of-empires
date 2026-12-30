@@ -202,8 +202,8 @@ struct SandboxedForkSource {
 
 struct StructuredForkSource {
     store: std::path::PathBuf,
-    mcp_toggles: crate::session::mcp::mcp_toggle::McpToggles,
-    workspace: Option<crate::session::WorkspaceInfo>,
+    /// The row `store` was read from.
+    row: Box<Instance>,
 }
 
 fn non_blank(id: &Option<String>) -> Option<String> {
@@ -359,28 +359,26 @@ async fn sandboxed_fork_source(
     let tool = body.tool.clone();
     let picked = tokio::task::spawn_blocking(move || {
         let mut refusal = None;
-        let source =
-            rows.iter().find_map(
-                |row| match crate::session::conversation_carry::fork_source_store(row) {
-                    // The fork's sandbox has the store of its own tool.
-                    Ok(_) if row.tool != tool => {
-                        refusal = Some(FORK_AGENT_MISMATCH);
-                        None
-                    }
-                    Ok(store) => Some(SandboxedForkSource {
-                        sandbox: row.into(),
-                        structured: Some(StructuredForkSource {
-                            store,
-                            mcp_toggles: row.mcp_toggles.clone(),
-                            workspace: row.workspace_info.clone(),
-                        }),
+        let source = rows.into_iter().find_map(|row| {
+            match crate::session::conversation_carry::fork_source_store(&row) {
+                // The fork's sandbox has the store of its own tool.
+                Ok(_) if row.tool != tool => {
+                    refusal = Some(FORK_AGENT_MISMATCH);
+                    None
+                }
+                Ok(store) => Some(SandboxedForkSource {
+                    sandbox: (&row).into(),
+                    structured: Some(StructuredForkSource {
+                        store,
+                        row: Box::new(row),
                     }),
-                    Err(reason) => {
-                        refusal.get_or_insert(reason);
-                        None
-                    }
-                },
-            );
+                }),
+                Err(reason) => {
+                    refusal.get_or_insert(reason);
+                    None
+                }
+            }
+        });
         match (source, refusal) {
             (None, Some(reason)) => Err(reason),
             (source, _) => Ok(source),
@@ -533,7 +531,7 @@ pub(super) async fn resolve_canonical_fork_seed(
         .unwrap_or_else(|| state.served_profile().clone());
     let config_path = launch_config_path(&state.instances.read().await, body);
     let structured_fork_capable = body.view == Some(crate::session::View::Structured)
-        && request_structured_fork_capable(&profile, body, config_path).await;
+        && request_structured_fork_capable(&profile, body, &config_path).await;
     let instances = state.instances.read().await;
     let source = instances
         .iter()
@@ -577,7 +575,7 @@ pub(super) async fn resolve_canonical_fork_seed(
                 &body.tool,
                 body.agent_name.as_deref(),
                 &profile,
-                fork_config_path(source, &body.path),
+                &config_path,
             ),
             source.is_sandboxed(),
         ) {
@@ -642,32 +640,49 @@ pub(super) fn fork_config_path<'a>(
     }
 }
 
-/// Where the checks of a create read repository config: where the child of a fork will
+/// The row a Structured view fork on the host is taken from: the named session, else
+/// [`fork_parent`]'s pick for the exact `fork_from`. A sandboxed one is taken from the row
+/// whose store it copies.
+fn structured_fork_row<'a>(
+    rows: &'a [crate::session::Instance],
+    body: &CreateSessionBody,
+) -> Option<&'a crate::session::Instance> {
+    match non_blank(&body.fork_session_id) {
+        Some(source) => rows.iter().find(|row| row.id == source),
+        None => fork_parent(fork_from_id(body)?, true, rows),
+    }
+}
+
+/// Where the checks of a create read repository config: where the child of `parent` will
 /// launch, else the requested path.
+fn child_config_path(parent: Option<&crate::session::Instance>, path: &str) -> std::path::PathBuf {
+    parent
+        .map_or(std::path::Path::new(path), |parent| {
+            fork_config_path(parent, path)
+        })
+        .to_path_buf()
+}
+
+/// [`child_config_path`] for a create that copies no sandbox store.
 pub(super) fn launch_config_path(
     rows: &[crate::session::Instance],
     body: &CreateSessionBody,
 ) -> std::path::PathBuf {
-    let id = |id: &Option<String>| id.as_deref().map(str::trim).map(str::to_owned);
-    let parent = id(&body.fork_session_id)
-        .and_then(|source| rows.iter().find(|row| row.id == source))
-        .or_else(|| fork_parent(&id(&body.fork_from)?, true, rows));
-    parent
-        .map_or(std::path::Path::new(&body.path), |parent| {
-            fork_config_path(parent, &body.path)
-        })
-        .to_path_buf()
+    child_config_path(structured_fork_row(rows, body), &body.path)
 }
 
 /// The `agent_name` a structured fork of `parent_id` runs, held to the agent of
 /// the rows that recorded that conversation as `fork_session_id` holds it. A
 /// request naming no agent under the parent's tool inherits the parent's
-/// `agent_name`; a parent no row records leaves the request as it is. The error
-/// is the refusal's message.
+/// `agent_name`; a parent no row records leaves the request as it is. The child
+/// launches under `profile` reading `checkout`. `selected` is the row the fork is taken
+/// from, and whether its store is copied; otherwise the conversation may be in any
+/// recording row's. The error is the refusal's message.
 pub(super) fn structured_fork_agent_name(
     rows: &[crate::session::Instance],
     parent_id: &str,
-    (profile, path): (&str, &str),
+    (profile, checkout): (&str, &std::path::Path),
+    selected: Option<(&crate::session::Instance, bool)>,
     tool: &str,
     agent_name: Option<&str>,
 ) -> Result<Option<String>, &'static str> {
@@ -688,18 +703,21 @@ pub(super) fn structured_fork_agent_name(
     }
     // The rows agree on the agent, so any row under the requested tool names it.
     let agent_name = match agent_name {
-        None => parents
-            .iter()
-            .find(|row| row.tool == tool)
+        None => selected
+            .map(|(row, _)| row)
+            .filter(|row| row.tool == tool)
+            .or_else(|| parents.iter().copied().find(|row| row.tool == tool))
             .and_then(|row| row.agent_name.clone()),
         named => named.map(str::to_string),
     };
     if acp_agent_key(tool, agent_name.as_deref()) != parent_key {
         return Err(FORK_AGENT_MISMATCH);
     }
+    let copied = selected.and_then(|(row, copies)| copies.then_some(row));
+    let judged = copied.map_or_else(|| parents.clone(), |row| vec![row]);
     // With a host row among them the fork runs on the host.
-    let sandboxed = parents.iter().all(|row| row.is_sandboxed());
-    if !parents.iter().all(|row| {
+    let sandboxed = judged.iter().all(|row| row.is_sandboxed());
+    if !judged.iter().all(|row| {
         crate::session::fork::structured_fork_profile_compatible(
             (
                 &row.tool,
@@ -707,16 +725,11 @@ pub(super) fn structured_fork_agent_name(
                 &row.source_profile,
                 row.repo_config_path(),
             ),
-            (
-                tool,
-                agent_name.as_deref(),
-                profile,
-                fork_config_path(row, path),
-            ),
+            (tool, agent_name.as_deref(), profile, checkout),
             sandboxed,
         )
     }) {
-        return Err(fork_mismatch(parent));
+        return Err(fork_mismatch(copied.unwrap_or(parent)));
     }
     Ok(agent_name)
 }
@@ -898,9 +911,10 @@ pub(crate) fn agent_is_acp_capable(
 async fn request_structured_fork_capable(
     profile: &str,
     body: &CreateSessionBody,
-    project_path: std::path::PathBuf,
+    project_path: &std::path::Path,
 ) -> bool {
     let profile = profile.to_string();
+    let project_path = project_path.to_path_buf();
     let tool = body.tool.clone();
     let agent_name = body.agent_name.clone();
     tokio::task::spawn_blocking(move || {
@@ -2420,6 +2434,19 @@ pub(crate) async fn create_session_with(
         }
     }
 
+    // The one row a Structured view fork is taken from: every check, the copy and the
+    // inherited workspace read it.
+    let (source_store, fork_row) = match sandboxed_source {
+        Some(source) => (Some(source.store), Some(source.row)),
+        None if body.view == Some(crate::session::View::Structured) => {
+            let instances = state.instances.read().await;
+            let row = structured_fork_row(&instances, &body).cloned();
+            (None, row.map(Box::new))
+        }
+        None => (None, None),
+    };
+    let config_path = child_config_path(fork_row.as_deref(), &body.path);
+
     // A structured fork runs the agent that recorded the conversation, so the
     // policy and capability checks below judge that agent.
     if body.view == Some(crate::session::View::Structured) {
@@ -2428,7 +2455,8 @@ pub(crate) async fn create_session_with(
             match structured_fork_agent_name(
                 &instances,
                 parent_id,
-                (validation_profile, &body.path),
+                (validation_profile, &config_path),
+                fork_row.as_deref().map(|row| (row, source_store.is_some())),
                 &body.tool,
                 body.agent_name.as_deref(),
             ) {
@@ -2439,8 +2467,6 @@ pub(crate) async fn create_session_with(
             }
         }
     }
-
-    let config_path = launch_config_path(&state.instances.read().await, &body);
 
     // An import is always structured, and its listing below would launch the adapter.
     let importing = body
@@ -2624,9 +2650,8 @@ pub(crate) async fn create_session_with(
             // A structured fork needs a live ACP connection. Reject it here, or
             // the post-build capability check silently downgrades it to a
             // non-forked terminal session, dropping the fork.
-            let config_path = launch_config_path(&state.instances.read().await, &body);
             if structured
-                && !request_structured_fork_capable(validation_profile, &body, config_path).await
+                && !request_structured_fork_capable(validation_profile, &body, &config_path).await
             {
                 return api_error(
                     StatusCode::BAD_REQUEST,
@@ -2644,16 +2669,11 @@ pub(crate) async fn create_session_with(
             };
             match resolve_create_fork_seed(parent_id, structured, &parents) {
                 Ok(seed) => {
-                    let inherited = |row: &crate::session::Instance| {
-                        (row.mcp_toggles.clone(), row.workspace_info.clone())
-                    };
-                    (fork_toggles, fork_workspace) = if structured {
-                        let rows = state.instances.read().await;
-                        fork_parent(parent_id, true, &rows).map(inherited)
-                    } else {
-                        fork_parent(parent_id, false, &parents).map(inherited)
+                    if !structured {
+                        (fork_toggles, fork_workspace) = fork_parent(parent_id, false, &parents)
+                            .map(|row| (row.mcp_toggles.clone(), row.workspace_info.clone()))
+                            .unwrap_or_default();
                     }
-                    .unwrap_or_default();
                     Some(seed)
                 }
                 // The remedy carries the id of the row the refusal is about, so
@@ -2706,7 +2726,7 @@ pub(crate) async fn create_session_with(
             .unwrap_or_default();
     }
 
-    if sandboxed_source.is_some() {
+    if source_store.is_some() {
         let profile = validation_profile.to_string();
         let (tool, agent_name) = (body.tool.clone(), body.agent_name.clone());
         let refusal = tokio::task::spawn_blocking(move || {
@@ -2734,16 +2754,22 @@ pub(crate) async fn create_session_with(
         }
     }
 
-    if let Some(crate::session::ForkSeed::Structured { source_store, .. }) = &mut fork_seed {
-        if let Some(source) = sandboxed_source {
-            *source_store = Some(source.store);
-            (fork_toggles, fork_workspace) = (source.mcp_toggles, source.workspace);
+    if let Some(crate::session::ForkSeed::Structured {
+        source_store: seed_store,
+        ..
+    }) = &mut fork_seed
+    {
+        if source_store.is_some() {
+            *seed_store = source_store;
         } else if sandbox {
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "fork_unsupported",
                 crate::session::fork::SANDBOXED_CHILD_STRUCTURED_FORK,
             );
+        }
+        if let Some(row) = fork_row {
+            (fork_toggles, fork_workspace) = (row.mcp_toggles, row.workspace_info);
         }
     }
 

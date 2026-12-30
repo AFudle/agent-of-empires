@@ -1286,7 +1286,7 @@ agent a plugin takes over, not configure the settings folder the same way
 under one of its own names, not the built-in agent's name, or redirected to one
 with its own `agent_acp_cmd`, gets the same refusal,
 even in the source's profile and project, when a `before_session` hook or a
-relative settings folder leaves the folder unknown. A fork of a sandboxed session
+relative settings folder leaves a Claude folder unknown. A fork of a sandboxed session
 copies the source's own conversation, so its settings folder and hooks don't
 count.
 
