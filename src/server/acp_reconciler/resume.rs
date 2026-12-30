@@ -177,7 +177,7 @@ fn stored_fork_row(profile: &str, id: &str) -> anyhow::Result<Option<crate::sess
 /// The pending fork's `(from, roster)` as stored in `profile`, or `Err` to retry. A kept clear
 /// still off disk would leave a dropped roster there, so it lands first; under the profile
 /// namespace, a rename can neither rebind it mid-flush nor move the row out of `profile`.
-async fn pending_fork_roster(
+pub(crate) async fn pending_fork_roster(
     state: &Arc<AppState>,
     id: &str,
     profile: &str,

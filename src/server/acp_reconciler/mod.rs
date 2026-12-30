@@ -5,7 +5,7 @@ mod mcp_reload;
 mod rate_limit;
 mod resume;
 #[cfg(test)]
-pub(crate) use resume::seed_in_flight_status;
+pub(crate) use resume::{pending_fork_roster, seed_in_flight_status};
 #[cfg(test)]
 mod test_fixtures;
 

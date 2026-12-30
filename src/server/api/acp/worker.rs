@@ -1408,6 +1408,9 @@ async fn persist_agent_switch(
                 .ok_or(crate::session::SessionGone)?;
             instance.agent_name = Some(target.clone());
             instance.acp_session_id = None;
+            instance.fork_pending = None;
+            instance.fork_parent_session_id = None;
+            instance.fork_children = None;
             // What the previous agent logged is not owed to this one.
             instance.acp_change_seq = instance.acp_change_seq.max(Some(before_seq));
             instance.import_pending = None;
@@ -3606,6 +3609,12 @@ mod tests {
             inst.acp_mode_id = Some("plan".to_string());
             inst.yolo_mode = yolo;
             inst.acp_session_id = Some("acp-old".to_string());
+            inst.fork_pending = Some("old-fork".into());
+            inst.fork_parent_session_id = Some("old-parent".into());
+            inst.fork_children = Some(vec![serde_json::from_value(serde_json::json!({
+                "session_id": "old-child", "parent_session_id": "old-fork"
+            }))
+            .unwrap()]);
             let id = inst.id.clone();
             crate::server::test_support::seed_instances_on_disk_for_test(
                 profile,
@@ -3622,9 +3631,10 @@ mod tests {
             let (native, exclusion) = launch_store_for(&state, &launch_row, exclusion)
                 .await
                 .unwrap();
-            let _exclusion = persist_agent_switch(native, &id, "codex", requested, 7, exclusion)
+            let exclusion = persist_agent_switch(native, &id, "codex", requested, 7, exclusion)
                 .await
                 .unwrap();
+            drop(exclusion);
 
             let on_disk = crate::server::test_support::load_instances_from_disk_for_test(profile);
             let stored = on_disk.iter().find(|i| i.id == id).expect("seeded row");
@@ -3646,6 +3656,43 @@ mod tests {
             let live = memory.iter().find(|i| i.id == id).expect("instance");
             assert_eq!(live.agent_model.as_deref(), expected);
             assert_eq!(live.agent_name.as_deref(), Some("codex"));
+            drop(memory);
+
+            // session/new reached the runner, but no assignment reached the daemon log.
+            let record = crate::process::worker_registry::WorkerRecord::new(
+                id.clone(),
+                std::process::id(),
+                crate::session::get_app_dir().unwrap().join("switch.sock"),
+                "codex".into(),
+                "codex".into(),
+                "/tmp/aoe-switch-model".into(),
+                None,
+                Vec::new(),
+                Vec::new(),
+                Some("new-session".into()),
+                Some(profile.into()),
+            );
+            crate::process::worker_registry::save(&record).unwrap();
+            let restarted = crate::server::test_support::build_test_app_state(on_disk);
+            let roster = crate::server::acp_reconciler::pending_fork_roster(
+                &restarted,
+                &id,
+                profile,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                roster.is_none(),
+                "a fresh agent must not adopt the previous fork's children"
+            );
+            let row = crate::server::test_support::load_instances_from_disk_for_test(profile)
+                .into_iter()
+                .find(|row| row.id == id)
+                .unwrap();
+            assert!(row.fork_parent_session_id.is_none());
+            assert!(row.fork_children.is_none());
+            assert!(row.acp_session_id.is_none(), "no assignment was applied");
         }
     }
 
