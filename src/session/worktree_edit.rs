@@ -267,7 +267,7 @@ pub fn discard_sandbox_container_after_move(instance: &super::Instance) {
 
 /// Stop, but retain, every container of the session: the agent may still run in an older one.
 /// Each is tried. A failure is reported when that container runs, is the one in use, or is where
-/// the agent last ran. Run outside UI threads and publication locks.
+/// the agent last ran, also when the program that reaches it is gone. Run outside UI threads and publication locks.
 pub fn stop_sandbox_container(instance: &super::Instance) -> anyhow::Result<()> {
     use crate::containers::error::DockerError;
 
@@ -276,14 +276,26 @@ pub fn stop_sandbox_container(instance: &super::Instance) -> anyhow::Result<()> 
     }
     let session_id = &instance.id;
     let in_use = instance.sandbox_container();
-    let agent = instance.agent_container_runtime();
+    let agent = instance.agent_container();
+    // An Apple container is only the agent's on the route and id it was launched with.
+    let is_agents = |container: &DockerContainer| {
+        agent.is_some_and(|agent| {
+            let runtime = container.runtime();
+            runtime.kind == agent.runtime.runtime().kind
+                && (!runtime.file_mount_drops_directory()
+                    || (container.name == agent.id
+                        && runtime.recorded_route() == Some(&agent.runtime)))
+        })
+    };
     let mut containers = instance.sandbox_containers();
-    if let Some(runtime) = &agent {
-        if !containers
-            .iter()
-            .any(|container| container.runtime().kind == runtime.kind)
-        {
-            containers.push(DockerContainer::new(session_id, "", runtime.clone()));
+    if let Some(agent) = agent {
+        if !containers.iter().any(is_agents) {
+            let runtime = agent.runtime.runtime();
+            containers.push(if runtime.file_mount_drops_directory() {
+                DockerContainer::recorded(&agent.runtime, &agent.id)
+            } else {
+                DockerContainer::new(session_id, "", runtime)
+            });
         }
     }
     let mut failure = None;
@@ -304,12 +316,10 @@ pub fn stop_sandbox_container(instance: &super::Instance) -> anyhow::Result<()> 
         };
         tracing::warn!(target: "containers.runtime", session = %session_id, ?kind, %error,
             "could not stop a sandbox container");
-        let agent_ran_here = agent.as_ref().is_some_and(|runtime| runtime.kind == kind)
-            && !matches!(error, DockerError::NotInstalled);
         let current = kind == in_use.runtime().kind
             && container.name == in_use.name
             && container.runtime().recorded_route() == in_use.runtime().recorded_route();
-        if running || current || agent_ran_here {
+        if running || current || is_agents(container) {
             failure.get_or_insert(error);
         }
     }

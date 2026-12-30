@@ -555,14 +555,13 @@ impl Instance {
         containers.swap_remove(reachable.unwrap_or(0))
     }
 
-    /// The runtime the agent's last launch ran in. A native launch leaves it only in its
+    /// The container the agent's last launch ran in. A native launch leaves it only in its
     /// execution, which [`Self::sandbox_containers`] does not read.
-    pub(crate) fn agent_container_runtime(&self) -> Option<containers::ContainerRuntime> {
-        let container = match (&self.active_execution, &self.sandbox_launch) {
+    pub(crate) fn agent_container(&self) -> Option<&containers::ContainerExecutionSnapshot> {
+        match (&self.active_execution, &self.sandbox_launch) {
             (Some(active), _) => active.container.as_ref(),
             (None, launch) => launch.as_ref().map(|launch| &launch.container),
-        };
-        container.map(|container| container.runtime.runtime())
+        }
     }
 
     /// Refuses when removing the session's containers would delete the only copy of its
@@ -602,19 +601,44 @@ impl Instance {
     pub fn discard_sandbox_containers_for(
         &self,
         containers: &[DockerContainer],
-        runtime: containers::RuntimeKind,
+        runtime: &containers::ContainerRuntime,
     ) -> containers::Teardown {
         use containers::{error::DockerError, Teardown};
+        let launched = self.launch_uses(runtime);
+        // Another Apple route may fail only when the launch's own container is removed here too.
+        let removes_launched = containers.iter().any(&launched);
         containers::remove_each(containers, |container| match container.discard() {
             Teardown::Failed(error)
-                if container.runtime().kind != runtime
+                if container.runtime().kind != runtime.kind
                     || (container.runtime().is_recorded()
-                        && matches!(error, DockerError::NotInstalled)) =>
+                        && matches!(error, DockerError::NotInstalled))
+                    || (removes_launched && !launched(container)) =>
             {
                 self.left_behind(container, &error)
             }
             outcome => outcome,
         })
+    }
+
+    /// Whether a launch on `runtime` uses a container: the Session's name, on the route it takes.
+    pub(super) fn launch_uses(
+        &self,
+        runtime: &containers::ContainerRuntime,
+    ) -> impl Fn(&DockerContainer) -> bool {
+        let name = DockerContainer::generate_name(&self.id);
+        let kind = runtime.kind;
+        let route = runtime
+            .file_mount_drops_directory()
+            .then(|| containers::RuntimeExecutionSnapshot::capture(runtime).ok())
+            .flatten();
+        move |container| {
+            container.runtime().kind == kind
+                && container.name == name
+                && container
+                    .runtime()
+                    .recorded_route()
+                    .is_none_or(|saved| Some(saved) == route.as_ref())
+        }
     }
 
     fn left_behind(

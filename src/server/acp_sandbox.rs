@@ -269,10 +269,8 @@ fn ensure_container_blocking(
         }
     }
     reconcile_provider_container_with(instance, &**store, |instance| {
-        instance.discard_sandbox_containers_for(
-            &replaced,
-            crate::containers::get_container_runtime().kind,
-        )
+        instance
+            .discard_sandbox_containers_for(&replaced, &crate::containers::get_container_runtime())
     })?;
     let (container, created) = instance
         .ensure_container_with_hook_in(

@@ -917,19 +917,11 @@ impl Instance {
                 // A recorded Apple route does not stand for the same name on the launch route.
                 let selected = DockerContainer::from_session_id(&self.id);
                 let runtime = selected.runtime();
-                if runtime.file_mount_drops_directory() && runtime.is_installed() {
-                    let route = crate::containers::RuntimeExecutionSnapshot::capture(runtime).ok();
-                    let listed = containers.iter().any(|container| {
-                        container.name == selected.name
-                            && container.runtime().kind == runtime.kind
-                            && container
-                                .runtime()
-                                .recorded_route()
-                                .is_none_or(|saved| Some(saved) == route.as_ref())
-                    });
-                    if !listed {
-                        containers.push(selected);
-                    }
+                if runtime.file_mount_drops_directory()
+                    && runtime.is_installed()
+                    && !containers.iter().any(self.launch_uses(runtime))
+                {
+                    containers.push(selected);
                 }
                 return Ok(containers);
             }
@@ -1728,7 +1720,7 @@ impl Instance {
         let Some(sandbox) = self.sandbox_info.as_ref().filter(|sandbox| sandbox.enabled) else {
             return Ok(());
         };
-        match self.discard_sandbox_containers_for(containers, sandbox.runtime().kind) {
+        match self.discard_sandbox_containers_for(containers, &sandbox.runtime()) {
             crate::containers::Teardown::Removed => {
                 tracing::info!(
                     target: "containers.runtime",
