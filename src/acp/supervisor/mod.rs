@@ -41,9 +41,10 @@ pub use agents::{
     apply_agent_command_override, command_override_for_spawn, Classified, SessionAgent,
 };
 pub use drain::container_remains;
-pub(crate) use launch::apply_declared_config_dir;
 pub use launch::enabled_container;
-pub use launch::{declared_config_key, host_spawn_environment, with_durable_launch};
+pub use launch::{
+    apply_declared_config_dir, declared_config_key, host_spawn_environment, with_durable_launch,
+};
 pub use sink::{BroadcastSink, ChannelSink, DrainWriteQueue, Persisted};
 
 /// Post-startup respawns allowed within `RESTART_WINDOW` before the session is parked.
