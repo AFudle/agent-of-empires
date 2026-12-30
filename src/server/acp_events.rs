@@ -6241,12 +6241,21 @@ mod tests {
             (None, true, "takeover, in the default store", None),
             (None, true, "takeover, in the store it declares", None),
             (None, true, "configured agent CLI", None),
+            (None, true, "prebuilt adapter", None),
             (None, true, "session command, which no adapter runs", new),
             (None, true, "before_session hook", None),
         ] {
             let case = format!("{held:?} {only_new} {emptied_by}");
             let _reload = crate::plugin::ReloadRegistryOnDrop;
             let home = crate::session::test_support::isolate_app_dir();
+            let _unset = crate::session::test_support::EnvGuard::unset(&["AOE_ACP_ADAPTERS_DIR"]);
+            let _prebuilt = (emptied_by == "prebuilt adapter").then(|| {
+                crate::session::test_support::write_stub_adapter(home.path(), "claude-agent-acp");
+                crate::session::test_support::EnvGuard::set(&[(
+                    "AOE_ACP_ADAPTERS_DIR",
+                    home.path(),
+                )])
+            });
             let worker_home = home.path().join("worker");
             let worker_store = worker_home.join(".claude");
             crate::session::config::update_config(|config| {

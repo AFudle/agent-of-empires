@@ -420,13 +420,37 @@ fn apply_stdio_env(
     keys
 }
 
-/// The native store a runner started from `config` reads on the host, when its agent declares one.
-/// `None` unless core's own adapter runs, unproxied, with the agent CLI it looks up: a plugin's
-/// takeover, another command or a configured CLI can read a store its environment does not name.
-pub fn host_store(config: &SpawnConfig) -> Option<PathBuf> {
+/// Whether core's host launch proves the store its environment names. Check before injecting
+/// the managed CLI: an operator's CLI or adapter can read a different store.
+pub(super) fn native_store_is_known(config: &SpawnConfig) -> bool {
     let registry = crate::acp::AgentRegistry::with_defaults();
-    let core = &registry.builtin_row(&config.agent_key)?.spec;
-    if config.proxy.is_some() || config.spec != *core {
+    let Some(core) = registry.builtin_row(&config.agent_key).map(|row| &row.spec) else {
+        return false;
+    };
+    let adapter = core.adapter_ref();
+    if config.sandbox_info.is_some()
+        || config.proxy.is_some()
+        || config.spec != *core
+        || (matches!(&adapter, Some(crate::acp::adapters::AdapterRef::Core(_)))
+            && crate::acp::adapters::prebuilt_dir().is_some())
+    {
+        return false;
+    }
+    let mut cmd = std::process::Command::new(&config.spec.command);
+    cmd.env_clear();
+    apply_env_filter(&mut cmd, config, &[]);
+    let agent_environment = super::runner::carrier_environment(config, false);
+    !adapter
+        .and_then(|adapter| adapter.agent_cli())
+        .is_some_and(|cli| {
+            agent_environment.iter().any(|(key, _)| *key == cli.env)
+                || effective_env_value(&cmd, &cli.env).is_some()
+        })
+}
+
+/// The native store core's own host launch is proven to read, before managed CLI injection.
+pub fn host_store(config: &SpawnConfig) -> Option<PathBuf> {
+    if !native_store_is_known(config) {
         return None;
     }
     let mut cmd = std::process::Command::new(&config.spec.command);
@@ -434,12 +458,6 @@ pub fn host_store(config: &SpawnConfig) -> Option<PathBuf> {
     apply_env_filter(&mut cmd, config, &[]);
     apply_claude_store_route(&mut cmd, config);
     let agent_environment = super::runner::carrier_environment(config, false);
-    if let Some(cli) = core.adapter_ref().and_then(|adapter| adapter.agent_cli()) {
-        let configured = agent_environment.iter().any(|(key, _)| *key == cli.env);
-        if configured || effective_env_value(&cmd, &cli.env).is_some() {
-            return None;
-        }
-    }
     let mut stores = native_store_snapshot(config, &cmd, &agent_environment)?.stores;
     stores.pop()
 }
@@ -1142,6 +1160,10 @@ mod tests {
     #[serial_test::serial]
     fn host_store_is_unknown_unless_core_launches_its_own_adapter() {
         let _home = crate::session::test_support::isolate_app_dir();
+        let _unset = crate::session::test_support::EnvGuard::unset(&[
+            "AOE_ACP_ADAPTERS_DIR",
+            "CLAUDE_CODE_EXECUTABLE",
+        ]);
         let home = dirs::home_dir().unwrap().canonicalize().unwrap();
         let registry = crate::acp::AgentRegistry::with_defaults();
         let core = SpawnConfig {
@@ -1171,9 +1193,160 @@ mod tests {
         let mut configured = core.clone();
         configured.host_environment = vec![cli.clone()];
         assert_eq!(host_store(&configured), None, "configured CLI");
-        let mut requested = core;
+        let mut requested = core.clone();
         requested.provider_env = vec![cli];
         assert_eq!(host_store(&requested), None, "CLI from the request");
+        {
+            let _prebuilt =
+                crate::session::test_support::EnvGuard::set(&[("AOE_ACP_ADAPTERS_DIR", &home)]);
+            assert_eq!(host_store(&core), None, "prebuilt adapter");
+        }
+        crate::session::config::update_config(|config| {
+            config.session.inherit_host_environment = true;
+        })
+        .unwrap();
+        let _cli = crate::session::test_support::EnvGuard::set(&[(
+            "CLAUDE_CODE_EXECUTABLE",
+            "/opt/inherited/claude",
+        )]);
+        assert_eq!(host_store(&core), None, "inherited CLI");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn native_snapshot_only_binds_a_managed_host_launch() {
+        use crate::acp::adapters::test_fixtures::{touch_bin, write_digest};
+        use crate::session::test_support::EnvGuard;
+        use std::os::unix::fs::PermissionsExt;
+
+        for case in ["managed", "prebuilt", "CLI", "command", "takeover"] {
+            let _reload = crate::plugin::ReloadRegistryOnDrop;
+            let home = crate::session::test_support::isolate_app_dir();
+            crate::plugin::reload_registry();
+            let _unset = EnvGuard::unset(&["AOE_ACP_ADAPTERS_DIR", "CLAUDE_CODE_EXECUTABLE"]);
+            let mut config = scripted_config(
+                home.path(),
+                false,
+                &[("session/new", r#""result":{"sessionId":"sid-1"}"#)],
+                None,
+            );
+            let script = PathBuf::from(&config.spec.args[0]);
+            let body = std::fs::read_to_string(&script).unwrap().replace(
+                "\"agentCapabilities\"",
+                "\"agentInfo\":{\"name\":\"@agentclientprotocol/claude-agent-acp\",\"version\":\"999.0.0\"},\"agentCapabilities\"",
+            );
+            let body = if case == "takeover" {
+                body.replace(
+                    "\"agentInfo\"",
+                    "\"_meta\":{\"aoe\":{\"proxy\":{\"plugin_id\":\"aoe.store-test\",\"protocol_version\":2,\"primitive_schema_version\":4,\"handles\":[]}}},\"agentInfo\"",
+                )
+            } else {
+                body
+            };
+            std::fs::write(&script, body).unwrap();
+            let bin = home.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            crate::session::test_support::write_stub_adapter(&bin, "claude");
+            let node = crate::plugin::write_fake_node(&bin, "node");
+            let _node = EnvGuard::set(&[("AOE_ACP_NODE", &node)]);
+            let _path = crate::session::test_support::path_prepended(&bin);
+            let _takeover = (case == "takeover").then(|| {
+                crate::session::test_support::write_stub_adapter(&bin, "proxy");
+                crate::plugin::install_test_registry(vec![crate::plugin::LoadedPlugin {
+                    manifest: toml::from_str(
+                        "id = \"aoe.store-test\"\nname = \"Store\"\nversion = \"1.0.0\"\napi_version = 37\n\
+                         capabilities = [\"acp.agent.provide\"]\n\
+                         [[agent_integrations]]\ntool = \"claude\"\n\
+                         [agent_integrations.acp]\nid = \"claude\"\ndisplay_name = \"Store\"\n\
+                         failure_policy = \"refuse\"\n\
+                         [agent_integrations.acp.proxy]\ncommand = \"bin/proxy\"\n\
+                         protocol_version = 2\nprimitive_schema_version = 4\n",
+                    )
+                    .unwrap(),
+                    enabled: true,
+                    trust: aoe_plugin_api::TrustLevel::Community,
+                    validation: crate::plugin::registry::ValidationState::Local,
+                    source: None,
+                    dir: Some(home.path().to_path_buf()),
+                    manifest_hash: String::new(),
+                    granted: true,
+                }])
+            });
+            let agents = crate::acp::AgentRegistry::with_defaults();
+            let resolved = agents.resolved("claude").unwrap();
+            (config.agent_key, config.tool) = ("claude".into(), "claude".into());
+            config.spec = resolved.spec.clone();
+            if case == "takeover" {
+                assert!(matches!(
+                    resolved.source,
+                    crate::acp::resolved_agent::AcpAgentSource::Plugin { .. }
+                ));
+                config.proxy = resolved.proxy.clone();
+                config.admitted = Some(Box::new(resolved.clone()));
+            }
+            let app = crate::session::get_app_dir().unwrap();
+            touch_bin(&app, "claude-agent-acp");
+            write_digest(&app, "claude-agent-acp");
+            let adapter = config
+                .spec
+                .adapter_ref()
+                .unwrap()
+                .installed_bin(&app)
+                .unwrap();
+            assert!(std::process::Command::new("cp")
+                .arg(&script)
+                .arg(&adapter)
+                .status()
+                .unwrap()
+                .success());
+            std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _prebuilt = (case == "prebuilt")
+                .then(|| EnvGuard::set(&[("AOE_ACP_ADAPTERS_DIR", adapter.parent().unwrap())]));
+            if case == "CLI" {
+                config.host_environment.push((
+                    "CLAUDE_CODE_EXECUTABLE".into(),
+                    bin.join("claude").display().to_string(),
+                ));
+            } else if case == "command" {
+                config.spec.command = adapter.display().to_string();
+            }
+            let mut client = AcpClient::spawn(config, AcpSessionId(case.into()))
+                .await
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match tokio::time::timeout_at(deadline, client.next_event())
+                    .await
+                    .unwrap()
+                {
+                    Some(Event::AcpSessionAssigned { acp_session_id }) => {
+                        assert_eq!(acp_session_id, "sid-1");
+                        break;
+                    }
+                    Some(Event::AgentStartupError { message, .. }) => panic!("{case}: {message}"),
+                    None => panic!("{case}: no session assigned"),
+                    Some(_) => {}
+                }
+            }
+            let mut parent = crate::session::Instance::new("parent", home.path().to_str().unwrap());
+            parent.tool = "claude".into();
+            parent.command = "claude".into();
+            parent.view = crate::session::View::Structured;
+            let known = case == "managed";
+            assert_eq!(client.native_store.is_some(), known, "{case}");
+            assert_eq!(
+                parent.record_observed_acp_store(&agents, "sid-1", client.native_store.as_ref()),
+                known,
+                "{case}"
+            );
+            assert_eq!(
+                parent.proven_host_store("sid-1"),
+                known.then(|| home.path().canonicalize().unwrap().join(".claude")),
+                "{case}"
+            );
+            client.shutdown().await.unwrap();
+        }
     }
 
     #[test]

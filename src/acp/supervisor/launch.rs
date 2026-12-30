@@ -1820,6 +1820,7 @@ pub fn unpinned_host_store(row: &crate::session::Instance) -> anyhow::Result<(St
     let store = crate::acp::acp_client::host_store(&SpawnConfig {
         agent_key: agent.clone(),
         spec: definition.spec,
+        proxy: definition.proxy,
         cwd: PathBuf::from(&row.project_path),
         host_environment,
         source_profile: Some(row.source_profile.clone()),
@@ -7838,6 +7839,7 @@ time.sleep(60)
         // (the parent's store, the plugin's first one, what the first start meets, rosters)
         for (parent, first, meets, expected) in [
             (".claude", None, "nothing", vec![c1]),
+            (".claude", None, "prebuilt", vec![none]),
             ("main", Some("main"), "update", vec![none, none]),
             ("work", Some("main"), "update", vec![none, none]),
             (".claude", Some("main"), "bad hello", vec![none, none]),
@@ -7846,6 +7848,17 @@ time.sleep(60)
             let case = format!("{parent} {meets}");
             let _reload = crate::plugin::ReloadRegistryOnDrop;
             let (_home, temp) = isolate_home();
+            let _unset = crate::session::test_support::EnvGuard::unset(&[
+                "AOE_ACP_ADAPTERS_DIR",
+                "CLAUDE_CODE_EXECUTABLE",
+            ]);
+            let _prebuilt = (meets == "prebuilt").then(|| {
+                crate::session::test_support::write_stub_adapter(temp.path(), "claude-agent-acp");
+                crate::session::test_support::EnvGuard::set(&[(
+                    "AOE_ACP_ADAPTERS_DIR",
+                    temp.path(),
+                )])
+            });
             let store_of = |name: &str| temp.path().join(name);
             if let Some(first) = first {
                 install_acp_plugin("claude", &version(&store_of(first)));

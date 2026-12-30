@@ -731,6 +731,7 @@ impl AcpClient {
             return Err(AcpError::ProjectPathMissing { path: path.clone() });
         }
         check_admitted_plugin_adapter(&mut config)?;
+        let native_store_known = spawn::native_store_is_known(&config);
         inject_agent_cli_env(&mut config)?;
         let state = Arc::<SessionState>::default();
         state.pin_presentations(config.execution.as_ref());
@@ -818,6 +819,7 @@ impl AcpClient {
             let (runner_pid, native_store, runner_exit) =
                 spawn_runner_detached(&config, &socket_path, session_id.0.clone(), runner_sandbox)
                     .await?;
+            let native_store = native_store.filter(|_| native_store_known);
             let launch = launch(sandbox, &native_store);
             let reattach = ReattachSpec {
                 socket_path: socket_path.clone(),
@@ -841,6 +843,7 @@ impl AcpClient {
         }
 
         let (mut child, native_store, prime_runtime, adapter_lease) = spawn_subprocess(&config)?;
+        let native_store = native_store.filter(|_| native_store_known);
         let stdin = child
             .stdin
             .take()
