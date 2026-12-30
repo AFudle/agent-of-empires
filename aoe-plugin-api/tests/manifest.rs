@@ -138,7 +138,9 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
     assert!(parse(68, &ok).agent_integrations[0].store.is_some());
     // A released API keeps its rules: the host refuses this own-tool store, not the manifest.
     let released = body("NODE_OPTIONS", ".example", true);
-    assert!(parse(68, &released).agent_integrations[0].store.is_some());
+    for api in [68, 75] {
+        assert!(parse(api, &released).agent_integrations[0].store.is_some());
+    }
     for (api, text, expected) in [
         (67, ok.clone(), "store requires api_version >= 68"),
         (
@@ -147,17 +149,17 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
             "store.config_dir_env",
         ),
         (
-            75,
+            76,
             body("NODE_OPTIONS", ".example", true),
             "store.config_dir_env",
         ),
         (
-            75,
+            76,
             body("AOE_HOME", ".example", true),
             "store.config_dir_env",
         ),
         (
-            75,
+            76,
             ok.replace(
                 "[agent_integrations.store]",
                 "[agent_integrations.launch.container_env]\nEXAMPLE_HOME = \"relative\"\n\
@@ -166,7 +168,7 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
             "launch.container_env value",
         ),
         (
-            75,
+            76,
             format!(
                 "{ok}[agent_integrations.acp]\nid = \"example\"\ndisplay_name = \"Example\"\n\
                  failure_policy = \"refuse\"\n[agent_integrations.acp.proxy]\n\
@@ -176,7 +178,7 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
             "acp.env.defaults key",
         ),
         (
-            75,
+            76,
             ok.replace(
                 "[agent_integrations.store]",
                 "[agent_integrations.launch.yolo]\nkind = \"env\"\nkey = \"EXAMPLE_HOME\"\n\
@@ -186,7 +188,7 @@ fn store_needs_api_68_a_safe_variable_and_a_home_relative_pinned_dir() {
         ),
         (68, body("EXAMPLE_HOME", "/abs", true), "store.default_dir"),
         (
-            75,
+            76,
             ok.replace(
                 "[agent_integrations.store]",
                 "[agent_integrations.hooks]\nsettings_rel_path = \".config/example/hooks.json\"\n\

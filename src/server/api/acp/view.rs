@@ -5331,7 +5331,7 @@ mod tests {
         std::fs::create_dir_all(home.path().join("bin")).unwrap();
         std::fs::write(home.path().join("bin/proxy"), "").unwrap();
         let manifest = "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
-             api_version = 75\ncapabilities = [\"acp.agent.provide\"]\n\
+             api_version = 76\ncapabilities = [\"acp.agent.provide\"]\n\
              [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n\
              [agent_integrations.store]\nconfig_dir_env = \"ZETA_HOME\"\ndefault_dir = \".zeta\"\n\
              transcript = \"sessions/{cwd}/{id}.jsonl\"\n\

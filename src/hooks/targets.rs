@@ -637,7 +637,7 @@ mod tests {
                 "{}[agent_integrations.store]\nconfig_dir_env = \"EXAMPLE_CONFIG_DIR\"\n\
                  default_dir = \".example\"\n",
                 manifest
-                    .replace("api_version = 28", "api_version = 75")
+                    .replace("api_version = 28", "api_version = 76")
                     .replace(".example/settings.json", ".example/example-hooks.json")
             ),
         );

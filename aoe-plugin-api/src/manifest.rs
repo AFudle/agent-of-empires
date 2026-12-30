@@ -2138,7 +2138,7 @@ fn validate_agent_store(
     let var = store.config_dir_env.as_str();
     // Released APIs keep their rules: the host refuses their own-tool stores alone, so the
     // rest of such a manifest still loads.
-    let own_stores = api_version >= 75;
+    let own_stores = api_version >= 76;
     check(
         declaration_config_dir_var_ok(var)
             && (!own_stores

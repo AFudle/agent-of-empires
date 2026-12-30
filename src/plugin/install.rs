@@ -5177,10 +5177,10 @@ mod tests {
                 .find(|line| line.contains("conversation store"))
         };
         assert_eq!(
-            row(75).as_deref(),
+            row(76).as_deref(),
             Some("  conversation store: ~/.example or $EXAMPLE_HOME; a launch sets $EXAMPLE_HOME unless it uses the default directory")
         );
-        assert_eq!(row(74), None);
+        assert_eq!(row(75), None);
     }
 
     #[test]
@@ -5466,7 +5466,7 @@ primitive_schema_version = 3
         assert!(error.to_string().contains("changed since it was shown"));
     }
 
-    /// The host refuses an own tool's store below API 75, so raising only the version turns
+    /// The host refuses an own tool's store below API 76, so raising only the version turns
     /// it on.
     #[cfg(unix)]
     #[tokio::test]
@@ -5485,17 +5485,17 @@ primitive_schema_version = 3
             );
             std::fs::write(source.path().join("aoe-plugin.toml"), manifest).unwrap();
         };
-        write(73);
+        write(74);
         let consent = preview_install(&input, false).await.unwrap();
         apply_install(&input, &consent.fingerprint, false, OperationLog::Inherit)
             .await
             .unwrap();
-        write(74);
+        write(75);
         assert!(matches!(
             preview_update("acme.store", true).await.unwrap(),
             UpdatePreview::SafeUpdate { .. }
         ));
-        write(75);
+        write(76);
         assert!(matches!(
             preview_update("acme.store", true).await.unwrap(),
             UpdatePreview::ConsentRequired { .. }

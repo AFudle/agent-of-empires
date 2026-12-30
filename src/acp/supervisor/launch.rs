@@ -3566,7 +3566,7 @@ time.sleep(60)
         std::fs::write(dir.join("bin/proxy"), "").unwrap();
         let manifest = format!(
             "id = \"acme.zeta\"\nname = \"Zeta\"\nversion = \"1.0.0\"\n\
-             api_version = 75\ncapabilities = [\"acp.agent.provide\"]\n\
+             api_version = 76\ncapabilities = [\"acp.agent.provide\"]\n\
              [[agent_integrations]]\ntool = \"zeta\"\ncommand = \"zeta\"\n{store}\
              [agent_integrations.acp]\nid = \"zeta-acp\"\ndisplay_name = \"Zeta\"\n\
              failure_policy = \"neutral_boot\"\n[agent_integrations.acp.proxy]\n\

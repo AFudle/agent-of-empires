@@ -395,7 +395,7 @@ mod tests {
         let _app = crate::session::test_support::isolate_app_dir_at(app.path());
         let manifest = |id: &str, tool: &str, extra: &str| {
             format!(
-                "id = \"{id}\"\nname = \"Store\"\nversion = \"1.0.0\"\napi_version = 75\n\
+                "id = \"{id}\"\nname = \"Store\"\nversion = \"1.0.0\"\napi_version = 76\n\
                  [[agent_integrations]]\ntool = \"{tool}\"\ncommand = \"{tool}-next\"\n\
                  [agent_integrations.launch]\noneshot_flag = \"-p\"\n{extra}"
             )

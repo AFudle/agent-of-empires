@@ -4839,7 +4839,7 @@ sandbox = "pane_scoped"
         crate::session::test_support::install_agent_plugin(
             "acme.sidecar",
             "id = \"acme.sidecar\"\nname = \"Sidecar\"\nversion = \"1.0.0\"\n\
-             api_version = 75\n[[agent_integrations]]\ntool = \"example-helper\"\n\
+             api_version = 76\n[[agent_integrations]]\ntool = \"example-helper\"\n\
              command = \"example-helper\"\n[agent_integrations.launch.resume]\n\
              kind = \"flag\"\nflag = \"--resume\"\n[agent_integrations.launch.capture]\n\
              backend = \"extension_sidecar\"\nhost = \"pane_scoped\"\n\

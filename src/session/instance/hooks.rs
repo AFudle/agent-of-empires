@@ -1721,7 +1721,7 @@ mod tests {
     }
 
     const STORE_AND_TRUST_PLUGIN: &str =
-        "id = \"acme.older\"\nname = \"Older\"\nversion = \"1.0.0\"\napi_version = 75\n\
+        "id = \"acme.older\"\nname = \"Older\"\nversion = \"1.0.0\"\napi_version = 76\n\
              [[agent_integrations]]\ntool = \"example-helper\"\ncommand = \"example-helper\"\n\
              [agent_integrations.launch.container_env]\nEXAMPLE_HOME = \"/opt/example\"\n\
              [agent_integrations.store]\nconfig_dir_env = \"EXAMPLE_HOME\"\n\

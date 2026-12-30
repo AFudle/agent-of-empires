@@ -191,7 +191,7 @@ fn matches_bundled_store(entry: &AgentIntegrationContribution) -> bool {
 }
 
 /// The first API whose hosts apply a store on a plugin's own tool.
-const OWN_STORE_API: u32 = 75;
+const OWN_STORE_API: u32 = 76;
 
 /// The variables core routes a native agent's store or hooks by. Another tool sharing one would
 /// keep its conversations and hooks in that agent's directory.
@@ -270,7 +270,7 @@ fn store_refused(plugin: &super::LoadedPlugin, entry: &AgentIntegrationContribut
             plugin.id(),
             &entry.tool,
             &entry.tool,
-            "a store needs api_version 75 and a variable no built-in agent uses on a plugin's own tool, and on a bundled tool a reserved-namespace takeover that equals the fallback's",
+            "a store needs api_version 76 and a variable no built-in agent uses on a plugin's own tool, and on a bundled tool a reserved-namespace takeover that equals the fallback's",
         );
     }
     !allowed
@@ -7178,9 +7178,9 @@ switches = ["--verbose", "--session"]
             (75, "claude", "aoe.x", CLAUDE, ".claude", other, false),
             (75, "claude", "aoe.x", "CODEX_HOME", ".ssh", None, false),
             (75, "claude", "acme.x", CLAUDE, ".claude", None, false),
-            // A grant from before own stores applied never showed them.
+            // A grant from a released host, which refused own stores, never showed them.
             (
-                74,
+                75,
                 "example",
                 "acme.x",
                 "EXAMPLE_HOME",
@@ -7189,7 +7189,7 @@ switches = ["--verbose", "--session"]
                 false,
             ),
             (
-                75,
+                76,
                 "example",
                 "acme.x",
                 "EXAMPLE_HOME",
@@ -7197,9 +7197,9 @@ switches = ["--verbose", "--session"]
                 None,
                 true,
             ),
-            (75, "example", "acme.x", CLAUDE, ".example", None, false),
+            (76, "example", "acme.x", CLAUDE, ".example", None, false),
             (
-                75,
+                76,
                 "example",
                 "acme.x",
                 "CODEX_HOME",
@@ -7208,7 +7208,7 @@ switches = ["--verbose", "--session"]
                 false,
             ),
             (
-                75,
+                76,
                 "example",
                 "acme.x",
                 "CURSOR_CONFIG_DIR",
@@ -7217,7 +7217,7 @@ switches = ["--verbose", "--session"]
                 false,
             ),
             (
-                75,
+                76,
                 "example",
                 "acme.x",
                 "PI_CONFIG_DIR",
