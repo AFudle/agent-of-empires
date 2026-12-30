@@ -6,6 +6,10 @@ use crate::session::config::StructuredView;
 use crate::session::projection::SessionProjection;
 use crate::time::Timestamp;
 
+/// What a row is judged by before the list resolves its own config. Built once.
+static UNRESOLVED_CONFIG: std::sync::LazyLock<crate::session::config::Config> =
+    std::sync::LazyLock::new(Default::default);
+
 /// Convert session facts without runtime snapshots.
 #[cfg(test)]
 pub(crate) fn session_response_from_instance(inst: &Instance) -> SessionResponse {
@@ -249,7 +253,7 @@ pub(super) fn session_response_from_instance_with_plan(
         acp_can_fork: crate::session::fork::offers_structured_fork(
             registry,
             inst,
-            &crate::session::config::Config::default(),
+            &UNRESOLVED_CONFIG,
         ),
         structured_view_off: false,
         // Same agent resolution as `acp_agent` above; computed once here so
