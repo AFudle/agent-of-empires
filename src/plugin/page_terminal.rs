@@ -263,8 +263,9 @@ fn installed_directory_id(app: &std::path::Path, plugin_id: &str) -> Result<Stri
 
 fn launch_command(plugin_id: &str, program: &str, args: &[String]) -> Result<String> {
     let mut command = String::from("exec");
-    #[cfg(all(unix, not(test)))]
-    {
+    // In-process test harnesses do not have the CLI's exec subcommand.
+    #[cfg(unix)]
+    if !crate::test_mode::on() {
         let app = crate::session::get_app_dir()?;
         let dir = installed_directory_id(&app, plugin_id)?;
         let exe = std::env::current_exe()?;
@@ -279,7 +280,7 @@ fn launch_command(plugin_id: &str, program: &str, args: &[String]) -> Result<Str
             command.push_str(&shell_escape(word));
         }
     }
-    #[cfg(any(test, not(unix)))]
+    #[cfg(not(unix))]
     let _ = plugin_id;
     for word in std::iter::once(program).chain(args.iter().map(String::as_str)) {
         command.push(' ');
