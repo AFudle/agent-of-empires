@@ -894,6 +894,15 @@ impl HomeView {
         } else {
             false
         };
+        let autostart_notice_shown = if let Some(notice) = self.session_feed.take_autostart_notice()
+        {
+            self.info_dialog = Some(crate::tui::dialogs::InfoDialog::sized_to_fit(
+                "Warning", &notice,
+            ));
+            true
+        } else {
+            false
+        };
         let updated = match self.session_feed.try_recv() {
             Ok(result) => match result {
                 SessionFeedResult::Snapshot(snapshot) => {
@@ -1046,6 +1055,7 @@ impl HomeView {
             self.session_feed.any_pending() || self.pending_namespace_intent.is_some();
         updated
             || diagnostics_changed
+            || autostart_notice_shown
             || command_error
             || diff_changed
             || archive_cursor_changed

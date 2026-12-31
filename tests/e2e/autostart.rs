@@ -355,6 +355,7 @@ fn autostart_with_remote_in_config_requires_a_passphrase() {
 fn autostart_announces_retained_rollback_launch_and_keeps_it() {
     let mut h = TuiTestHarness::new_in_tmp("autostart_retained_launch");
     h.stop_daemon_on_drop();
+    h.remove_env("AOE_SERVE_PASSPHRASE");
     let app = app_dir_in(h.home_path());
     let port = crate::harness::pick_free_port();
 

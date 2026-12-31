@@ -1812,8 +1812,8 @@ fn retained_launch_autostart_notice(args: &ServeArgs) -> Option<String> {
 }
 
 fn format_retained_launch_notice(args: &ServeArgs) -> String {
-    let remote_access_on =
-        !args.core_only && (args.remote || args.tailnet || !host_is_localhost(args.host()));
+    let remote_access_on = !args.core_only
+        && (args.remote || args.tailnet || args.behind_proxy || !host_is_localhost(args.host()));
     if remote_access_on {
         "Started the Daemon from saved settings; a retained launch is still saved. Run `aoe serve --rollback` to restore the previous launch.".to_owned()
     } else {
@@ -6400,5 +6400,37 @@ mod tests {
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(child.0.id() as i32), None).is_ok()
         );
         Ok(())
+    }
+
+    #[test]
+    fn format_retained_launch_notice_accounts_for_saved_exposure() {
+        use clap::Parser;
+        let parse = |argv: &[&str]| -> ServeArgs {
+            let cli = crate::cli::Cli::try_parse_from(argv).expect("parse serve args");
+            let Some(crate::cli::Commands::Serve(args)) = cli.command else {
+                unreachable!()
+            };
+            args
+        };
+        let cases: &[(&[&str], bool)] = &[
+            (&["aoe", "serve"], false),
+            (&["aoe", "serve", "--core-only"], false),
+            (&["aoe", "serve", "--remote"], true),
+            (&["aoe", "serve", "--tailnet"], true),
+            (&["aoe", "serve", "--behind-proxy"], true),
+            (&["aoe", "serve", "--host", "0.0.0.0"], true),
+        ];
+        for (argv, remote_on) in cases {
+            let notice = format_retained_launch_notice(&parse(argv));
+            assert!(
+                notice.contains("aoe serve --rollback"),
+                "{argv:?}: {notice}"
+            );
+            assert_eq!(
+                !notice.contains("remote access is off"),
+                *remote_on,
+                "{argv:?}: {notice}"
+            );
+        }
     }
 }

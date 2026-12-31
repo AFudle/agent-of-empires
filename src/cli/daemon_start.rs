@@ -34,6 +34,13 @@ pub async fn ensure_daemon() -> Result<(DaemonEndpoint, Option<u32>), ManagerErr
         .map(|(endpoint, started)| (endpoint, started.map(|started| started.pid)))
 }
 
+pub(crate) async fn ensure_daemon_with_notice(
+) -> Result<(DaemonEndpoint, Option<String>), ManagerError> {
+    ensure_daemon_start()
+        .await
+        .map(|(endpoint, started)| (endpoint, started.and_then(|started| started.notice)))
+}
+
 /// Announce CLI autostart on stderr, also under `--json`.
 pub async fn require_daemon() -> Result<DaemonEndpoint, ManagerError> {
     let (endpoint, started) = ensure_daemon_start().await?;

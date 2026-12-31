@@ -42,7 +42,7 @@ use crate::acp::elicitations::ElicitationResolution;
 use crate::acp::protocol::ApprovalDecisionWire;
 use crate::acp::state::ConfigOptionSwitchFailure;
 use crate::acp::transcript::TranscriptRow;
-use crate::cli::daemon_start::ensure_daemon;
+use crate::cli::daemon_start::ensure_daemon_with_notice;
 use crate::daemon::{DaemonClientError, DaemonEndpoint, QueuedPromptView, WsError};
 use crate::plugin::ui_state::{Tone, UiSnapshot};
 use crate::session::config::{resolve_theme_name, resolve_theme_palette_mode};
@@ -146,8 +146,8 @@ pub async fn run(
     theme: &Theme,
     session_id: &str,
 ) -> Result<()> {
-    let endpoint = match ensure_daemon().await {
-        Ok((e, _)) => e,
+    let (endpoint, autostart_notice) = match ensure_daemon_with_notice().await {
+        Ok((e, notice)) => (e, notice),
         Err(ManagerError::EnvOverrideUnreachable) => {
             render_error_screen(
                 terminal,
@@ -176,7 +176,15 @@ pub async fn run(
             return Ok(());
         }
     };
-    run_for_endpoint(terminal, event_stream, theme, endpoint, session_id).await
+    run_for_endpoint_with_notice(
+        terminal,
+        event_stream,
+        theme,
+        endpoint,
+        session_id,
+        autostart_notice,
+    )
+    .await
 }
 
 /// Same as [`run`] but for a caller that already located the daemon endpoint,
@@ -369,12 +377,35 @@ fn should_retry_plugin_ui_poll(error: &HttpError) -> bool {
     !matches!(error, HttpError::Unauthorized)
 }
 
+fn startup_toast_banner(
+    startup_error: Option<String>,
+    autostart_notice: Option<String>,
+) -> Option<(String, ToastKind)> {
+    match (startup_error, autostart_notice) {
+        (Some(err), Some(notice)) => Some((format!("{err} | {notice}"), ToastKind::Error)),
+        (Some(err), None) => Some((err, ToastKind::Error)),
+        (None, Some(notice)) => Some((notice, ToastKind::Info)),
+        (None, None) => None,
+    }
+}
+
 pub async fn run_for_endpoint(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     event_stream: &mut EventStream,
     theme: &Theme,
     endpoint: DaemonEndpoint,
     session_id: &str,
+) -> Result<()> {
+    run_for_endpoint_with_notice(terminal, event_stream, theme, endpoint, session_id, None).await
+}
+
+async fn run_for_endpoint_with_notice(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    event_stream: &mut EventStream,
+    theme: &Theme,
+    endpoint: DaemonEndpoint,
+    session_id: &str,
+    autostart_notice: Option<String>,
 ) -> Result<()> {
     let ViewSetup {
         mut state,
@@ -385,8 +416,8 @@ pub async fn run_for_endpoint(
     state.set_opened(true);
 
     let mut toast_deadline: Option<Instant> = None;
-    if let Some(text) = startup_toast {
-        set_toast(&mut state, &mut toast_deadline, text, ToastKind::Error);
+    if let Some((text, kind)) = startup_toast_banner(startup_toast, autostart_notice) {
+        set_toast(&mut state, &mut toast_deadline, text, kind);
     }
     // A question already pending in the replay presents its menu now.
     auto_present_elicitation(&mut state, &mut toast_deadline);
@@ -4845,5 +4876,23 @@ mod tests {
         );
         assert_eq!(queries.lock().unwrap().len(), 1);
         server.abort();
+    }
+
+    #[test]
+    fn startup_toast_banner_surfaces_autostart_notice() {
+        assert!(startup_toast_banner(None, None).is_none());
+        let (text, kind) =
+            startup_toast_banner(None, Some("Run `aoe serve --rollback`".into())).unwrap();
+        assert_eq!(text, "Run `aoe serve --rollback`");
+        assert!(matches!(kind, ToastKind::Info));
+
+        let (text, kind) = startup_toast_banner(
+            Some("ws connect failed".into()),
+            Some("Run `aoe serve --rollback`".into()),
+        )
+        .unwrap();
+        assert!(text.contains("ws connect failed"));
+        assert!(text.contains("aoe serve --rollback"));
+        assert!(matches!(kind, ToastKind::Error));
     }
 }
