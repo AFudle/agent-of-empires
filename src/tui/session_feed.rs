@@ -1207,8 +1207,8 @@ impl SessionFeed {
         self.read_only = read_only.clone();
         let mismatch_cell = Arc::new(std::sync::Mutex::new(None));
         self.version_mismatch = mismatch_cell.clone();
-        let notice_cell = Arc::new(std::sync::Mutex::new(None));
-        self.autostart_notice = notice_cell.clone();
+        // Kept across reconnects, so a notice not yet shown is not lost.
+        let notice_cell = self.autostart_notice.clone();
         let (commands, requests) = tokio::sync::mpsc::channel::<SessionCommand>(COMMAND_CAPACITY);
         self.commands = Some(commands);
         let (progress, progress_receiver) = tokio::sync::watch::channel(None);

@@ -27,13 +27,8 @@ async fn ensure_daemon_start(
         .map_err(|error| ManagerError::AutostartFailed(error.to_string()))
 }
 
-/// Start a local daemon if needed; only its spawning caller receives the PID.
-pub async fn ensure_daemon() -> Result<(DaemonEndpoint, Option<u32>), ManagerError> {
-    ensure_daemon_start()
-        .await
-        .map(|(endpoint, started)| (endpoint, started.map(|started| started.pid)))
-}
-
+/// Start a local daemon if needed; only its spawning caller receives the
+/// retained-launch notice.
 pub(crate) async fn ensure_daemon_with_notice(
 ) -> Result<(DaemonEndpoint, Option<String>), ManagerError> {
     ensure_daemon_start()
@@ -75,12 +70,6 @@ fn announce_start(started: Option<super::serve::AutostartedDaemon>) {
 }
 
 /// Initial native bootstrap and explicit reconnect may start the local Daemon.
-pub async fn ensure_native_daemon(profile: &str) -> anyhow::Result<DaemonEndpoint> {
-    ensure_native_daemon_with_notice(profile)
-        .await
-        .map(|(endpoint, _)| endpoint)
-}
-
 pub(crate) async fn ensure_native_daemon_with_notice(
     profile: &str,
 ) -> anyhow::Result<(DaemonEndpoint, Option<String>)> {

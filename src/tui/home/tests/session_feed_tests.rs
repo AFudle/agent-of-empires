@@ -3705,19 +3705,26 @@ fn a_refused_pick_falling_back_is_not_named_as_a_peer_change() {
 }
 
 #[test]
-fn reconnect_autostart_notice_opens_warning_dialog_once() {
+fn reconnect_autostart_notice_waits_for_a_drawn_daemon_list() {
+    use crate::tui::session_feed::SidebarSource;
     let mut env = create_test_env_empty();
     let notice = "Started the local Daemon from saved settings; remote access is off. Run `aoe serve --rollback` to restore the previous launch.";
     env.view
         .session_feed
         .set_autostart_notice_for_test(Some(notice.to_owned()));
+    let warning =
+        |dialog: &Option<InfoDialog>| dialog.as_ref().map(InfoDialog::title) == Some("Warning");
+
+    // Not while the list is connecting, nor before input, when no draw follows.
+    env.view.sidebar_source = SidebarSource::Connecting;
+    env.view.apply_session_feed();
+    assert!(!warning(&env.view.info_dialog));
+    env.view.sidebar_source = SidebarSource::Daemon;
+    env.view.apply_session_feed_before_input();
+    assert!(!warning(&env.view.info_dialog));
 
     assert!(env.view.apply_session_feed());
-    assert_eq!(
-        env.view.info_dialog.as_ref().map(InfoDialog::title),
-        Some("Warning")
-    );
-
+    assert!(warning(&env.view.info_dialog));
     env.view.info_dialog = None;
     assert!(!env.view.apply_session_feed());
     assert!(env.view.info_dialog.is_none());

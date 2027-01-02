@@ -894,15 +894,6 @@ impl HomeView {
         } else {
             false
         };
-        let autostart_notice_shown = if let Some(notice) = self.session_feed.take_autostart_notice()
-        {
-            self.info_dialog = Some(crate::tui::dialogs::InfoDialog::sized_to_fit(
-                "Warning", &notice,
-            ));
-            true
-        } else {
-            false
-        };
         let updated = match self.session_feed.try_recv() {
             Ok(result) => match result {
                 SessionFeedResult::Snapshot(snapshot) => {
@@ -1051,6 +1042,20 @@ impl HomeView {
         }
         let outcomes_changed = self.apply_runtime_outcomes(promote_dialogs)
             | (promote_dialogs && self.promote_prompt_failure());
+        // Shown only ahead of a draw, once the Daemon's list is up, so no key
+        // can dismiss it unseen and it never replaces another overlay.
+        let autostart_notice_shown = promote_dialogs
+            && self.sidebar_source == SidebarSource::Daemon
+            && !self.has_non_live_send_overlay()
+            && self
+                .session_feed
+                .take_autostart_notice()
+                .is_some_and(|notice| {
+                    self.info_dialog = Some(crate::tui::dialogs::InfoDialog::sized_to_fit(
+                        "Warning", &notice,
+                    ));
+                    true
+                });
         let pending_after =
             self.session_feed.any_pending() || self.pending_namespace_intent.is_some();
         updated

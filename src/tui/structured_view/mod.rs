@@ -176,15 +176,15 @@ pub async fn run(
             return Ok(());
         }
     };
-    run_for_endpoint_with_notice(
-        terminal,
-        event_stream,
-        theme,
-        endpoint,
-        session_id,
-        autostart_notice,
-    )
-    .await
+    if let Some(notice) = autostart_notice {
+        render_message_screen(
+            terminal,
+            " Acp · notice ",
+            &format!("{notice}\n\nPress any key to open the session."),
+        )?;
+        wait_for_dismiss(event_stream).await?;
+    }
+    run_for_endpoint(terminal, event_stream, theme, endpoint, session_id).await
 }
 
 /// Same as [`run`] but for a caller that already located the daemon endpoint,
@@ -377,35 +377,12 @@ fn should_retry_plugin_ui_poll(error: &HttpError) -> bool {
     !matches!(error, HttpError::Unauthorized)
 }
 
-fn startup_toast_banner(
-    startup_error: Option<String>,
-    autostart_notice: Option<String>,
-) -> Option<(String, ToastKind)> {
-    match (startup_error, autostart_notice) {
-        (Some(err), Some(notice)) => Some((format!("{err} | {notice}"), ToastKind::Error)),
-        (Some(err), None) => Some((err, ToastKind::Error)),
-        (None, Some(notice)) => Some((notice, ToastKind::Info)),
-        (None, None) => None,
-    }
-}
-
 pub async fn run_for_endpoint(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     event_stream: &mut EventStream,
     theme: &Theme,
     endpoint: DaemonEndpoint,
     session_id: &str,
-) -> Result<()> {
-    run_for_endpoint_with_notice(terminal, event_stream, theme, endpoint, session_id, None).await
-}
-
-async fn run_for_endpoint_with_notice(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
-    event_stream: &mut EventStream,
-    theme: &Theme,
-    endpoint: DaemonEndpoint,
-    session_id: &str,
-    autostart_notice: Option<String>,
 ) -> Result<()> {
     let ViewSetup {
         mut state,
@@ -416,8 +393,8 @@ async fn run_for_endpoint_with_notice(
     state.set_opened(true);
 
     let mut toast_deadline: Option<Instant> = None;
-    if let Some((text, kind)) = startup_toast_banner(startup_toast, autostart_notice) {
-        set_toast(&mut state, &mut toast_deadline, text, kind);
+    if let Some(text) = startup_toast {
+        set_toast(&mut state, &mut toast_deadline, text, ToastKind::Error);
     }
     // A question already pending in the replay presents its menu now.
     auto_present_elicitation(&mut state, &mut toast_deadline);
@@ -2700,13 +2677,19 @@ fn render_error_screen(
     _theme: &Theme,
     message: &str,
 ) -> Result<()> {
+    render_message_screen(terminal, " Acp · error ", message)
+}
+
+fn render_message_screen(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    title: &str,
+    message: &str,
+) -> Result<()> {
     use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
     let msg = message.to_string();
     terminal.draw(|f| {
         let area = f.area();
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(" Acp · error ");
+        let block = Block::default().borders(Borders::ALL).title(title);
         let para = Paragraph::new(msg.clone())
             .block(block)
             .wrap(Wrap { trim: false });
@@ -4876,23 +4859,5 @@ mod tests {
         );
         assert_eq!(queries.lock().unwrap().len(), 1);
         server.abort();
-    }
-
-    #[test]
-    fn startup_toast_banner_surfaces_autostart_notice() {
-        assert!(startup_toast_banner(None, None).is_none());
-        let (text, kind) =
-            startup_toast_banner(None, Some("Run `aoe serve --rollback`".into())).unwrap();
-        assert_eq!(text, "Run `aoe serve --rollback`");
-        assert!(matches!(kind, ToastKind::Info));
-
-        let (text, kind) = startup_toast_banner(
-            Some("ws connect failed".into()),
-            Some("Run `aoe serve --rollback`".into()),
-        )
-        .unwrap();
-        assert!(text.contains("ws connect failed"));
-        assert!(text.contains("aoe serve --rollback"));
-        assert!(matches!(kind, ToastKind::Error));
     }
 }
