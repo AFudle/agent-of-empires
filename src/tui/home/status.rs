@@ -1042,8 +1042,8 @@ impl HomeView {
         }
         let outcomes_changed = self.apply_runtime_outcomes(promote_dialogs)
             | (promote_dialogs && self.promote_prompt_failure());
-        // Shown only ahead of a draw, once the Daemon's list is up, so no key
-        // can dismiss it unseen and it never replaces another overlay.
+        // Opened only ahead of a draw, once the Daemon's list is up, and never
+        // over another overlay. It closes only after all of it was drawn.
         let autostart_notice_shown = promote_dialogs
             && self.sidebar_source == SidebarSource::Daemon
             && !self.has_non_live_send_overlay()
@@ -1051,9 +1051,11 @@ impl HomeView {
                 .session_feed
                 .take_autostart_notice()
                 .is_some_and(|notice| {
-                    self.info_dialog = Some(crate::tui::dialogs::InfoDialog::sized_to_fit(
-                        "Warning", &notice,
-                    ));
+                    self.info_dialog = Some(
+                        crate::tui::dialogs::InfoDialog::sized_to_fit("Warning", &notice)
+                            .with_scroll_mode(crate::tui::dialogs::ScrollMode::Top)
+                            .requiring_read(),
+                    );
                     true
                 });
         let pending_after =

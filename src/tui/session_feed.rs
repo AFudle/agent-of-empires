@@ -1400,6 +1400,11 @@ impl SessionFeed {
         self.version_mismatch.lock().unwrap().clone()
     }
 
+    /// Held until Home can draw it over the Daemon's list.
+    pub(crate) fn queue_autostart_notice(&self, notice: String) {
+        *self.autostart_notice.lock().unwrap() = Some(notice);
+    }
+
     pub(crate) fn take_autostart_notice(&mut self) -> Option<String> {
         self.autostart_notice.lock().unwrap().take()
     }
@@ -3148,11 +3153,6 @@ impl SessionFeed {
     #[cfg(test)]
     pub(crate) fn set_version_mismatch_for_test(&self, mismatch: Option<VersionMismatch>) {
         *self.version_mismatch.lock().unwrap() = mismatch;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_autostart_notice_for_test(&self, notice: Option<String>) {
-        *self.autostart_notice.lock().unwrap() = notice;
     }
 
     #[cfg(test)]

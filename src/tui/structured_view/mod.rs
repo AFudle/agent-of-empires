@@ -177,12 +177,7 @@ pub async fn run(
         }
     };
     if let Some(notice) = autostart_notice {
-        render_message_screen(
-            terminal,
-            " Acp · notice ",
-            &format!("{notice}\n\nPress any key to open the session."),
-        )?;
-        wait_for_dismiss(event_stream).await?;
+        show_notice(terminal, event_stream, theme, &notice).await?;
     }
     run_for_endpoint(terminal, event_stream, theme, endpoint, session_id).await
 }
@@ -2677,25 +2672,49 @@ fn render_error_screen(
     _theme: &Theme,
     message: &str,
 ) -> Result<()> {
-    render_message_screen(terminal, " Acp · error ", message)
-}
-
-fn render_message_screen(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
-    title: &str,
-    message: &str,
-) -> Result<()> {
     use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
     let msg = message.to_string();
     terminal.draw(|f| {
         let area = f.area();
-        let block = Block::default().borders(Borders::ALL).title(title);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(" Acp · error ");
         let para = Paragraph::new(msg.clone())
             .block(block)
             .wrap(Wrap { trim: false });
         f.render_widget(para, area);
     })?;
     Ok(())
+}
+
+/// Shows the autostart notice until the user dismisses it, redrawing on resize.
+/// A pane too short for all of it keeps it open until every row was shown.
+async fn show_notice(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    event_stream: &mut EventStream,
+    theme: &Theme,
+    notice: &str,
+) -> Result<()> {
+    use crate::tui::dialogs::{DialogResult, InfoDialog, ScrollMode};
+    let message = format!("{notice}\n\nPress Enter to open the session.");
+    let mut dialog = InfoDialog::sized_to_fit("Notice", &message)
+        .with_scroll_mode(ScrollMode::Top)
+        .requiring_read();
+    loop {
+        terminal.draw(|f| dialog.render(f, f.area(), theme))?;
+        match event_stream.next().await {
+            Some(Ok(CrosstermEvent::Key(key)))
+                if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
+            {
+                if !matches!(dialog.handle_key(key), DialogResult::Continue) {
+                    return Ok(());
+                }
+            }
+            Some(Ok(_)) => {}
+            Some(Err(error)) => return Err(error.into()),
+            None => return Ok(()),
+        }
+    }
 }
 
 async fn wait_for_dismiss(event_stream: &mut EventStream) -> Result<()> {

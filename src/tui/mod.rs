@@ -317,15 +317,15 @@ pub async fn run(profile: &str, startup_warning: Option<String>) -> Result<()> {
     // Config warnings have no tracing subscriber in TUI mode, so they surface
     // as a dialog. Known before `App::new` so first-run dialogs are suppressed
     // and a malformed config.toml isn't overwritten with defaults.
-    let warnings: Vec<String> = [
+    let combined_warning = match (
         startup_warning,
-        autostart_notice,
         crate::session::collect_startup_config_warnings(profile),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let combined_warning = (!warnings.is_empty()).then(|| warnings.join("\n\n"));
+    ) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
 
     // Without file watching, the 5s heartbeat is the only reload signal.
     let file_watch = crate::file_watch::FileWatchService::new().unwrap_or_else(|e| {
@@ -346,6 +346,10 @@ pub async fn run(profile: &str, startup_warning: Option<String>) -> Result<()> {
     )?;
     if let Some(warning) = combined_warning {
         app.show_startup_warning(&warning);
+    }
+    // Not a startup warning: it waits for the Daemon's list and leaves onboarding alone.
+    if let Some(notice) = autostart_notice {
+        app.queue_autostart_notice(notice);
     }
     // Shares the hyperlink map the renderer fills.
     let backend = crate::tui::hyperlink::HyperlinkBackend::new(io::stdout(), app.hyperlink_cells());
