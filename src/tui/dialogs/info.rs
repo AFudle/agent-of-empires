@@ -145,13 +145,23 @@ impl InfoDialog {
         self
     }
 
+    /// What Enter or a click on the dialog does: dismiss it, or for a
+    /// [`Self::requiring_read`] dialog not yet read, scroll to the first row
+    /// not yet drawn.
+    pub fn acknowledge(&mut self) -> DialogResult<()> {
+        match self.first_unread_row() {
+            Some(row) => {
+                self.scroll = Some(row.min(self.max_scroll));
+                DialogResult::Continue
+            }
+            None => DialogResult::Cancel,
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> DialogResult<()> {
         let at = self.scroll_position();
         let to = match key.code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => match self.first_unread_row() {
-                Some(row) => row,
-                None => return DialogResult::Cancel,
-            },
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char(' ') => return self.acknowledge(),
             KeyCode::Down | KeyCode::Char('j') => at.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => at.saturating_sub(1),
             KeyCode::PageDown => at.saturating_add(5),
@@ -165,6 +175,10 @@ impl InfoDialog {
     }
 
     fn mark_seen(&mut self, rows: usize, text: Rect) {
+        // With no text cells nothing is drawn, whatever the wrapped rows say.
+        if text.is_empty() {
+            return;
+        }
         if self.seen_width != text.width as usize || self.seen.len() != rows {
             // Rewrapped rows are new rows: read again from the start.
             self.seen = vec![false; rows];
@@ -357,16 +371,27 @@ mod tests {
             Some(DialogResult::Continue)
         ));
 
-        // Two rows at a time: Enter pages on through the rows not yet shown.
+        // Tall enough for rows but with no text columns: still nothing read.
+        for _ in 0..20 {
+            screen(&mut dialog, 4, 24);
+            assert!(matches!(dialog.handle_key(enter()), DialogResult::Continue));
+        }
+
+        // Two rows at a time: a click pages like Enter, through the rows not
+        // yet shown.
         let first = screen(&mut dialog, 30, 8);
         assert!(first.contains("The Daemon") && !first.contains("tmux."));
+        let inside = (dialog.dialog_area.x + 1, dialog.dialog_area.y + 1);
+        assert!(dialog.handle_click(inside.0, inside.1).is_some());
+        assert!(matches!(dialog.acknowledge(), DialogResult::Continue));
+        assert!(!screen(&mut dialog, 30, 8).contains("The Daemon"));
         let mut presses = 0;
         while matches!(dialog.handle_key(enter()), DialogResult::Continue) {
             screen(&mut dialog, 30, 8);
             presses += 1;
             assert!(presses < 20, "the notice never became dismissible");
         }
-        assert!(presses > 1);
+        assert!(presses >= 1);
 
         // A resize that fits the whole notice makes it readable at once.
         let mut resized = notice();

@@ -2710,6 +2710,15 @@ async fn show_notice(
                     return Ok(());
                 }
             }
+            Some(Ok(CrosstermEvent::Mouse(mouse)))
+                if mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Left) =>
+            {
+                if dialog.handle_click(mouse.column, mouse.row).is_some()
+                    && matches!(dialog.acknowledge(), DialogResult::Cancel)
+                {
+                    return Ok(());
+                }
+            }
             Some(Ok(_)) => {}
             Some(Err(error)) => return Err(error.into()),
             None => return Ok(()),

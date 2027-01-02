@@ -1043,10 +1043,15 @@ impl HomeView {
         let outcomes_changed = self.apply_runtime_outcomes(promote_dialogs)
             | (promote_dialogs && self.promote_prompt_failure());
         // Opened only ahead of a draw, once the Daemon's list is up, and never
-        // over another overlay. It closes only after all of it was drawn.
+        // over another overlay or a structured view that owns the keys. It
+        // closes only after all of it was drawn.
         let autostart_notice_shown = promote_dialogs
             && self.sidebar_source == SidebarSource::Daemon
             && !self.has_non_live_send_overlay()
+            && !self
+                .structured_preview
+                .as_ref()
+                .is_some_and(|view| view.is_active())
             && self
                 .session_feed
                 .take_autostart_notice()
